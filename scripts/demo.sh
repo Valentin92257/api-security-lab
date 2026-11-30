@@ -1,8 +1,9 @@
 #!/usr/bin/env sh
 # Демонстрация спринта 2 на запущенном стенде: ./scripts/demo.sh
 # Сценарий и пояснения к шагам: docs/07-demo.md. Стенд поднимается ./scripts/start.sh.
-# Запросы выполняются изнутри контейнеров: Gateway, Shop и Detector не опубликованы на хост,
-# служебные токены Detector не покидают контейнеры.
+# Gateway, Shop и Detector не опубликованы на хост, а в образах сервисов нет curl. Поэтому запросы
+# выполняет временный контейнер с curl, подключённый к internal-сети стенда (lab-traffic или lab-ingest).
+# Служебные токены Detector передаются в него через окружение, не через аргументы команды.
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -11,6 +12,19 @@ command -v openssl >/dev/null 2>&1 || { echo "Нужен openssl для подп
 
 GATEWAY=http://lab-gateway:8082/api/v1
 DETECTOR=http://lab-detector:8080/internal/v1
+CURL_IMAGE=${DEMO_CURL_IMAGE:-curlimages/curl:8.11.1}
+project=${COMPOSE_PROJECT_NAME:-api-security-lab}
+
+network() {
+  docker network ls -q --filter "label=com.docker.compose.project=$project" \
+    --filter "label=com.docker.compose.network=$1" | head -n 1
+}
+TRAFFIC=$(network lab-traffic)
+INGEST=$(network lab-ingest)
+[ -n "$TRAFFIC" ] && [ -n "$INGEST" ] || { echo "Стенд не запущен: ./scripts/start.sh" >&2; exit 1; }
+docker image inspect "$CURL_IMAGE" >/dev/null 2>&1 || docker pull -q "$CURL_IMAGE" >/dev/null
+
+env_value() { sed -n "s/^$1=//p" .env; }
 
 step() { printf '\n== %s\n' "$*"; }
 uuid() { cat /proc/sys/kernel/random/uuid 2>/dev/null || uuidgen | tr 'A-Z' 'a-z'; }
@@ -24,7 +38,7 @@ call() {
   set -- -s --path-as-is -w '\n%{http_code}' -X "$1" "$2" -H "X-Request-Id: $rid" -H 'Content-Type: application/json'
   [ -z "$data" ] || set -- "$@" --data-binary "$data"
   [ -z "$auth" ] || set -- "$@" -H "Authorization: $auth"
-  out=$(docker compose exec -T lab-control curl "$@")
+  out=$(docker run --rm --network "$TRAFFIC" "$CURL_IMAGE" "$@")
   status=$(printf '%s' "$out" | tail -n 1)
   body=$(printf '%s' "$out" | sed '$d')
 }
@@ -99,11 +113,17 @@ expect 400 "Битый JSON"
 docker compose logs --no-color --no-log-prefix shop-protected | grep "requestId=$rid" | cut -c1-260
 
 step "6. Detector: 12 неудачных входов с одного IP за минуту дают инцидент CS-01"
-run_id=$(uuid)
-docker compose exec -T lab-control sh -c "curl -s -o /dev/null -w '   prepare %{http_code}\n' -X PUT \
-  -H \"Authorization: Bearer \$LAB_DETECTOR_CONTROL_TOKEN\" -H 'X-Request-Id: $(uuid)' $DETECTOR/runs/$run_id"
-docker compose exec -T -e RUN_ID="$run_id" -e DETECTOR="$DETECTOR" shop-protected sh -s <<'EOF'
 # Синтетическая пачка access-логов Shop: доставка AccessLog из Gateway/Shop ещё не реализована.
+LAB_DETECTOR_CONTROL_TOKEN=$(env_value LAB_DETECTOR_CONTROL_TOKEN) \
+LAB_DETECTOR_SHOP_TOKEN=$(env_value LAB_DETECTOR_SHOP_TOKEN) \
+  docker run --rm -i --network "$INGEST" --entrypoint sh \
+    -e LAB_DETECTOR_CONTROL_TOKEN -e LAB_DETECTOR_SHOP_TOKEN -e RUN_ID="$(uuid)" -e DETECTOR="$DETECTOR" \
+    "$CURL_IMAGE" -s <<'DETECTOR_DEMO'
+set -eu
+rid() { cat /proc/sys/kernel/random/uuid; }
+control="Authorization: Bearer $LAB_DETECTOR_CONTROL_TOKEN"
+curl -s -o /dev/null -w '   prepare %{http_code}\n' -X PUT -H "$control" -H "X-Request-Id: $(rid)" "$DETECTOR/runs/$RUN_ID"
+
 start=$(( $(date +%s) - 30 ))
 entries=""
 i=1
@@ -111,38 +131,35 @@ while [ "$i" -le 12 ]; do
   time=$(date -u -d "@$((start + i * 2))" +%Y-%m-%dT%H:%M:%SZ)
   hash=$(printf 'demo-attempt-%d' "$i" | sha256sum | cut -c1-64)
   entry=$(printf '{"sequence":%d,"requestId":"%s","time":"%s","remote_addr":"198.51.100.7","user":null,"method":"POST","path":"/api/v1/auth/login","route":"/api/v1/auth/login","status":401,"bytes":120,"request_time":0.05,"user_agent":"lab-demo","req_hash":"%s"}' \
-    "$i" "$(cat /proc/sys/kernel/random/uuid)" "$time" "$hash")
+    "$i" "$(rid)" "$time" "$hash")
   entries="${entries:+$entries,}$entry"
   i=$((i + 1))
 done
 curl -s -o /dev/null -w '   log-batch (12 x POST /auth/login 401) %{http_code}\n' -X POST \
-  -H "Authorization: Bearer $LAB_DETECTOR_SHOP_TOKEN" -H "X-Request-Id: $(cat /proc/sys/kernel/random/uuid)" \
+  -H "Authorization: Bearer $LAB_DETECTOR_SHOP_TOKEN" -H "X-Request-Id: $(rid)" \
   -H 'Content-Type: application/json' --data-binary "{\"producer\":\"SHOP\",\"entries\":[$entries]}" \
   "$DETECTOR/runs/$RUN_ID/log-batches"
-EOF
-deadline=$(( $(date +%s) + 120 ))
-docker compose exec -T -e RUN_ID="$run_id" -e DETECTOR="$DETECTOR" -e DEADLINE="$deadline" lab-control sh -s <<'EOF'
-auth="Authorization: Bearer $LAB_DETECTOR_CONTROL_TOKEN"
-rid() { cat /proc/sys/kernel/random/uuid; }
-deadline_at=$(date -u -d "@$DEADLINE" +%Y-%m-%dT%H:%M:%SZ)
-curl -s -o /dev/null -w '   finish %{http_code}\n' -X PUT -H "$auth" -H "X-Request-Id: $(rid)" \
+
+deadline_at=$(date -u -d "@$(( $(date +%s) + 120 ))" +%Y-%m-%dT%H:%M:%SZ)
+curl -s -o /dev/null -w '   finish %{http_code}\n' -X PUT -H "$control" -H "X-Request-Id: $(rid)" \
   -H 'Content-Type: application/json' \
-  --data "{\"gatewayLastSequence\":0,\"shopLastSequence\":12,\"deadlineAt\":\"$deadline_at\"}" "$DETECTOR/runs/$RUN_ID/finish"
+  --data "{\"gatewayLastSequence\":0,\"shopLastSequence\":12,\"deadlineAt\":\"$deadline_at\"}" \
+  "$DETECTOR/runs/$RUN_ID/finish"
 state=""
 tries=0
 while [ "$state" != COMPLETED ] && [ "$tries" -lt 60 ]; do
-  state=$(curl -s -H "$auth" -H "X-Request-Id: $(rid)" "$DETECTOR/runs/$RUN_ID" \
+  state=$(curl -s -H "$control" -H "X-Request-Id: $(rid)" "$DETECTOR/runs/$RUN_ID" \
     | sed -n 's/.*"state":"\([A-Z]*\)".*/\1/p')
   tries=$((tries + 1))
   [ "$state" = COMPLETED ] || sleep 1
 done
 echo "   analysis $state"
-page=$(curl -s -H "$auth" -H "X-Request-Id: $(rid)" "$DETECTOR/runs/$RUN_ID/incidents")
+page=$(curl -s -H "$control" -H "X-Request-Id: $(rid)" "$DETECTOR/runs/$RUN_ID/incidents")
 family=$(printf '%s' "$page" | sed -n 's/.*"family":"\([A-Z_]*\)".*/\1/p')
 description=$(printf '%s' "$page" | sed -n 's/.*"description":"\([^"]*\)".*/\1/p')
 echo "   incident $family: $description"
 [ "$state" = COMPLETED ] && [ -n "$family" ] || { echo "FAIL Detector не создал инцидент"; exit 1; }
-EOF
+DETECTOR_DEMO
 
 step "7. Проверка логов: JSON и отсутствие секретов"
 ./scripts/check-logs.sh "$password" "$token"
