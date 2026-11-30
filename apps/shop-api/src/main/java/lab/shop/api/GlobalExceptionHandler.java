@@ -29,7 +29,7 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
     @ExceptionHandler({AuthenticationException.class, UnauthorizedException.class})
     public ResponseEntity<Problem> handleUnauthorized(RuntimeException ex, HttpServletRequest request) {
         UUID requestId = getRequestId(request);
-        log.info("401 requestId={}: {}", requestId, ex.getMessage());
+        log.info("401 requestId={}: {}", requestId, describe(ex));
 
         HttpHeaders headers = new HttpHeaders();
         headers.set(HttpHeaders.WWW_AUTHENTICATE, "Bearer");
@@ -87,7 +87,7 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
         if (statusCode.is5xxServerError()) {
             log.error("{} requestId={}", statusCode.value(), requestId, ex);
         } else {
-            log.info("{} requestId={}: {}", statusCode.value(), requestId, ex.getMessage());
+            log.info("{} requestId={}: {}", statusCode.value(), requestId, describe(ex));
         }
 
         ResponseEntity<Problem> response = respond(statusCode, headers, requestId);
@@ -109,6 +109,15 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
         headers.putAll(extraHeaders);
         headers.setContentType(MediaType.APPLICATION_PROBLEM_JSON);
         return new ResponseEntity<>(problem, headers, statusCode);
+    }
+
+    /**
+     * Shop exceptions carry fixed texts from code. Framework messages may echo request content,
+     * for example an unquoted password in a JSON parse error, so only their type is logged.
+     */
+    private static String describe(Exception ex) {
+        return ex.getClass().getPackageName().equals(BadRequestException.class.getPackageName())
+                ? ex.getMessage() : ex.getClass().getSimpleName();
     }
 
     private static Problem.CodeEnum codeFor(HttpStatusCode statusCode) {

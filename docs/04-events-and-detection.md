@@ -62,6 +62,10 @@ Gateway и оба Shop пишут отдельный operational-журнал `d
 
 При недоступном каталоге на старте ошибка конфигурации Logback препятствует нормальному запуску. Ошибки записи во время работы диагностирует Logback; подтверждения долговечной записи и отката бизнес-операции нет. Стенд предполагает исправное локальное хранилище. Для расчёта метрик применяется отдельный контракт полноты access-логов.
 
+## Операционные логи и маскирование
+
+Каждый Java-сервис пишет stdout только JSON-событиями формата logstash; `trace_id` в MDC равен X-Request-Id. Это вход LGTM и оператора, а не Detector. Пароли, JWT, заголовок Authorization, cookies и тела запросов в логи не пишутся. Сообщения исключений фреймворков, которые могут повторять фрагменты запроса, Shop заменяет типом исключения. Общий `SecretMasker` из `lab-contracts` маскирует оставшиеся шаблоны секретов (Bearer/Basic, JWT, значения ключей password/token/secret/api_key/cookie) во всех строковых полях события. Проверка стенда - `scripts/check-logs.sh`, она входит в CI. Подробности - в README.
+
 ## Формат access-лога v1
 
 LogBatch содержит producer GATEWAY/SHOP и entries. В каждой записи обязательны sequence, requestId, time, remote_addr, user, method, path, route, status, bytes, request_time, user_agent и req_hash; неизвестные user/route/user_agent/req_hash равны null. [JSON Schema](../contracts/schemas/logs.yaml) и [пример пачки](../contracts/examples/log-batch.json) задают точные типы и пределы.

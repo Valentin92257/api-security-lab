@@ -35,3 +35,9 @@ lab:
     shop-token: ${LAB_DETECTOR_SHOP_TOKEN:}
     poll-interval-ms: 500
     max-incidents: 10000
+logging:
+  structured:
+    format:
+      console: logstash
+    json:
+      customizer: lab.contracts.logging.SecretMaskingJsonMembersCustomizer

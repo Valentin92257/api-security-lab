@@ -34,3 +34,9 @@ lab:
     user-count: ${LAB_FIXTURE_USER_COUNT:24}
     cs-attempts: ${LAB_FIXTURE_CS_ATTEMPTS:200}
     cs-valid-accounts: ${LAB_FIXTURE_CS_VALID_ACCOUNTS:3}
+logging:
+  structured:
+    format:
+      console: logstash
+    json:
+      customizer: lab.contracts.logging.SecretMaskingJsonMembersCustomizer
