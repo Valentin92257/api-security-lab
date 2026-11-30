@@ -111,7 +111,7 @@ Health Control проверяет БД. Shop реализует все девя�
 и заказы) в обоих режимах; Gateway проверяет JWT и проксирует protected-запросы со сквозным ID и access-логами. Detector принимает
 LogBatch, применяет правила входа CS-01-CS-05 и завершает анализ по границам последовательностей.
 Java-контейнеры работают без root с read-only файловой системой и временными файлами в `/tmp`.
-Состояние и логи: `docker compose ps`, `docker compose logs --tail=100`.
+Состояние и логи: `docker compose ps`, `docker compose logs --tail=100`. Все Java-сервисы пишут JSON без секретов (см. [Логи и маскирование секретов](#логи-и-маскирование-секретов)), демонстрация: `./scripts/demo.sh`.
 
 ## БД
 
@@ -450,3 +450,38 @@ docker compose exec -T shop-vulnerable tail -n 20 /app/logs/decisions.jsonl
 Каталог сохраняется при пересоздании контейнера; `docker compose down --volumes` удаляет журналы вместе с данными БД. Ротация: 10 MB/день, архивы до 7 дней и 100 MB. `DECISION_LOG_PATH` задаёт полный путь файла; каталог должен быть доступен на запись пользователю сервиса.
 
 Сейчас журнал охватывает технические проверки request ID, маршрута и размера запроса и проверку JWT в Gateway. Экспериментальные политики Shop подключаются через `DecisionLog.record` по мере реализации. ALLOW относится к одной проверке, а итоговый HTTP-ответ смотрят в access-логе.
+
+## Логи и маскирование секретов
+
+Все пять Java-сервисов пишут в stdout только JSON-события в формате logstash (`logging.structured.format.console`): `@timestamp`, `level`, `logger_name`, `message`, MDC (`trace_id`) и key-value поля. Access-логи `http_request` Gateway и Shop описаны выше, журнал решений - в предыдущем разделе.
+
+Значения секретов в логи не пишутся: access-лог не содержит тел, заголовков и query, журнал решений - только фиксированные коды. Shop для исключений фреймворков (разбор JSON, Spring Security) пишет только тип исключения: их сообщения могут содержать фрагменты запроса, например пароль без кавычек в битом JSON. Собственные исключения Shop пишутся с текстом из кода.
+
+Дополнительно `lab.contracts.logging.SecretMaskingJsonMembersCustomizer` (подключён в `application.yaml` каждого сервиса через `logging.structured.json.customizer`) пропускает каждое строковое значение JSON-события через `SecretMasker`: сообщение, стектрейс, MDC и key-value. Он заменяет на `***`:
+
+| Шаблон | Пример |
+|---|---|
+| `Bearer`/`Basic` и значение от 8 символов | `Authorization: Bearer ***` |
+| Compact JWT (`eyJ...` с точками) | `token ***` |
+| Значение ключей `*password*`, `*pwd*`, `*token*`, `*secret*` (в том числе `JWT_SECRET_PROTECTED`), `api_key`, `authorization`, `cookie` в JSON, query и `key=value`/`key: value` | `{"password":"***"}`, `LAB_OPERATOR_TOKEN=***` |
+| Сырой токен в ошибке Jackson | `Unrecognized token '***'` |
+
+Маскирование - страховка от ошибок, а не разрешение логировать секреты. Журнал решений пишется отдельным appender и маскировщик не использует. Логи PostgreSQL не меняются.
+
+Проверка запущенного стенда:
+
+```sh
+./scripts/check-logs.sh [секрет...]
+```
+
+Скрипт падает, если строка лога Java-сервиса не JSON или в логах сервисов, журналах решений и логах БД найдено значение `*TOKEN*`/`*SECRET*`/`*PASSWORD*` из `.env`, переданное аргументом значение, JWT или Bearer-токен. Найденные значения он не печатает. Unit-тесты: `SecretMaskerTest`, `SecretMaskingStructuredLoggingTest` (настоящий logback с форматом logstash), `ExceptionLoggingTest` в Shop.
+
+## Демонстрация
+
+[Сценарий демонстрации](docs/07-demo.md) выполняется одной командой на запущенном стенде; CI запускает его в `compose-smoke`:
+
+```sh
+./scripts/demo.sh
+```
+
+Он проходит путь пользователя через Gateway, отказы JWT с причинами в журнале решений, корреляцию по X-Request-Id, маскирование, инцидент Detector на синтетической пачке логов и завершается `check-logs.sh`.
