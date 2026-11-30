@@ -74,6 +74,8 @@ jobs:
           check shop-vulnerable 8080
           check shop-protected 8080
           check lab-detector 8080
+      - name: Demo scenario and log check
+        run: ./scripts/demo.sh
       - name: Show logs on failure
         if: failure()
         run: docker compose logs --tail=200

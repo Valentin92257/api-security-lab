@@ -45,3 +45,5 @@ logging:
   structured:
     format:
       console: logstash
+    json:
+      customizer: lab.contracts.logging.SecretMaskingJsonMembersCustomizer
