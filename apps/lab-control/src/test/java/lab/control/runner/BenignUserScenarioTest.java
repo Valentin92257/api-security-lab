@@ -55,8 +55,10 @@ class BenignUserScenarioTest {
         String expectedHost = target == GatewayTarget.VULNERABLE ? "http://lab-gateway:8081" : "http://lab-gateway:8082";
         var sent = capturedRequests(3);
         assertThat(evidence).singleElement().satisfies(entry -> {
-            assertThat(entry.session()).isEqualTo(session);
-            assertThat(entry.steps()).hasSize(3);
+            assertThat(entry.clientIp()).isEqualTo("198.51.100.10");
+            assertThat(entry.login()).isEqualTo("cs_benign_01");
+            assertThat(entry.plannedSteps()).isEqualTo(3);
+            assertThat(entry.steps()).containsExactlyElementsOf(saved);
         });
         assertThat(saved).hasSize(3).allSatisfy(result -> {
             assertThat(result.trialId()).isEqualTo(trialId);
@@ -96,7 +98,9 @@ class BenignUserScenarioTest {
         assertThat(bodyOf(cart)).isEqualTo("{\"quantity\":2}");
 
         verify(validator, times(1)).validateLoginRequest(anyString());
+        String evidenceJson = json.jsonMapper().writeValueAsString(evidence);
         assertThat(evidence.toString()).doesNotContain("password-secret", "benign-jwt-1");
+        assertThat(evidenceJson).doesNotContain("password-secret", "benign-jwt-1", "password", "accessToken");
         assertThat(saved.toString()).doesNotContain("password-secret", "benign-jwt-1");
     }
 
@@ -121,7 +125,7 @@ class BenignUserScenarioTest {
     @Test
     void isolatesTokensAndClientAddressesAcrossMultipleSessions() {
         var loginCounter = new AtomicInteger();
-        when(client.<byte[]>sendAsync(any(), any())).thenAnswer(call -> CompletableFuture.completedFuture(httpResponse(200)));
+        when(client.<byte[]>sendAsync(any(), any())).thenAnswer(_ -> CompletableFuture.completedFuture(httpResponse(200)));
         when(validator.validateResponse(any(), anyInt(), any(), any(), any())).thenAnswer(call -> {
             ShopRoute route = call.getArgument(0);
             if (route == ShopRoute.LOGIN) {
@@ -135,9 +139,13 @@ class BenignUserScenarioTest {
         var evidence = run(GatewayTarget.VULNERABLE, List.of(first, second));
 
         assertThat(evidence).hasSize(2);
-        assertThat(evidence.get(0).session()).isEqualTo(first);
+        assertThat(evidence.get(0).clientIp()).isEqualTo("198.51.100.10");
+        assertThat(evidence.get(0).login()).isEqualTo("cs_benign_01");
+        assertThat(evidence.get(0).plannedSteps()).isEqualTo(3);
         assertThat(evidence.get(0).steps()).hasSize(3);
-        assertThat(evidence.get(1).session()).isEqualTo(second);
+        assertThat(evidence.get(1).clientIp()).isEqualTo("198.51.100.11");
+        assertThat(evidence.get(1).login()).isEqualTo("bola_benign_01");
+        assertThat(evidence.get(1).plannedSteps()).isEqualTo(3);
         assertThat(evidence.get(1).steps()).hasSize(3);
 
         var sent = capturedRequests(6);
@@ -173,7 +181,7 @@ class BenignUserScenarioTest {
 
         assertThat(evidence).hasSize(2);
         assertThat(evidence.get(0).steps()).singleElement()
-                .satisfies(step -> assertThat(step.result().status()).isEqualTo(401));
+                .satisfies(step -> assertThat(step.status()).isEqualTo(401));
         assertThat(evidence.get(1).steps()).hasSize(3);
         capturedRequests(4);
     }
@@ -282,7 +290,7 @@ class BenignUserScenarioTest {
     @Test
     void stopsRunAfterAnInterruptedHttpStep() {
         var pending = new CompletableFuture<HttpResponse<byte[]>>();
-        when(client.<byte[]>sendAsync(any(), any())).thenAnswer(call -> {
+        when(client.<byte[]>sendAsync(any(), any())).thenAnswer(_ -> {
             Thread.currentThread().interrupt();
             return pending;
         });
@@ -293,7 +301,7 @@ class BenignUserScenarioTest {
             var evidence = run(GatewayTarget.PROTECTED, List.of(first, second));
             assertThat(evidence).singleElement().satisfies(entry ->
                     assertThat(entry.steps()).singleElement().satisfies(step ->
-                            assertThat(step.result().outcome()).isEqualTo(StepOutcome.INTERRUPTED)));
+                            assertThat(step.outcome()).isEqualTo(StepOutcome.INTERRUPTED)));
             capturedRequests(1);
         } finally {
             Thread.interrupted();
@@ -322,7 +330,7 @@ class BenignUserScenarioTest {
     }
 
     private void respondAllOk(String token) {
-        when(client.<byte[]>sendAsync(any(), any())).thenAnswer(call -> CompletableFuture.completedFuture(httpResponse(200)));
+        when(client.<byte[]>sendAsync(any(), any())).thenAnswer(_ -> CompletableFuture.completedFuture(httpResponse(200)));
         when(validator.validateResponse(any(), anyInt(), any(), any(), any())).thenAnswer(call -> {
             ShopRoute route = call.getArgument(0);
             return route == ShopRoute.LOGIN ? tokenBody(token) : json.jsonMapper().createObjectNode();
