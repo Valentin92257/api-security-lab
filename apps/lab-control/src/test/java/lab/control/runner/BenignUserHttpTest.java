@@ -105,7 +105,9 @@ class BenignUserHttpTest {
             List<BenignUserScenario.SessionEvidence> evidence = evidenceRef.get();
             assertThat(evidence).hasSize(3);
             for (int i = 0; i < sessions.size(); i++) {
-                assertThat(evidence.get(i).session()).isEqualTo(sessions.get(i));
+                assertThat(evidence.get(i).clientIp()).isEqualTo(sessions.get(i).clientIp());
+                assertThat(evidence.get(i).login()).isEqualTo(benignUsers.get(i).login());
+                assertThat(evidence.get(i).plannedSteps()).isEqualTo(3);
                 assertThat(evidence.get(i).steps()).hasSize(3);
             }
 
@@ -122,10 +124,12 @@ class BenignUserHttpTest {
             assertThat(observed.get(4).rawQuery()).isNotNull().startsWith("q=");
             assertThat(observed.get(7).rawQuery()).isNull();
 
+            String evidenceJson = codec.jsonMapper().writeValueAsString(evidence);
             for (FixtureUser user : benignUsers) {
                 assertThat(saved.toString()).doesNotContain(user.password(), token(user));
                 assertThat(completed.toString()).doesNotContain(user.password(), token(user));
                 assertThat(evidence.toString()).doesNotContain(user.password(), token(user));
+                assertThat(evidenceJson).doesNotContain(user.password(), token(user), "password", "accessToken");
             }
         } finally {
             server.stop(0);

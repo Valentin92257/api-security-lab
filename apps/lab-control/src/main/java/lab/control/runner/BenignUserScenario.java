@@ -40,7 +40,7 @@ public class BenignUserScenario {
     }
 
     private SessionEvidence runSession(RunContext run, GatewayTarget target, BenignSession session) {
-        List<StepResponse> executed = new ArrayList<>(session.actions().size());
+        List<StepResult> executed = new ArrayList<>(session.actions().size());
         SessionState state = new SessionState(session.clientIp());
         for (BenignAction action : session.actions()) {
             if (run.isStopped()) {
@@ -50,12 +50,13 @@ public class BenignUserScenario {
             if (response == null) {
                 break;
             }
-            executed.add(response);
+            executed.add(response.result());
             if (run.isStopped() || !advance(action, state, response)) {
                 break;
             }
         }
-        return new SessionEvidence(session, executed);
+        String login = ((BenignAction.Login) session.actions().getFirst()).login();
+        return new SessionEvidence(session.clientIp(), login, session.actions().size(), executed);
     }
 
     /**
@@ -140,7 +141,7 @@ public class BenignUserScenario {
         }
     }
 
-    public record SessionEvidence(BenignSession session, List<StepResponse> steps) {
+    public record SessionEvidence(String clientIp, String login, int plannedSteps, List<StepResult> steps) {
         public SessionEvidence {
             steps = List.copyOf(steps);
         }
