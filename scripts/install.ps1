@@ -63,6 +63,35 @@ function Install-ApiSecurityLab {
         Write-EnvLines $Path $lines.ToArray()
     }
 
+    function New-EnvFromExample([string]$Source, [string]$Destination) {
+        $outLines = [System.Collections.Generic.List[string]]::new()
+        foreach ($line in [System.IO.File]::ReadAllLines($Source, $utf8NoBom)) {
+            if ($line -match '^([^#=]+)=replace-with-') { $outLines.Add("$($Matches[1])=$(New-RandomSecret)") }
+            elseif ($env:LAB_CONTROL_PORT -and $line -like 'LAB_CONTROL_PORT=*') { $outLines.Add("LAB_CONTROL_PORT=$($env:LAB_CONTROL_PORT)") }
+            else { $outLines.Add($line) }
+        }
+        Write-EnvLines $Destination $outLines.ToArray()
+    }
+
+    function Add-MissingEnvKeys([string]$Source, [string]$Destination) {
+        $currentLines = [System.Collections.Generic.List[string]]::new([System.IO.File]::ReadAllLines($Destination, $utf8NoBom))
+        $existingKeys = @{}
+        foreach ($line in $currentLines) { if ($line -match '^([^#=]+)=') { $existingKeys[$Matches[1]] = $true } }
+        $added = [System.Collections.Generic.List[string]]::new()
+        foreach ($line in [System.IO.File]::ReadAllLines($Source, $utf8NoBom)) {
+            if ($line -match '^([^#=]+)=(.*)$' -and -not $existingKeys.ContainsKey($Matches[1])) {
+                $val = if ($Matches[2] -like 'replace-with-*') { New-RandomSecret } else { $Matches[2] }
+                $currentLines.Add("$($Matches[1])=${val}")
+                $existingKeys[$Matches[1]] = $true
+                $added.Add($Matches[1])
+            }
+        }
+        if ($added.Count -gt 0) {
+            Write-EnvLines $Destination $currentLines.ToArray()
+            Write-Host "В .env добавлены новые переменные из .env.example: $($added -join ' ')"
+        }
+    }
+
     $repo = if ($env:LAB_REPO) { $env:LAB_REPO } else { 'Valentin92257/api-security-lab' }
     $ref = if ($env:LAB_REF) { $env:LAB_REF } else { 'main' }
     $dir = if ($env:LAB_DIR) { $env:LAB_DIR } else { 'api-security-lab' }
@@ -100,31 +129,10 @@ function Install-ApiSecurityLab {
                 throw "Есть volume с данными БД ($existingVol), но нет .env: прежние пароли не восстановить. Верни прежний .env или удали данные: docker compose down --volumes"
             }
 
-            $outLines = [System.Collections.Generic.List[string]]::new()
-            foreach ($line in [System.IO.File]::ReadAllLines($envExamplePath, $utf8NoBom)) {
-                if ($line -match '^([^#=]+)=replace-with-') { $outLines.Add("$($Matches[1])=$(New-RandomSecret)") }
-                elseif ($env:LAB_CONTROL_PORT -and $line -like 'LAB_CONTROL_PORT=*') { $outLines.Add("LAB_CONTROL_PORT=$($env:LAB_CONTROL_PORT)") }
-                else { $outLines.Add($line) }
-            }
-            Write-EnvLines $envPath $outLines.ToArray()
+            New-EnvFromExample $envExamplePath $envPath
             Write-Host 'Создан .env со случайными секретами.'
         } else {
-            $currentLines = [System.Collections.Generic.List[string]]::new([System.IO.File]::ReadAllLines($envPath, $utf8NoBom))
-            $existingKeys = @{}
-            foreach ($line in $currentLines) { if ($line -match '^([^#=]+)=') { $existingKeys[$Matches[1]] = $true } }
-            $added = [System.Collections.Generic.List[string]]::new()
-            foreach ($line in [System.IO.File]::ReadAllLines($envExamplePath, $utf8NoBom)) {
-                if ($line -match '^([^#=]+)=(.*)$' -and -not $existingKeys.ContainsKey($Matches[1])) {
-                    $val = if ($Matches[2] -like 'replace-with-*') { New-RandomSecret } else { $Matches[2] }
-                    $currentLines.Add("$($Matches[1])=${val}")
-                    $existingKeys[$Matches[1]] = $true
-                    $added.Add($Matches[1])
-                }
-            }
-            if ($added.Count -gt 0) {
-                Write-EnvLines $envPath $currentLines.ToArray()
-                Write-Host "В .env добавлены новые переменные из .env.example: $($added -join ' ')"
-            }
+            Add-MissingEnvKeys $envExamplePath $envPath
         }
 
         if ($explicitVersion) { Set-EnvKey $envPath 'LAB_VERSION' $explicitVersion }

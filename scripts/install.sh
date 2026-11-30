@@ -8,11 +8,11 @@ fail() {
   exit 1
 }
 
-fetch_file() {
+fetch_file() (
   tmp="${2}.tmp.$$"
   curl -fsSL --max-time 30 -o "$tmp" "$1" || { rm -f "$tmp"; fail "Не удалось скачать $1"; }
   mv "$tmp" "$2"
-}
+)
 
 gen_secret() {
   if command -v openssl >/dev/null 2>&1; then
@@ -24,41 +24,38 @@ gen_secret() {
   fi
 }
 
-upsert_env_key() {
+upsert_env_key() (
   file=$1 key=$2 value=$3 tmp="${1}.tmp.$$" cr=$(printf '\r') found=0
-  (
-    umask 077
-    : > "$tmp"
-    while IFS= read -r line || [ -n "$line" ]; do
-      line=${line%"$cr"}
-      case "$line" in
-        "${key}="*) printf '%s=%s\n' "$key" "$value" >> "$tmp"; found=1 ;;
-        *) printf '%s\n' "$line" >> "$tmp" ;;
-      esac
-    done < "$file"
-    [ "$found" -eq 1 ] || printf '%s=%s\n' "$key" "$value" >> "$tmp"
-  )
+  umask 077
+  : > "$tmp"
+  while IFS= read -r line || [ -n "$line" ]; do
+    line=${line%"$cr"}
+    case "$line" in
+      "${key}="*) printf '%s=%s\n' "$key" "$value" >> "$tmp"; found=1 ;;
+      *) printf '%s\n' "$line" >> "$tmp" ;;
+    esac
+  done < "$file"
+  [ "$found" -eq 1 ] || printf '%s=%s\n' "$key" "$value" >> "$tmp"
   mv "$tmp" "$file"
-}
+)
 
-create_env_from_example() {
+create_env_from_example() (
   src=$1 dst=$2 tmp="${2}.tmp.$$" cr=$(printf '\r')
-  (
-    umask 077
-    while IFS= read -r line || [ -n "$line" ]; do
-      line=${line%"$cr"}
-      case "$line" in
-        *=replace-with-*) printf '%s=%s\n' "${line%%=*}" "$(gen_secret)" ;;
-        LAB_CONTROL_PORT=*) printf 'LAB_CONTROL_PORT=%s\n' "${LAB_CONTROL_PORT:-${line#*=}}" ;;
-        *) printf '%s\n' "$line" ;;
-      esac
-    done < "$src" > "$tmp"
-  )
+  umask 077
+  while IFS= read -r line || [ -n "$line" ]; do
+    line=${line%"$cr"}
+    case "$line" in
+      *=replace-with-*) printf '%s=%s\n' "${line%%=*}" "$(gen_secret)" ;;
+      LAB_CONTROL_PORT=*) printf 'LAB_CONTROL_PORT=%s\n' "${LAB_CONTROL_PORT:-${line#*=}}" ;;
+      *) printf '%s\n' "$line" ;;
+    esac
+  done < "$src" > "$tmp"
   mv "$tmp" "$dst"
-}
+)
 
-append_missing_env_keys() {
+append_missing_env_keys() (
   src=$1 dst=$2 cr=$(printf '\r') added=""
+  umask 077
   while IFS= read -r line || [ -n "$line" ]; do
     line=${line%"$cr"}
     case "$line" in
@@ -68,14 +65,14 @@ append_missing_env_keys() {
         if ! grep -q "^${key}=" "$dst"; then
           val=${line#*=}
           case "$val" in replace-with-*) val=$(gen_secret) ;; esac
-          (umask 077; printf '%s=%s\n' "$key" "$val" >> "$dst")
+          printf '%s=%s\n' "$key" "$val" >> "$dst"
           added="${added} ${key}"
         fi
         ;;
     esac
   done < "$src"
   [ -z "$added" ] || echo "В .env добавлены новые переменные из .env.example:${added}"
-}
+)
 
 main() {
   repo=${LAB_REPO:-Valentin92257/api-security-lab}
