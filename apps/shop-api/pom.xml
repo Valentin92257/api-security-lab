@@ -77,6 +77,20 @@
   </dependencies>
   <build>
     <finalName>app</finalName>
+    <testResources>
+      <testResource>
+        <directory>src/test/resources</directory>
+      </testResource>
+      <testResource>
+        <directory>${project.basedir}/../../contracts</directory>
+        <targetPath>contracts</targetPath>
+        <includes>
+          <include>shop-api.openapi.yaml</include>
+          <include>schemas/shop.yaml</include>
+          <include>schemas/common.yaml</include>
+        </includes>
+      </testResource>
+    </testResources>
     <plugins>
       <plugin>
         <groupId>org.springframework.boot</groupId>

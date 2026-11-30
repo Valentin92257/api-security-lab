@@ -3,30 +3,19 @@ package lab.shop.api;
 import lab.contracts.shop.model.*;
 import lab.shop.api.exception.BadRequestException;
 import lab.shop.api.exception.NotFoundException;
-import lab.shop.api.security.JwtService;
-import lab.shop.application.service.CartService;
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.test.web.server.LocalServerPort;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.test.context.ActiveProfiles;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.json.JsonMapper;
 
-import java.net.URI;
-import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
-import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
-import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
@@ -35,37 +24,11 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 @ActiveProfiles("protected")
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
-class CartEndpointTest {
+class CartEndpointTest extends AbstractShopEndpointTest {
 
     private static final long CURRENT_USER_ID = 1L;
     private static final long CART_ID = 10L;
     private static final Instant T0 = Instant.parse("2026-01-01T10:00:00Z");
-    private static final String BASE_PATH = "/api/v1";
-
-    @LocalServerPort
-    private int port;
-
-    @MockitoBean
-    private CartService cartService;
-
-    @Autowired
-    private JwtService jwtService;
-
-    @Autowired
-    private JsonMapper jsonMapper;
-
-    private HttpClient client;
-
-    @BeforeEach
-    void setUpClient() {
-        client = HttpClient.newHttpClient();
-    }
-
-    @AfterEach
-    void tearDownClient() {
-        client.close();
-    }
 
     @Test
     @DisplayName("GET /cart возвращает 200 и сериализованную корзину")
@@ -76,8 +39,7 @@ class CartEndpointTest {
 
         HttpResponse<String> response = get("/cart", tokenFor(CURRENT_USER_ID));
 
-        assertThat(response.statusCode()).isEqualTo(200);
-        JsonNode body = json(response);
+        JsonNode body = assertJsonResponse(response, 200, "Cart");
         assertThat(body.get("id").asLong()).isEqualTo(CART_ID);
         assertThat(body.get("userId").asLong()).isEqualTo(CURRENT_USER_ID);
         assertThat(body.get("revision").asLong()).isZero();
@@ -91,7 +53,7 @@ class CartEndpointTest {
     void getCartWithoutTokenIsUnauthorized() throws Exception {
         HttpResponse<String> response = get("/cart", null);
 
-        assertThat(response.statusCode()).isEqualTo(401);
+        assertProblem(response, 401, "UNAUTHORIZED");
         verifyNoInteractions(cartService);
     }
 
@@ -102,8 +64,7 @@ class CartEndpointTest {
 
         HttpResponse<String> response = get("/cart", tokenFor(CURRENT_USER_ID));
 
-        assertThat(response.statusCode()).isEqualTo(404);
-        assertThat(json(response).get("code").asString()).isEqualTo("NOT_FOUND");
+        assertProblem(response, 404, "NOT_FOUND");
     }
 
     @Test
@@ -116,8 +77,7 @@ class CartEndpointTest {
 
         HttpResponse<String> response = put("/cart/items/5", Map.of("quantity", 2), tokenFor(CURRENT_USER_ID));
 
-        assertThat(response.statusCode()).isEqualTo(200);
-        JsonNode body = json(response);
+        JsonNode body = assertJsonResponse(response, 200, "Cart");
         assertThat(body.get("revision").asLong()).isEqualTo(1L);
         assertThat(body.get("subtotal").asLong()).isEqualTo(3000L);
         assertThat(body.get("items").get(0).get("quantity").asInt()).isEqualTo(2);
@@ -130,8 +90,24 @@ class CartEndpointTest {
 
         HttpResponse<String> response = put("/cart/items/5", Map.of(), tokenFor(CURRENT_USER_ID));
 
-        assertThat(response.statusCode()).isEqualTo(400);
-        assertThat(json(response).get("code").asString()).isEqualTo("INVALID_REQUEST");
+        assertProblem(response, 400, "INVALID_REQUEST");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "{\"quantity\":\"2\"}",
+            "{\"quantity\":2.0}",
+            "{\"quantity\":1,\"quantity\":2}",
+            "{\"quantity\":1,\"userId\":99}"
+    })
+    @DisplayName("Ошибки типов, повторные и неизвестные поля quantity отклоняются до вызова сервиса")
+    void invalidQuantityJsonDoesNotReachService(String body) throws Exception {
+        HttpResponse<String> response = send(request("/cart/items/5", tokenFor(CURRENT_USER_ID))
+                .header("Content-Type", "application/json")
+                .PUT(HttpRequest.BodyPublishers.ofString(body)));
+
+        assertProblem(response, 400, "INVALID_REQUEST");
+        verifyNoInteractions(cartService);
     }
 
     @Test
@@ -139,8 +115,7 @@ class CartEndpointTest {
     void setCartQuantityMalformedIdReturns400() throws Exception {
         HttpResponse<String> response = put("/cart/items/abc", Map.of("quantity", 1), tokenFor(CURRENT_USER_ID));
 
-        assertThat(response.statusCode()).isEqualTo(400);
-        assertThat(json(response).get("code").asString()).isEqualTo("INVALID_REQUEST");
+        assertProblem(response, 400, "INVALID_REQUEST");
         verifyNoInteractions(cartService);
     }
 
@@ -151,8 +126,7 @@ class CartEndpointTest {
 
         HttpResponse<String> response = put("/cart/items/99", Map.of("quantity", 1), tokenFor(CURRENT_USER_ID));
 
-        assertThat(response.statusCode()).isEqualTo(404);
-        assertThat(json(response).get("code").asString()).isEqualTo("NOT_FOUND");
+        assertProblem(response, 404, "NOT_FOUND");
     }
 
     @Test
@@ -160,7 +134,7 @@ class CartEndpointTest {
     void setCartQuantityWithoutTokenIsUnauthorized() throws Exception {
         HttpResponse<String> response = put("/cart/items/5", Map.of("quantity", 1), null);
 
-        assertThat(response.statusCode()).isEqualTo(401);
+        assertProblem(response, 401, "UNAUTHORIZED");
         verifyNoInteractions(cartService);
     }
 
@@ -175,8 +149,7 @@ class CartEndpointTest {
 
         HttpResponse<String> response = put("/cart/coupon", Map.of("code", " save10 "), tokenFor(CURRENT_USER_ID));
 
-        assertThat(response.statusCode()).isEqualTo(200);
-        JsonNode body = json(response);
+        JsonNode body = assertJsonResponse(response, 200, "Cart");
         assertThat(body.get("revision").asLong()).isEqualTo(2L);
         assertThat(body.get("coupon").get("code").asString()).isEqualTo("SAVE10");
         assertThat(body.get("coupon").get("eligibility").asString()).isEqualTo("VALID");
@@ -189,7 +162,7 @@ class CartEndpointTest {
     void selectCartCouponWithoutTokenIsUnauthorized() throws Exception {
         HttpResponse<String> response = put("/cart/coupon", Map.of("code", "SAVE10"), null);
 
-        assertThat(response.statusCode()).isEqualTo(401);
+        assertProblem(response, 401, "UNAUTHORIZED");
         verifyNoInteractions(cartService);
     }
 
@@ -200,38 +173,6 @@ class CartEndpointTest {
 
         HttpResponse<String> response = put("/cart/coupon", Map.of("code", "NOPE"), tokenFor(CURRENT_USER_ID));
 
-        assertThat(response.statusCode()).isEqualTo(404);
-    }
-
-    private String tokenFor(long userId) {
-        return jwtService.issue(userId);
-    }
-
-    private HttpResponse<String> get(String path, String token) throws Exception {
-        HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + BASE_PATH + path))
-                .timeout(Duration.ofSeconds(5))
-                .header("X-Request-Id", UUID.randomUUID().toString())
-                .GET();
-        if (token != null) {
-            builder.header("Authorization", "Bearer " + token);
-        }
-        return client.send(builder.build(), HttpResponse.BodyHandlers.ofString());
-    }
-
-    private HttpResponse<String> put(String path, Object body, String token) throws Exception {
-        String json = jsonMapper.writeValueAsString(body);
-        HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + BASE_PATH + path))
-                .timeout(Duration.ofSeconds(5))
-                .header("X-Request-Id", UUID.randomUUID().toString())
-                .header("Content-Type", "application/json")
-                .PUT(HttpRequest.BodyPublishers.ofString(json));
-        if (token != null) {
-            builder.header("Authorization", "Bearer " + token);
-        }
-        return client.send(builder.build(), HttpResponse.BodyHandlers.ofString());
-    }
-
-    private JsonNode json(HttpResponse<String> response) {
-        return jsonMapper.readTree(response.body());
+        assertProblem(response, 404, "NOT_FOUND");
     }
 }

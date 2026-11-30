@@ -3,6 +3,54 @@
 Control создаёт и читает trial в PostgreSQL; запуск и проверки - в [README](../README.md).
 Ниже - план разработки и приёмки.
 
+## Базовая регрессия Shop API
+
+`AuthEndpointTest`, `GetUserEndpointTest`, `ProductsEndpointTest`, `CartEndpointTest`
+и `OrdersEndpointTest` проверяют HTTP-контракт всех девяти операций, `MediaTypeEndpointTest` -
+406 на неподдерживаемый Accept для всех операций и 415 для операций с телом. Классы
+`Vulnerable*EndpointTest` повторно используют эти же проверки для vulnerable.
+`AbstractShopEndpointTest` задаёт одинаковые Mockito bean overrides для всех пяти
+сервисов: Spring переиспользует один контекст на профиль, а Mockito сбрасывает моки
+между тестами. HTTP-клиент используется в пределах одного тестового класса.
+
+Ожидаемые статусы и значения видны в каждом тесте. Общие assertions проверяют
+Content-Type, сохранение X-Request-Id и исходный JSON по схемам ответов из
+`contracts/shop-api.openapi.yaml`, включая относительные ссылки на `schemas/`.
+Схемы копируются Maven в test resources; отдельные копии спецификаций не хранятся.
+`ShopContractAssertionsTest` проверяет, что нарушения required, nullability,
+additionalProperties, format, внешних ссылок и размера массива обнаруживаются.
+
+| Проверка | Ожидаемый результат | Запуск |
+|---|---|---|
+| Девять операций | Документированный статус, JSON по схеме; nullable coupon присутствует как null | Каждый PR |
+| Ошибки HTTP | Problem по схеме, согласованные HTTP/body status, code и requestId; WWW-Authenticate и Allow там, где нужны | Каждый PR |
+| Синтаксис и типы JSON | Неверные типы, неизвестные/повторные поля и лишнее корневое значение дают 400 до вызова сервиса в обоих режимах | Каждый PR |
+| Checkout HTTP | 201 Order, Idempotency-Replayed true/false; отсутствие Idempotency-Key даёт 400 до сервиса | Каждый PR |
+| Реальные auth/order flows | PostgreSQL, транзакции, revision/no-op, купоны, replay, owner-check и различия режимов | `verify` в каждом PR |
+| Расширенная регрессия | Повторяемая серия гонок и сквозные сценарии через Gateway с проверкой эффекта в БД и логов | Перед релизом; автоматизация полного набора остаётся планом |
+
+HTTP-тесты используют реальные MVC, JSON-конвертеры, security filters и exception
+handler, но подменяют application services. Они не доказывают бизнес-валидацию,
+владение ресурсом или идемпотентность БД: это задача сервисных тестов и
+`Protected/VulnerableAuthFlowIntegrationTest`, `Protected/VulnerableOrderFlowIntegrationTest`.
+Учебные нарушения quantity/quotedTotal в vulnerable не включаются в общий
+набор корректных ответов и проверяются отдельно существующими тестами режима.
+
+Из корня проекта, Java 25:
+
+```sh
+# Быстрый HTTP-контракт и проверка assertions, без Docker
+mvn -B -ntp -pl apps/shop-api -am -Dtest='*EndpointTest,ShopContractAssertionsTest' -Dsurefire.failIfNoSpecifiedTests=false test
+
+# Полная регрессия Shop и lab-contracts, включая PostgreSQL; нужен Docker
+mvn -B -ntp -pl apps/shop-api -am verify
+```
+
+Surefire запускает `*Test`, Failsafe — `*IntegrationTest`; отчёты находятся в
+`target/surefire-reports` и `target/failsafe-reports` соответствующих модулей.
+Нарушение схемы или ожидаемого статуса завершает сборку ошибкой. В CI оба набора
+уже выполняются Maven; Shop workflow также запускается при изменениях схем и lab-contracts.
+
 ## Порядок разработки
 
 | Этап | Работа | Критерий выхода |
