@@ -122,27 +122,4 @@ class AuthEndpointTest extends AbstractShopEndpointTest {
         assertProblem(response, 400, "INVALID_REQUEST");
         verifyNoInteractions(authService);
     }
-
-    @Test
-    @DisplayName("Неподдерживаемый Accept возвращает 406 до вызова сервиса")
-    void unsupportedAcceptReturns406() throws Exception {
-        HttpResponse<String> response = send(request("/auth/login", null)
-                .header("Content-Type", "application/json")
-                .header("Accept", "text/plain")
-                .POST(HttpRequest.BodyPublishers.ofString("{\"login\":\"alice\",\"password\":\"secret\"}")));
-
-        assertProblem(response, 406, "INVALID_REQUEST");
-        verifyNoInteractions(authService);
-    }
-
-    @Test
-    @DisplayName("Неподдерживаемый Content-Type возвращает 415 до вызова сервиса")
-    void unsupportedContentTypeReturns415() throws Exception {
-        HttpResponse<String> response = send(request("/auth/login", null)
-                .header("Content-Type", "text/plain")
-                .POST(HttpRequest.BodyPublishers.ofString("login=alice&password=secret")));
-
-        assertProblem(response, 415, "INVALID_REQUEST");
-        verifyNoInteractions(authService);
-    }
 }

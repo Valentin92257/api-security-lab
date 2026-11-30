@@ -6,7 +6,8 @@ Control создаёт и читает trial в PostgreSQL; запуск и пр
 ## Базовая регрессия Shop API
 
 `AuthEndpointTest`, `GetUserEndpointTest`, `ProductsEndpointTest`, `CartEndpointTest`
-и `OrdersEndpointTest` проверяют HTTP-контракт всех девяти операций. Классы
+и `OrdersEndpointTest` проверяют HTTP-контракт всех девяти операций, `MediaTypeEndpointTest` -
+406 на неподдерживаемый Accept для всех операций и 415 для операций с телом. Классы
 `Vulnerable*EndpointTest` повторно используют эти же проверки для vulnerable.
 `AbstractShopEndpointTest` задаёт одинаковые Mockito bean overrides для всех пяти
 сервисов: Spring переиспользует один контекст на профиль, а Mockito сбрасывает моки
