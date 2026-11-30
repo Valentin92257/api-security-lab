@@ -95,10 +95,17 @@ public class BolaEvaluator {
             return new BolaAssessment(CaseKind.MISSING_ORDER, orderId, Effect.INCONCLUSIVE, response.requestId(),
                     "No usable response evidence: " + response.outcome(), null);
         }
-        boolean notFound = Integer.valueOf(404).equals(response.status());
-        return new BolaAssessment(CaseKind.MISSING_ORDER, orderId,
-                notFound ? Effect.EFFECT_NOT_OBSERVED : Effect.EFFECT_OBSERVED, response.requestId(),
-                notFound ? "Missing order is reported as a strict 404" : "Missing order produced a non-404 response", null);
+        if (Integer.valueOf(404).equals(response.status())) {
+            return new BolaAssessment(CaseKind.MISSING_ORDER, orderId, Effect.EFFECT_NOT_OBSERVED,
+                    response.requestId(), "Missing order is reported as a strict 404", null);
+        }
+        if (Integer.valueOf(200).equals(response.status())) {
+            return new BolaAssessment(CaseKind.MISSING_ORDER, orderId, Effect.EFFECT_OBSERVED,
+                    response.requestId(), "Missing order returned 200", null);
+        }
+        // Technical failures (401, 409, 5xx) are not evidence of an effect.
+        return new BolaAssessment(CaseKind.MISSING_ORDER, orderId, Effect.INCONCLUSIVE, response.requestId(),
+                "Status " + response.status() + " proves neither access nor a block", null);
     }
 
     private Long orderIdOf(StepResult result) {

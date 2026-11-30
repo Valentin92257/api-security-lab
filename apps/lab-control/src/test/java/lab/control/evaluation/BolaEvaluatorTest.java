@@ -12,6 +12,7 @@ import lab.control.runner.StepOutcome;
 import lab.control.runner.StepResult;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.time.Instant;
@@ -117,6 +118,16 @@ class BolaEvaluatorTest {
         assertThat(results).filteredOn(result -> result.kind() == CaseKind.MISSING_ORDER)
                 .singleElement().satisfies(result ->
                         assertThat(result.effect()).isEqualTo(Effect.EFFECT_NOT_OBSERVED));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"200, EFFECT_OBSERVED", "401, INCONCLUSIVE", "409, INCONCLUSIVE", "500, INCONCLUSIVE",
+            "503, INCONCLUSIVE"})
+    void countsOnlyA200ForTheMissingOrderAsAnEffect(int status, Effect expected) {
+        var results = evaluate(List.of(response(baseline.missingOrderId(), status, StepOutcome.RESPONSE, null)));
+
+        assertThat(results).filteredOn(result -> result.kind() == CaseKind.MISSING_ORDER)
+                .singleElement().satisfies(result -> assertThat(result.effect()).isEqualTo(expected));
     }
 
     @Test
