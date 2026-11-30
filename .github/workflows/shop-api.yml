@@ -6,6 +6,8 @@ on:
     paths: &paths
       - "apps/shop-api/**"
       - "contracts/shop-api.openapi.yaml"
+      - "contracts/schemas/**"
+      - "libs/lab-contracts/**"
       - "pom.xml"
       - ".github/workflows/shop-api.yml"
   pull_request:
