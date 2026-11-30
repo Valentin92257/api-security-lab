@@ -520,7 +520,7 @@ mvn --batch-mode --no-transfer-progress -pl apps/shop-api -am verify
 
 ```sh
 docker run --rm -v "$PWD:/workspace" -w /workspace \
-  maven:3.10.2-eclipse-temurin-25 \
+  maven:3.10.0-eclipse-temurin-25 \
   mvn --batch-mode --no-transfer-progress clean generate-sources
 ```
 
