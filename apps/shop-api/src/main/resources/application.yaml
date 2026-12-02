@@ -41,3 +41,7 @@ app:
     max-retries: 5
     retry-initial-delay: 100ms
     retry-max-delay: 2s
+  runtime:
+    service-token: ${LAB_RUNTIME_TOKEN:}
+    require-open-run: ${SHOP_REQUIRE_OPEN_RUN:false}
+    close-wait-timeout: 5s
