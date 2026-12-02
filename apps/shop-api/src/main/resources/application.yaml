@@ -28,3 +28,6 @@ app:
   checkout:
     idempotency-secret: ${IDEMPOTENCY_SECRET}
     key-lock-timeout: 2s
+  access-log:
+    max-body-bytes: ${SHOP_ACCESS_LOG_MAX_BODY_BYTES:8388608}
+    trusted-proxies: ${SHOP_TRUSTED_PROXIES:127.0.0.1/32,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}
