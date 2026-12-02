@@ -9,6 +9,7 @@ import lab.shop.api.exception.ConflictException;
 import lab.shop.api.exception.NotFoundException;
 import lab.shop.api.exception.UnauthorizedException;
 import lab.shop.runtime.RuntimeServiceAccessFilter;
+import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -71,11 +72,11 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
     }
 
     @Override
-    protected @Nullable ResponseEntity<Object> handleExceptionInternal(Exception ex,
+    protected @Nullable ResponseEntity<Object> handleExceptionInternal(@NonNull Exception ex,
                                                                        @Nullable Object body,
-                                                                       HttpHeaders headers,
-                                                                       HttpStatusCode statusCode,
-                                                                       WebRequest request) {
+                                                                       @NonNull HttpHeaders headers,
+                                                                       @NonNull HttpStatusCode statusCode,
+                                                                       @NonNull WebRequest request) {
         HttpServletRequest servletRequest = null;
         if (request instanceof ServletWebRequest servletWebRequest) {
             HttpServletResponse response = servletWebRequest.getResponse();
