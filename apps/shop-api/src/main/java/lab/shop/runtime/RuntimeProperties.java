@@ -2,14 +2,12 @@ package lab.shop.runtime;
 
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.boot.context.properties.bind.DefaultValue;
-import org.springframework.validation.annotation.Validated;
 
 import java.time.Duration;
 
 /**
  * Настройки служебного Runtime API магазина.
  */
-@Validated
 @ConfigurationProperties(prefix = "app.runtime")
 public record RuntimeProperties(
         @DefaultValue("") String serviceToken,

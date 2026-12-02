@@ -5,6 +5,7 @@ import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.jspecify.annotations.NonNull;
+import org.slf4j.MDC;
 import org.springframework.http.HttpHeaders;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
@@ -39,20 +40,30 @@ public class RuntimeServiceAccessFilter extends OncePerRequestFilter {
                                     @NonNull HttpServletResponse response,
                                     @NonNull FilterChain chain)
             throws ServletException, IOException {
-        UUID requestId = resolveRequestId(request);
-        request.setAttribute(REQUEST_ID, requestId.toString());
-        response.setHeader("X-Request-Id", requestId.toString());
+        String requestId = resolveRequestId(request).toString();
+        request.setAttribute(REQUEST_ID, requestId);
+        response.setHeader("X-Request-Id", requestId);
         response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
+        String previousTraceId = MDC.get("trace_id");
+        MDC.put("trace_id", requestId);
 
-        if (isAuthorized(request)) {
-            UsernamePasswordAuthenticationToken auth = UsernamePasswordAuthenticationToken.authenticated(
-                    "runtime-control",
-                    null,
-                    List.of(new SimpleGrantedAuthority("ROLE_RUNTIME"))
-            );
-            SecurityContextHolder.getContext().setAuthentication(auth);
+        try {
+            if (isAuthorized(request)) {
+                UsernamePasswordAuthenticationToken auth = UsernamePasswordAuthenticationToken.authenticated(
+                        "runtime-control",
+                        null,
+                        List.of(new SimpleGrantedAuthority("ROLE_RUNTIME"))
+                );
+                SecurityContextHolder.getContext().setAuthentication(auth);
+            }
+            chain.doFilter(request, response);
+        } finally {
+            if (previousTraceId == null) {
+                MDC.remove("trace_id");
+            } else {
+                MDC.put("trace_id", previousTraceId);
+            }
         }
-        chain.doFilter(request, response);
     }
 
     private boolean isAuthorized(HttpServletRequest request) {

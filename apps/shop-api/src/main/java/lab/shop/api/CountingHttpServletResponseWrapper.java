@@ -61,6 +61,9 @@ public class CountingHttpServletResponseWrapper extends HttpServletResponseWrapp
     public void resetBuffer() {
         super.resetBuffer();
         bytesWritten = 0;
+        if (countingWriter != null) {
+            countingWriter = new PrintWriter(new OutputStreamWriter(countingStream, resolveCharset()));
+        }
     }
 
     @Override

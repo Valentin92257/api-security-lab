@@ -15,6 +15,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
+import java.util.Locale;
 
 /**
  * Потоково пропускает байты тела запроса через SHA-256 без буферизации тела в памяти.
@@ -48,7 +49,7 @@ public class HashingHttpServletRequestWrapper extends HttpServletRequestWrapper 
             this.digest = null;
         } else {
             this.digest = sha256();
-            String method = request.getMethod() == null ? "" : request.getMethod();
+            String method = request.getMethod() == null ? "" : request.getMethod().toUpperCase(Locale.ROOT);
             this.digest.update((method + "\n" + rawPathWithQuery + "\n").getBytes(StandardCharsets.UTF_8));
         }
     }
@@ -164,7 +165,7 @@ public class HashingHttpServletRequestWrapper extends HttpServletRequestWrapper 
         String uri = request.getRequestURI();
         String path = (uri == null || uri.isEmpty()) ? "/" : uri;
         String query = request.getQueryString();
-        return (query == null || query.isEmpty()) ? path : path + "?" + query;
+        return query == null ? path : path + "?" + query;
     }
 
     private static MessageDigest sha256() {

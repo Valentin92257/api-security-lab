@@ -24,11 +24,13 @@ import java.util.UUID;
 @RequiredArgsConstructor
 public class RuntimeApiController implements DefaultApi {
 
+    private static final HeaderContentNegotiationStrategy CONTENT_NEGOTIATION = new HeaderContentNegotiationStrategy();
+
     private final RuntimeStateManager stateManager;
 
     @ModelAttribute
     void requireJsonResponse(NativeWebRequest webRequest) throws HttpMediaTypeNotAcceptableException {
-        Optional<MediaType> accepted = new HeaderContentNegotiationStrategy().resolveMediaTypes(webRequest).stream()
+        Optional<MediaType> accepted = CONTENT_NEGOTIATION.resolveMediaTypes(webRequest).stream()
                 .filter(type -> type.includes(MediaType.APPLICATION_JSON))
                 .reduce((first, next) ->
                         next.removeQualityValue().isMoreSpecific(first.removeQualityValue()) ? next : first);

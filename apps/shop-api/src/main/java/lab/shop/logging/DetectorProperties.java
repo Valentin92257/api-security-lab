@@ -29,6 +29,10 @@ public record DetectorProperties(
 ) {
 
     public DetectorProperties {
+        if (url != null && (!url.isAbsolute() || url.getHost() == null || url.getUserInfo() != null
+                || (!"http".equalsIgnoreCase(url.getScheme()) && !"https".equalsIgnoreCase(url.getScheme())))) {
+            throw new IllegalArgumentException("app.detector.url должен быть абсолютным HTTP/HTTPS URI без userinfo");
+        }
         shopToken = shopToken == null ? "" : shopToken;
         if (shopToken.chars().anyMatch(Character::isWhitespace)) {
             throw new IllegalArgumentException("app.detector.shop-token не должен содержать пробелы");
