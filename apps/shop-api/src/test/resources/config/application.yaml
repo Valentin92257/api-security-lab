@@ -14,3 +14,5 @@ app:
     secret: test-secret-at-least-32-bytes-long-0123456789
   checkout:
     idempotency-secret: test-idempotency-secret-at-least-32-bytes
+  detector:
+    shop-token: test-detector-shop-token-0123456789
