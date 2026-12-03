@@ -122,7 +122,7 @@ public class RuntimeStateManager {
                 session.state = RuntimeStatus.StateEnum.CLOSING;
                 maybeFinishClosingLocked(session);
             }
-            while (session.state == RuntimeStatus.StateEnum.CLOSING) {
+            while (session.state == RuntimeStatus.StateEnum.CLOSING || session.inFlight > 0) {
                 long remainingNanos = deadlineNanos - System.nanoTime();
                 if (remainingNanos <= 0L) {
                     break;
@@ -134,7 +134,7 @@ public class RuntimeStateManager {
                     break;
                 }
             }
-            boolean finished = session.state != RuntimeStatus.StateEnum.CLOSING;
+            boolean finished = session.state != RuntimeStatus.StateEnum.CLOSING && session.inFlight == 0;
             return new CloseResult(session.toStatus(instanceId), finished);
         }
     }
@@ -175,6 +175,9 @@ public class RuntimeStateManager {
                 --session.inFlight;
             }
             maybeFinishClosingLocked(session);
+            if (session.inFlight == 0) {
+                lock.notifyAll();
+            }
         }
     }
 
@@ -303,7 +306,8 @@ public class RuntimeStateManager {
         private boolean isActive() {
             return state == RuntimeStatus.StateEnum.PREPARED
                     || state == RuntimeStatus.StateEnum.OPEN
-                    || state == RuntimeStatus.StateEnum.CLOSING;
+                    || state == RuntimeStatus.StateEnum.CLOSING
+                    || inFlight > 0;
         }
 
         private RuntimeStatus toStatus(UUID instanceId) {

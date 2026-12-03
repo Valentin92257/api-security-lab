@@ -188,6 +188,81 @@ class RuntimeStateManagerTest {
         manager.endRequest(limitSession);
     }
 
+    @Test
+    @DisplayName("Закрывает PREPARED без open, отдаёт 202 по таймауту close и принимает эквивалентный часовой пояс")
+    void handlesPreparedCloseTimeoutAndEquivalentTimezone() {
+        BusinessClock businessClock = new BusinessClock(Clock.fixed(T0, ZoneOffset.UTC));
+        RuntimeStateManager manager = createManager(ShopMode.PROTECTED, false, Duration.ofMillis(50), businessClock);
+
+        // Закрытие напрямую из PREPARED без open -> сразу CLOSED с lastSequence=0.
+        UUID preparedOnlyRun = UUID.randomUUID();
+        manager.prepare(preparedOnlyRun, runSetup(RunSetup.ModeEnum.PROTECTED));
+        RunSetup sameInstantOtherOffset = new RunSetup(
+                RunSetup.ModeEnum.PROTECTED,
+                OffsetDateTime.ofInstant(BUSINESS_BASE, ZoneOffset.ofHours(3)),
+                OffsetDateTime.ofInstant(DEADLINE, ZoneOffset.ofHours(-5))
+        );
+        RuntimeStateManager.PrepareResult replayed = manager.prepare(preparedOnlyRun, sameInstantOtherOffset);
+        assertThat(replayed.created()).isFalse();
+
+        RuntimeStateManager.CloseResult closedFromPrepared = manager.close(preparedOnlyRun);
+        assertThat(closedFromPrepared.completed()).isTrue();
+        assertThat(closedFromPrepared.status().getState()).isEqualTo(RuntimeStatus.StateEnum.CLOSED);
+        assertThat(closedFromPrepared.status().getLastSequence()).isZero();
+
+        // Таймаут ожидания close при незавершённом in-flight -> completed=false (HTTP 202 CLOSING).
+        UUID timedOutRun = UUID.randomUUID();
+        manager.prepare(timedOutRun, runSetup(RunSetup.ModeEnum.PROTECTED));
+        manager.open(timedOutRun);
+        RuntimeStateManager.RunSession session = manager.tryBeginRequest().session();
+        assertThat(session).isNotNull();
+
+        RuntimeStateManager.CloseResult pending = manager.close(timedOutRun);
+        assertThat(pending.completed()).isFalse();
+        assertThat(pending.status().getState()).isEqualTo(RuntimeStatus.StateEnum.CLOSING);
+
+        manager.endRequest(session);
+        assertThat(manager.getStatus(timedOutRun).getState()).isEqualTo(RuntimeStatus.StateEnum.CLOSED);
+    }
+
+    @Test
+    @DisplayName("Не разрешает новый prepare и ждёт в close, пока у аварийного ERROR-прогона есть in-flight")
+    void blocksPrepareAndWaitsInCloseWhileErrorRunHasInFlightRequests() throws Exception {
+        BusinessClock businessClock = new BusinessClock(Clock.fixed(T0, ZoneOffset.UTC));
+        RuntimeStateManager manager = createManager(ShopMode.PROTECTED, false, Duration.ofSeconds(2), businessClock);
+        UUID failedRun = UUID.randomUUID();
+        manager.prepare(failedRun, runSetup(RunSetup.ModeEnum.PROTECTED));
+        manager.open(failedRun);
+
+        RuntimeStateManager.RunSession session = manager.tryBeginRequest().session();
+        assertThat(session).isNotNull();
+
+        String longError = "Ошибка доставки: " + "x".repeat(600);
+        manager.deliveryListener().onError(failedRun, longError);
+        RuntimeStatus errorStatus = manager.getStatus(failedRun);
+        assertThat(errorStatus.getState()).isEqualTo(RuntimeStatus.StateEnum.ERROR);
+        assertThat(errorStatus.getError()).hasSize(500);
+
+        // Пока старый in-flight ещё выполняется, новый run начинать нельзя.
+        assertThatThrownBy(() -> manager.prepare(UUID.randomUUID(), runSetup(RunSetup.ModeEnum.PROTECTED)))
+                .isInstanceOf(ConflictException.class);
+
+        CompletableFuture<RuntimeStateManager.CloseResult> closeFuture =
+                CompletableFuture.supplyAsync(() -> manager.close(failedRun));
+        Thread.sleep(40L);
+        assertThat(closeFuture).isNotDone();
+
+        manager.endRequest(session);
+        RuntimeStateManager.CloseResult closed = closeFuture.get(2, TimeUnit.SECONDS);
+        assertThat(closed.completed()).isTrue();
+        assertThat(closed.status().getState()).isEqualTo(RuntimeStatus.StateEnum.ERROR);
+
+        // После обнуления in-flight новый прогон подготавливается без конфликта.
+        RuntimeStateManager.PrepareResult next = manager.prepare(UUID.randomUUID(), runSetup(RunSetup.ModeEnum.PROTECTED));
+        assertThat(next.created()).isTrue();
+        assertThat(next.status().getState()).isEqualTo(RuntimeStatus.StateEnum.PREPARED);
+    }
+
     private static RuntimeStateManager createManager(ShopMode mode,
                                                      boolean requireOpenRun,
                                                      Duration closeTimeout,

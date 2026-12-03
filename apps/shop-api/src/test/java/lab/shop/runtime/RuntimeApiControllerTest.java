@@ -176,6 +176,151 @@ class RuntimeApiControllerTest {
         assertProblem(reopen, 409, Problem.CodeEnum.CONFLICT);
     }
 
+    @Test
+    @DisplayName("Соблюдает HTTP-контракт для 404/405/406/409/415, additionalProperties, X-Request-Id и идемпотентности")
+    void validatesHttpContractEdgeCasesAndIdempotency() throws Exception {
+        UUID missingRun = UUID.randomUUID();
+
+        // 404 на open и close неизвестного runId.
+        HttpResponse<String> openMissing = client.send(
+                request("/internal/v1/runs/" + missingRun + "/open", RUNTIME_TOKEN)
+                        .POST(HttpRequest.BodyPublishers.noBody()).build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertProblem(openMissing, 404, Problem.CodeEnum.NOT_FOUND);
+
+        HttpResponse<String> closeMissing = client.send(
+                request("/internal/v1/runs/" + missingRun + "/close", RUNTIME_TOKEN)
+                        .POST(HttpRequest.BodyPublishers.noBody()).build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertProblem(closeMissing, 404, Problem.CodeEnum.NOT_FOUND);
+
+        // 406 на мутирующем PUT до выполнения операции (для text/plain, problem+json и json;q=0).
+        UUID rejectedRun = UUID.randomUUID();
+        String rejectedPath = "/internal/v1/runs/" + rejectedRun;
+        String validSetup = setupJson(expectedMode());
+        for (String accept : new String[]{
+                MediaType.TEXT_PLAIN_VALUE,
+                MediaType.APPLICATION_PROBLEM_JSON_VALUE,
+                "application/json;q=0"
+        }) {
+            HttpResponse<String> notAcceptable = client.send(
+                    request(rejectedPath, RUNTIME_TOKEN)
+                            .header("Accept", accept)
+                            .header("Content-Type", MediaType.APPLICATION_JSON_VALUE)
+                            .PUT(HttpRequest.BodyPublishers.ofString(validSetup))
+                            .build(),
+                    HttpResponse.BodyHandlers.ofString());
+            assertProblem(notAcceptable, 406, Problem.CodeEnum.INVALID_REQUEST);
+        }
+        HttpResponse<String> stillMissing = client.send(
+                request(rejectedPath, RUNTIME_TOKEN).GET().build(), HttpResponse.BodyHandlers.ofString());
+        assertProblem(stillMissing, 404, Problem.CodeEnum.NOT_FOUND);
+
+        // 400 на лишнее свойство JSON (additionalProperties=false), 415 на text/plain, 405 на DELETE.
+        String extraFieldJson = "{\"mode\":\"" + expectedMode().getValue()
+                + "\",\"businessTimeBase\":\"2026-01-01T10:00:00Z\""
+                + ",\"deadlineAt\":\"2026-01-01T10:10:00Z\",\"extra\":true}";
+        HttpResponse<String> extraField = client.send(
+                request(rejectedPath, RUNTIME_TOKEN)
+                        .header("Content-Type", MediaType.APPLICATION_JSON_VALUE)
+                        .PUT(HttpRequest.BodyPublishers.ofString(extraFieldJson))
+                        .build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertProblem(extraField, 400, Problem.CodeEnum.INVALID_REQUEST);
+
+        HttpResponse<String> wrongContentType = client.send(
+                request(rejectedPath, RUNTIME_TOKEN)
+                        .header("Content-Type", MediaType.TEXT_PLAIN_VALUE)
+                        .PUT(HttpRequest.BodyPublishers.ofString(validSetup))
+                        .build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertProblem(wrongContentType, 415, Problem.CodeEnum.INVALID_REQUEST);
+
+        UUID suppliedId = UUID.randomUUID();
+        HttpResponse<String> wrongMethod = client.send(
+                request(rejectedPath, RUNTIME_TOKEN)
+                        .header("X-Request-Id", suppliedId.toString())
+                        .DELETE()
+                        .build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertProblem(wrongMethod, 405, Problem.CodeEnum.INVALID_REQUEST);
+        assertThat(wrongMethod.headers().firstValue("X-Request-Id")).contains(suppliedId.toString());
+        assertThat(codec.read(wrongMethod.body(), Problem.class).getRequestId()).isEqualTo(suppliedId);
+
+        // Невалидный X-Request-Id заменяется новым техническим UUID.
+        HttpResponse<String> badRequestId = client.send(
+                request(rejectedPath, RUNTIME_TOKEN)
+                        .header("X-Request-Id", "not-a-uuid")
+                        .GET()
+                        .build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertProblem(badRequestId, 404, Problem.CodeEnum.NOT_FOUND);
+        String generatedHeader = badRequestId.headers().firstValue("X-Request-Id").orElseThrow();
+        assertThat(generatedHeader).isNotEqualTo("not-a-uuid");
+        assertThat(codec.read(badRequestId.body(), Problem.class).getRequestId())
+                .isEqualTo(UUID.fromString(generatedHeader));
+
+        // 409 на изменённый setup и второй параллельный run; идемпотентные повторы open/close.
+        UUID firstRun = UUID.randomUUID();
+        String firstPath = "/internal/v1/runs/" + firstRun;
+        HttpResponse<String> prepared = client.send(
+                request(firstPath, RUNTIME_TOKEN)
+                        .header("Content-Type", MediaType.APPLICATION_JSON_VALUE)
+                        .PUT(HttpRequest.BodyPublishers.ofString(validSetup))
+                        .build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertRuntimeStatus(prepared, 201, RuntimeStatus.StateEnum.PREPARED);
+
+        String alteredSetup = codec.writeAsString(new RunSetup(
+                expectedMode(),
+                OffsetDateTime.ofInstant(T0.plusSeconds(30), ZoneOffset.UTC),
+                OffsetDateTime.ofInstant(T0.plusSeconds(600), ZoneOffset.UTC)
+        ));
+        HttpResponse<String> altered = client.send(
+                request(firstPath, RUNTIME_TOKEN)
+                        .header("Content-Type", MediaType.APPLICATION_JSON_VALUE)
+                        .PUT(HttpRequest.BodyPublishers.ofString(alteredSetup))
+                        .build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertProblem(altered, 409, Problem.CodeEnum.CONFLICT);
+
+        HttpResponse<String> overlapping = client.send(
+                request("/internal/v1/runs/" + UUID.randomUUID(), RUNTIME_TOKEN)
+                        .header("Content-Type", MediaType.APPLICATION_JSON_VALUE)
+                        .PUT(HttpRequest.BodyPublishers.ofString(validSetup))
+                        .build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertProblem(overlapping, 409, Problem.CodeEnum.CONFLICT);
+
+        // Повторный open и повторный close идемпотентны.
+        assertRuntimeStatus(client.send(
+                request(firstPath + "/open", RUNTIME_TOKEN).POST(HttpRequest.BodyPublishers.noBody()).build(),
+                HttpResponse.BodyHandlers.ofString()), 200, RuntimeStatus.StateEnum.OPEN);
+        assertRuntimeStatus(client.send(
+                request(firstPath + "/open", RUNTIME_TOKEN).POST(HttpRequest.BodyPublishers.noBody()).build(),
+                HttpResponse.BodyHandlers.ofString()), 200, RuntimeStatus.StateEnum.OPEN);
+        assertRuntimeStatus(client.send(
+                request(firstPath + "/close", RUNTIME_TOKEN).POST(HttpRequest.BodyPublishers.noBody()).build(),
+                HttpResponse.BodyHandlers.ofString()), 200, RuntimeStatus.StateEnum.CLOSED);
+        assertRuntimeStatus(client.send(
+                request(firstPath + "/close", RUNTIME_TOKEN).POST(HttpRequest.BodyPublishers.noBody()).build(),
+                HttpResponse.BodyHandlers.ofString()), 200, RuntimeStatus.StateEnum.CLOSED);
+
+        // Закрытие напрямую из PREPARED без open -> 200 CLOSED.
+        UUID directCloseRun = UUID.randomUUID();
+        String directClosePath = "/internal/v1/runs/" + directCloseRun;
+        assertRuntimeStatus(client.send(
+                request(directClosePath, RUNTIME_TOKEN)
+                        .header("Content-Type", MediaType.APPLICATION_JSON_VALUE)
+                        .PUT(HttpRequest.BodyPublishers.ofString(validSetup))
+                        .build(),
+                HttpResponse.BodyHandlers.ofString()), 201, RuntimeStatus.StateEnum.PREPARED);
+        RuntimeStatus directClosed = assertRuntimeStatus(client.send(
+                request(directClosePath + "/close", RUNTIME_TOKEN).POST(HttpRequest.BodyPublishers.noBody()).build(),
+                HttpResponse.BodyHandlers.ofString()), 200, RuntimeStatus.StateEnum.CLOSED);
+        assertThat(directClosed.getLastSequence()).isZero();
+    }
+
     private HttpRequest.Builder request(String path, String bearerToken) {
         HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path))
                 .timeout(Duration.ofSeconds(5));
