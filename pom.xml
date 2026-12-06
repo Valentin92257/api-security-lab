@@ -22,6 +22,7 @@
 
     <!-- Tests -->
     <testcontainers.version>2.0.5</testcontainers.version>
+    <argLine/>
   </properties>
   <modules>
     <module>libs/lab-contracts</module>
@@ -98,9 +99,21 @@
         </configuration>
       </plugin>
       <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-dependency-plugin</artifactId>
+        <executions>
+          <execution>
+            <goals>
+              <goal>properties</goal>
+            </goals>
+          </execution>
+        </executions>
+      </plugin>
+      <plugin>
         <artifactId>maven-surefire-plugin</artifactId>
         <configuration>
           <skip>${skipUTs}</skip>
+          <argLine>@{argLine} -javaagent:${org.mockito:mockito-core:jar}</argLine>
           <excludes>
             <exclude>**/*IntegrationTest.java</exclude>
           </excludes>
@@ -111,6 +124,7 @@
         <artifactId>maven-failsafe-plugin</artifactId>
         <configuration>
           <classesDirectory>${project.build.outputDirectory}</classesDirectory>
+          <argLine>@{argLine} -javaagent:${org.mockito:mockito-core:jar}</argLine>
           <includes>
             <include>**/*IntegrationTest.java</include>
           </includes>
