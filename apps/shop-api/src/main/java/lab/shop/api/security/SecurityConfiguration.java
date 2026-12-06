@@ -41,9 +41,13 @@ class SecurityConfiguration {
     @Order(1)
     SecurityFilterChain runtimeChain(HttpSecurity http,
                                      RuntimeProperties runtimeProperties,
-                                     DelegatingAuthenticationEntryPoint entryPoint) {
+                                     DelegatingAuthenticationEntryPoint entryPoint,
+                                     @Value("${openapi.gatewayShopRuntime.base-path:/internal/v1}") String runtimeBasePath) {
+        String normalizedBasePath = runtimeBasePath.endsWith("/")
+                ? runtimeBasePath.substring(0, runtimeBasePath.length() - 1)
+                : runtimeBasePath;
         return http
-                .securityMatcher("/internal/v1/**")
+                .securityMatcher(normalizedBasePath + "/**")
                 .csrf(AbstractHttpConfigurer::disable)
                 .sessionManagement(s -> s.sessionCreationPolicy(STATELESS))
                 .addFilterBefore(new RuntimeServiceAccessFilter(runtimeProperties), AnonymousAuthenticationFilter.class)
@@ -56,11 +60,16 @@ class SecurityConfiguration {
     @Order(2)
     SecurityFilterChain chain(HttpSecurity http, DelegatingAuthenticationEntryPoint entryPoint,
                               @Value("${openapi.shop.base-path:/api/v1}") String basePath) {
+        String normalizedBasePath = basePath.endsWith("/") ? basePath.substring(0, basePath.length() - 1) : basePath;
         return http
                 .csrf(AbstractHttpConfigurer::disable)
                 .sessionManagement(s -> s.sessionCreationPolicy(STATELESS))
                 .authorizeHttpRequests(a -> a
-                        .requestMatchers(basePath + "/auth/login", basePath + "/auth/register", "/health").permitAll()
+                        .requestMatchers(
+                                normalizedBasePath + "/auth/login",
+                                normalizedBasePath + "/auth/register",
+                                "/health")
+                        .permitAll()
                         .anyRequest().authenticated())
                 .oauth2ResourceServer(o -> o
                         .jwt(Customizer.withDefaults())
