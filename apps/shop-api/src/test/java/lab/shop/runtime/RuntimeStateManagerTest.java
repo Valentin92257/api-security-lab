@@ -1,7 +1,5 @@
 package lab.shop.runtime;
 
-import lab.contracts.runtime.model.RunSetup;
-import lab.contracts.runtime.model.RuntimeStatus;
 import lab.shop.api.exception.ConflictException;
 import lab.shop.api.exception.NotFoundException;
 import lab.shop.application.BusinessClock;
@@ -10,10 +8,14 @@ import lab.shop.application.ShopMode;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
-import java.time.*;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -30,16 +32,21 @@ class RuntimeStateManagerTest {
         BusinessClock businessClock = new BusinessClock(Clock.fixed(T0, ZoneOffset.UTC));
         RuntimeStateManager manager = createManager(ShopMode.PROTECTED, false, Duration.ofSeconds(2), businessClock);
         UUID runId = UUID.randomUUID();
-        RunSetup setup = runSetup(RunSetup.ModeEnum.PROTECTED);
+        RuntimeStateManager.RunContext context = runContext(ShopMode.PROTECTED);
 
-        assertThat(manager.tryBeginRequest().decision())
-                .isEqualTo(RuntimeStateManager.AdmissionDecision.PASS_WITHOUT_RUN);
+        // При requireOpenRun=false pre-run запрос учитывается и блокирует prepare до завершения.
+        RuntimeStateManager.Admission preRun = manager.tryBeginRequest();
+        assertThat(preRun.decision()).isEqualTo(RuntimeStateManager.AdmissionDecision.PASS_WITHOUT_RUN);
+        assertThatThrownBy(() -> manager.prepare(runId, context)).isInstanceOf(ConflictException.class);
+        manager.finishRequest(preRun, _ -> {
+            throw new AssertionError("Для PASS_WITHOUT_RUN публикация AccessLog не должна вызываться");
+        });
 
-        RuntimeStateManager.PrepareResult created = manager.prepare(runId, setup);
+        RuntimeStateManager.PrepareResult created = manager.prepare(runId, context);
         assertThat(created.created()).isTrue();
-        assertThat(created.status().getInstanceId()).isEqualTo(manager.instanceId());
-        assertThat(created.status().getState()).isEqualTo(RuntimeStatus.StateEnum.PREPARED);
-        assertThat(created.status().getLastSequence()).isZero();
+        assertThat(created.status().instanceId()).isEqualTo(manager.instanceId());
+        assertThat(created.status().state()).isEqualTo(RuntimeStateManager.State.PREPARED);
+        assertThat(created.status().lastSequence()).isZero();
         assertThat(businessClock.now()).isEqualTo(BUSINESS_BASE);
 
         // В PREPARED бизнес-запросы не допускаются.
@@ -47,60 +54,60 @@ class RuntimeStateManagerTest {
                 .isEqualTo(RuntimeStateManager.AdmissionDecision.REJECTED);
 
         // Повтор prepare с теми же параметрами идемпотентен (200).
-        RuntimeStateManager.PrepareResult replayed = manager.prepare(runId, setup);
+        RuntimeStateManager.PrepareResult replayed = manager.prepare(runId, context);
         assertThat(replayed.created()).isFalse();
-        assertThat(replayed.status().getState()).isEqualTo(RuntimeStatus.StateEnum.PREPARED);
+        assertThat(replayed.status().state()).isEqualTo(RuntimeStateManager.State.PREPARED);
 
-        RuntimeStatus opened = manager.open(runId);
-        assertThat(opened.getState()).isEqualTo(RuntimeStatus.StateEnum.OPEN);
-        assertThat(manager.open(runId).getState()).isEqualTo(RuntimeStatus.StateEnum.OPEN);
+        RuntimeStateManager.StatusSnapshot opened = manager.open(runId);
+        assertThat(opened.state()).isEqualTo(RuntimeStateManager.State.OPEN);
+        assertThat(manager.open(runId).state()).isEqualTo(RuntimeStateManager.State.OPEN);
 
         RuntimeStateManager.Admission admission = manager.tryBeginRequest();
         assertThat(admission.decision()).isEqualTo(RuntimeStateManager.AdmissionDecision.ADMITTED);
-        RuntimeStateManager.RunSession session = admission.session();
-        assertThat(session).isNotNull();
-        int seq = manager.allocateSequence(session);
-        assertThat(seq).isEqualTo(1);
-        manager.deliveryListener().onDelivered(runId, 1);
-        manager.endRequest(session);
+        AtomicInteger publishedSequence = new AtomicInteger();
+        manager.finishRequest(admission, seq -> {
+            publishedSequence.set(seq);
+            manager.onLogDelivered(runId, 1);
+        });
+        assertThat(publishedSequence.get()).isEqualTo(1);
 
         RuntimeStateManager.CloseResult closed = manager.close(runId);
         assertThat(closed.completed()).isTrue();
-        assertThat(closed.status().getState()).isEqualTo(RuntimeStatus.StateEnum.CLOSED);
-        assertThat(closed.status().getLastSequence()).isEqualTo(1);
+        assertThat(closed.status().state()).isEqualTo(RuntimeStateManager.State.CLOSED);
+        assertThat(closed.status().lastSequence()).isEqualTo(1);
 
         // Повтор close безопасен; повтор open запрещён; после CLOSED можно подготовить новый run.
-        assertThat(manager.close(runId).status().getState()).isEqualTo(RuntimeStatus.StateEnum.CLOSED);
+        assertThat(manager.close(runId).status().state()).isEqualTo(RuntimeStateManager.State.CLOSED);
         assertThatThrownBy(() -> manager.open(runId)).isInstanceOf(ConflictException.class);
         assertThat(manager.tryBeginRequest().decision()).isEqualTo(RuntimeStateManager.AdmissionDecision.REJECTED);
 
         UUID nextRunId = UUID.randomUUID();
-        RuntimeStateManager.PrepareResult next = manager.prepare(nextRunId, setup);
+        RuntimeStateManager.PrepareResult next = manager.prepare(nextRunId, context);
         assertThat(next.created()).isTrue();
-        assertThat(next.status().getState()).isEqualTo(RuntimeStatus.StateEnum.PREPARED);
+        assertThat(next.status().state()).isEqualTo(RuntimeStateManager.State.PREPARED);
     }
 
     @Test
-    @DisplayName("Отклоняет несовпадающий mode, изменённый setup и второй активный прогон с 409")
+    @DisplayName("Отклоняет несовпадающий mode, изменённый контекст и второй активный прогон с 409")
     void rejectsMismatchedModeAlteredSetupAndOverlappingRun() {
         BusinessClock businessClock = new BusinessClock(Clock.fixed(T0, ZoneOffset.UTC));
-        RuntimeStateManager manager = createManager(ShopMode.PROTECTED, false, Duration.ofSeconds(1), businessClock);
+        RuntimeStateManager manager = createManager(ShopMode.PROTECTED, true, Duration.ofSeconds(1), businessClock);
         UUID runId = UUID.randomUUID();
 
-        assertThatThrownBy(() -> manager.prepare(runId, runSetup(RunSetup.ModeEnum.VULNERABLE)))
+        assertThatThrownBy(() -> manager.prepare(runId, runContext(ShopMode.VULNERABLE)))
                 .isInstanceOf(ConflictException.class);
 
-        manager.prepare(runId, runSetup(RunSetup.ModeEnum.PROTECTED));
+        manager.prepare(runId, runContext(ShopMode.PROTECTED));
 
-        RunSetup alteredSetup = new RunSetup(
-                RunSetup.ModeEnum.PROTECTED,
-                OffsetDateTime.ofInstant(BUSINESS_BASE.plusSeconds(60), ZoneOffset.UTC),
-                OffsetDateTime.ofInstant(DEADLINE, ZoneOffset.UTC)
+        RuntimeStateManager.RunContext alteredContext = new RuntimeStateManager.RunContext(
+                ShopMode.PROTECTED,
+                BUSINESS_BASE.plusSeconds(60),
+                DEADLINE
         );
-        assertThatThrownBy(() -> manager.prepare(runId, alteredSetup))
+        assertThatThrownBy(() -> manager.prepare(runId, alteredContext))
                 .isInstanceOf(ConflictException.class);
 
-        assertThatThrownBy(() -> manager.prepare(UUID.randomUUID(), runSetup(RunSetup.ModeEnum.PROTECTED)))
+        assertThatThrownBy(() -> manager.prepare(UUID.randomUUID(), runContext(ShopMode.PROTECTED)))
                 .isInstanceOf(ConflictException.class);
 
         assertThatThrownBy(() -> manager.getStatus(UUID.randomUUID()))
@@ -115,136 +122,141 @@ class RuntimeStateManagerTest {
         assertThat(manager.tryBeginRequest().decision()).isEqualTo(RuntimeStateManager.AdmissionDecision.REJECTED);
 
         UUID runId = UUID.randomUUID();
-        manager.prepare(runId, runSetup(RunSetup.ModeEnum.VULNERABLE));
+        manager.prepare(runId, runContext(ShopMode.VULNERABLE));
         manager.open(runId);
 
         RuntimeStateManager.Admission admission = manager.tryBeginRequest();
-        RuntimeStateManager.RunSession session = admission.session();
-        assertThat(session).isNotNull();
+        assertThat(admission.decision()).isEqualTo(RuntimeStateManager.AdmissionDecision.ADMITTED);
 
         CompletableFuture<RuntimeStateManager.CloseResult> closeFuture =
                 CompletableFuture.supplyAsync(() -> manager.close(runId));
 
         // Дожидаемся, пока close() переведёт прогон в CLOSING.
         long waitDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
-        while (manager.getStatus(runId).getState() != RuntimeStatus.StateEnum.CLOSING
+        while (manager.getStatus(runId).state() != RuntimeStateManager.State.CLOSING
                 && System.nanoTime() < waitDeadline) {
             Thread.onSpinWait();
         }
-        assertThat(manager.getStatus(runId).getState()).isEqualTo(RuntimeStatus.StateEnum.CLOSING);
+        assertThat(manager.getStatus(runId).state()).isEqualTo(RuntimeStateManager.State.CLOSING);
         assertThat(manager.tryBeginRequest().decision()).isEqualTo(RuntimeStateManager.AdmissionDecision.REJECTED);
 
-        int seq = manager.allocateSequence(session);
-        assertThat(seq).isEqualTo(1);
-        manager.endRequest(session);
+        AtomicInteger publishedSequence = new AtomicInteger();
+        manager.finishRequest(admission, publishedSequence::set);
+        assertThat(publishedSequence.get()).isEqualTo(1);
         // Запрос завершён (inFlight=0), но запись ещё не подтверждена Detector -> всё ещё CLOSING.
-        assertThat(manager.getStatus(runId).getState()).isEqualTo(RuntimeStatus.StateEnum.CLOSING);
+        assertThat(manager.getStatus(runId).state()).isEqualTo(RuntimeStateManager.State.CLOSING);
 
-        manager.deliveryListener().onDelivered(runId, 1);
+        manager.onLogDelivered(runId, 1);
 
         RuntimeStateManager.CloseResult result = closeFuture.get(3, TimeUnit.SECONDS);
         assertThat(result.completed()).isTrue();
-        assertThat(result.status().getState()).isEqualTo(RuntimeStatus.StateEnum.CLOSED);
-        assertThat(result.status().getLastSequence()).isEqualTo(1);
+        assertThat(result.status().state()).isEqualTo(RuntimeStateManager.State.CLOSED);
+        assertThat(result.status().lastSequence()).isEqualTo(1);
     }
 
     @Test
-    @DisplayName("Переводит прогон в ERROR при ошибке доставки или превышении лимита 100000 записей")
+    @DisplayName("Переводит прогон в ERROR при ошибке доставки, ошибке формирования записи или превышении лимита 100000")
     void transitionsToErrorOnDeliveryFailureOrSequenceLimit() throws Exception {
         BusinessClock businessClock = new BusinessClock(Clock.fixed(T0, ZoneOffset.UTC));
-        RuntimeStateManager manager = createManager(ShopMode.PROTECTED, false, Duration.ofSeconds(2), businessClock);
+        RuntimeStateManager manager = createManager(ShopMode.PROTECTED, true, Duration.ofSeconds(2), businessClock);
         UUID runId = UUID.randomUUID();
-        manager.prepare(runId, runSetup(RunSetup.ModeEnum.PROTECTED));
+        manager.prepare(runId, runContext(ShopMode.PROTECTED));
         manager.open(runId);
 
         RuntimeStateManager.Admission admission = manager.tryBeginRequest();
-        RuntimeStateManager.RunSession session = admission.session();
-        assertThat(session).isNotNull();
-        assertThat(manager.allocateSequence(session)).isEqualTo(1);
-        manager.endRequest(session);
+        manager.finishRequest(admission, _ -> {
+        });
 
         CompletableFuture<RuntimeStateManager.CloseResult> closeFuture =
                 CompletableFuture.supplyAsync(() -> manager.close(runId));
-        manager.deliveryListener().onError(runId, "Detector отклонил пачку логов со статусом HTTP 409");
+        manager.onLogError(runId, "Detector отклонил пачку логов со статусом HTTP 409");
 
         RuntimeStateManager.CloseResult result = closeFuture.get(2, TimeUnit.SECONDS);
         assertThat(result.completed()).isTrue();
-        assertThat(result.status().getState()).isEqualTo(RuntimeStatus.StateEnum.ERROR);
-        assertThat(result.status().getError()).contains("409");
+        assertThat(result.status().state()).isEqualTo(RuntimeStateManager.State.ERROR);
+        assertThat(result.status().error()).contains("409");
+
+        // Локальная ошибка при публикации AccessLog также переводит прогон в ERROR и освобождает inFlight.
+        UUID localFailRun = UUID.randomUUID();
+        manager.prepare(localFailRun, runContext(ShopMode.PROTECTED));
+        manager.open(localFailRun);
+        RuntimeStateManager.Admission localFailAdmission = manager.tryBeginRequest();
+        manager.finishRequest(localFailAdmission, _ -> {
+            throw new IllegalStateException("secret-must-not-leak");
+        });
+        RuntimeStateManager.StatusSnapshot localFailed = manager.getStatus(localFailRun);
+        assertThat(localFailed.state()).isEqualTo(RuntimeStateManager.State.ERROR);
+        assertThat(localFailed.error())
+                .contains("IllegalStateException")
+                .doesNotContain("secret-must-not-leak");
 
         // После ERROR можно запустить новый прогон; проверяем лимит 100000 записей.
         UUID limitRunId = UUID.randomUUID();
-        manager.prepare(limitRunId, runSetup(RunSetup.ModeEnum.PROTECTED));
+        manager.prepare(limitRunId, runContext(ShopMode.PROTECTED));
         manager.open(limitRunId);
-        RuntimeStateManager.RunSession limitSession = manager.tryBeginRequest().session();
-        assertThat(limitSession).isNotNull();
+        AtomicInteger lastSeq = new AtomicInteger();
         for (int i = 1; i <= RuntimeStateManager.MAX_SEQUENCE; i++) {
-            assertThat(manager.allocateSequence(limitSession)).isEqualTo(i);
+            RuntimeStateManager.Admission req = manager.tryBeginRequest();
+            manager.finishRequest(req, lastSeq::set);
+            assertThat(lastSeq.get()).isEqualTo(i);
         }
-        assertThat(manager.allocateSequence(limitSession)).isEqualTo(-1);
-        RuntimeStatus failed = manager.getStatus(limitRunId);
-        assertThat(failed.getState()).isEqualTo(RuntimeStatus.StateEnum.ERROR);
-        assertThat(failed.getError()).contains("100000");
-        manager.endRequest(limitSession);
+        RuntimeStateManager.Admission overflowReq = manager.tryBeginRequest();
+        AtomicInteger overflowCalls = new AtomicInteger();
+        manager.finishRequest(overflowReq, _ -> overflowCalls.incrementAndGet());
+        assertThat(overflowCalls.get()).isZero();
+        RuntimeStateManager.StatusSnapshot failed = manager.getStatus(limitRunId);
+        assertThat(failed.state()).isEqualTo(RuntimeStateManager.State.ERROR);
+        assertThat(failed.error()).contains("100000");
     }
 
     @Test
-    @DisplayName("Закрывает PREPARED без open, отдаёт 202 по таймауту close и принимает эквивалентный часовой пояс")
-    void handlesPreparedCloseTimeoutAndEquivalentTimezone() {
+    @DisplayName("Закрывает PREPARED без open и отдаёт 202 по таймауту close при активном in-flight")
+    void handlesPreparedCloseAndCloseTimeout() {
         BusinessClock businessClock = new BusinessClock(Clock.fixed(T0, ZoneOffset.UTC));
-        RuntimeStateManager manager = createManager(ShopMode.PROTECTED, false, Duration.ofMillis(50), businessClock);
+        RuntimeStateManager manager = createManager(ShopMode.PROTECTED, true, Duration.ofMillis(50), businessClock);
 
         // Закрытие напрямую из PREPARED без open -> сразу CLOSED с lastSequence=0.
         UUID preparedOnlyRun = UUID.randomUUID();
-        manager.prepare(preparedOnlyRun, runSetup(RunSetup.ModeEnum.PROTECTED));
-        RunSetup sameInstantOtherOffset = new RunSetup(
-                RunSetup.ModeEnum.PROTECTED,
-                OffsetDateTime.ofInstant(BUSINESS_BASE, ZoneOffset.ofHours(3)),
-                OffsetDateTime.ofInstant(DEADLINE, ZoneOffset.ofHours(-5))
-        );
-        RuntimeStateManager.PrepareResult replayed = manager.prepare(preparedOnlyRun, sameInstantOtherOffset);
-        assertThat(replayed.created()).isFalse();
+        manager.prepare(preparedOnlyRun, runContext(ShopMode.PROTECTED));
 
         RuntimeStateManager.CloseResult closedFromPrepared = manager.close(preparedOnlyRun);
         assertThat(closedFromPrepared.completed()).isTrue();
-        assertThat(closedFromPrepared.status().getState()).isEqualTo(RuntimeStatus.StateEnum.CLOSED);
-        assertThat(closedFromPrepared.status().getLastSequence()).isZero();
+        assertThat(closedFromPrepared.status().state()).isEqualTo(RuntimeStateManager.State.CLOSED);
+        assertThat(closedFromPrepared.status().lastSequence()).isZero();
 
         // Таймаут ожидания close при незавершённом in-flight -> completed=false (HTTP 202 CLOSING).
         UUID timedOutRun = UUID.randomUUID();
-        manager.prepare(timedOutRun, runSetup(RunSetup.ModeEnum.PROTECTED));
+        manager.prepare(timedOutRun, runContext(ShopMode.PROTECTED));
         manager.open(timedOutRun);
-        RuntimeStateManager.RunSession session = manager.tryBeginRequest().session();
-        assertThat(session).isNotNull();
+        RuntimeStateManager.Admission admission = manager.tryBeginRequest();
 
         RuntimeStateManager.CloseResult pending = manager.close(timedOutRun);
         assertThat(pending.completed()).isFalse();
-        assertThat(pending.status().getState()).isEqualTo(RuntimeStatus.StateEnum.CLOSING);
+        assertThat(pending.status().state()).isEqualTo(RuntimeStateManager.State.CLOSING);
 
-        manager.endRequest(session);
-        assertThat(manager.getStatus(timedOutRun).getState()).isEqualTo(RuntimeStatus.StateEnum.CLOSED);
+        manager.finishRequest(admission, _ -> manager.onLogDelivered(timedOutRun, 1));
+        assertThat(manager.getStatus(timedOutRun).state()).isEqualTo(RuntimeStateManager.State.CLOSED);
     }
 
     @Test
     @DisplayName("Не разрешает новый prepare и ждёт в close, пока у аварийного ERROR-прогона есть in-flight")
     void blocksPrepareAndWaitsInCloseWhileErrorRunHasInFlightRequests() throws Exception {
         BusinessClock businessClock = new BusinessClock(Clock.fixed(T0, ZoneOffset.UTC));
-        RuntimeStateManager manager = createManager(ShopMode.PROTECTED, false, Duration.ofSeconds(2), businessClock);
+        RuntimeStateManager manager = createManager(ShopMode.PROTECTED, true, Duration.ofSeconds(2), businessClock);
         UUID failedRun = UUID.randomUUID();
-        manager.prepare(failedRun, runSetup(RunSetup.ModeEnum.PROTECTED));
+        manager.prepare(failedRun, runContext(ShopMode.PROTECTED));
         manager.open(failedRun);
 
-        RuntimeStateManager.RunSession session = manager.tryBeginRequest().session();
-        assertThat(session).isNotNull();
+        RuntimeStateManager.Admission admission = manager.tryBeginRequest();
 
         String longError = "Ошибка доставки: " + "x".repeat(600);
-        manager.deliveryListener().onError(failedRun, longError);
-        RuntimeStatus errorStatus = manager.getStatus(failedRun);
-        assertThat(errorStatus.getState()).isEqualTo(RuntimeStatus.StateEnum.ERROR);
-        assertThat(errorStatus.getError()).hasSize(500);
+        manager.onLogError(failedRun, longError);
+        RuntimeStateManager.StatusSnapshot errorStatus = manager.getStatus(failedRun);
+        assertThat(errorStatus.state()).isEqualTo(RuntimeStateManager.State.ERROR);
+        assertThat(errorStatus.error()).hasSize(500);
 
         // Пока старый in-flight ещё выполняется, новый run начинать нельзя.
-        assertThatThrownBy(() -> manager.prepare(UUID.randomUUID(), runSetup(RunSetup.ModeEnum.PROTECTED)))
+        assertThatThrownBy(() -> manager.prepare(UUID.randomUUID(), runContext(ShopMode.PROTECTED)))
                 .isInstanceOf(ConflictException.class);
 
         CompletableFuture<RuntimeStateManager.CloseResult> closeFuture =
@@ -252,15 +264,16 @@ class RuntimeStateManagerTest {
         Thread.sleep(40L);
         assertThat(closeFuture).isNotDone();
 
-        manager.endRequest(session);
+        manager.finishRequest(admission, _ -> {
+        });
         RuntimeStateManager.CloseResult closed = closeFuture.get(2, TimeUnit.SECONDS);
         assertThat(closed.completed()).isTrue();
-        assertThat(closed.status().getState()).isEqualTo(RuntimeStatus.StateEnum.ERROR);
+        assertThat(closed.status().state()).isEqualTo(RuntimeStateManager.State.ERROR);
 
         // После обнуления in-flight новый прогон подготавливается без конфликта.
-        RuntimeStateManager.PrepareResult next = manager.prepare(UUID.randomUUID(), runSetup(RunSetup.ModeEnum.PROTECTED));
+        RuntimeStateManager.PrepareResult next = manager.prepare(UUID.randomUUID(), runContext(ShopMode.PROTECTED));
         assertThat(next.created()).isTrue();
-        assertThat(next.status().getState()).isEqualTo(RuntimeStatus.StateEnum.PREPARED);
+        assertThat(next.status().state()).isEqualTo(RuntimeStateManager.State.PREPARED);
     }
 
     private static RuntimeStateManager createManager(ShopMode mode,
@@ -272,11 +285,7 @@ class RuntimeStateManagerTest {
         return new RuntimeStateManager(implementation, properties, businessClock);
     }
 
-    private static RunSetup runSetup(RunSetup.ModeEnum mode) {
-        return new RunSetup(
-                mode,
-                OffsetDateTime.ofInstant(BUSINESS_BASE, ZoneOffset.UTC),
-                OffsetDateTime.ofInstant(DEADLINE, ZoneOffset.UTC)
-        );
+    private static RuntimeStateManager.RunContext runContext(ShopMode mode) {
+        return new RuntimeStateManager.RunContext(mode, BUSINESS_BASE, DEADLINE);
     }
 }

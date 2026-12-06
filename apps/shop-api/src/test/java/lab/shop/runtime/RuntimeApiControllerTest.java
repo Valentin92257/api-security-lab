@@ -142,11 +142,16 @@ class RuntimeApiControllerTest {
         RuntimeStatus preparedStatus = assertRuntimeStatus(prepared, 201, RuntimeStatus.StateEnum.PREPARED);
         assertThat(preparedStatus.getLastSequence()).isZero();
 
-        // Повторный prepare -> 200.
+        // Повторный prepare (включая эквивалентный часовой пояс) -> 200.
+        String sameInstantOtherOffset = codec.writeAsString(new RunSetup(
+                expectedMode(),
+                OffsetDateTime.ofInstant(T0, ZoneOffset.ofHours(3)),
+                OffsetDateTime.ofInstant(T0.plusSeconds(600), ZoneOffset.ofHours(-5))
+        ));
         HttpResponse<String> preparedAgain = client.send(
                 request(runPath, RUNTIME_TOKEN)
                         .header("Content-Type", MediaType.APPLICATION_JSON_VALUE)
-                        .PUT(HttpRequest.BodyPublishers.ofString(validSetup))
+                        .PUT(HttpRequest.BodyPublishers.ofString(sameInstantOtherOffset))
                         .build(),
                 HttpResponse.BodyHandlers.ofString());
         RuntimeStatus replayedStatus = assertRuntimeStatus(preparedAgain, 200, RuntimeStatus.StateEnum.PREPARED);

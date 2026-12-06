@@ -5,7 +5,6 @@ import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import lab.contracts.detector.model.AccessLog;
-import lab.contracts.json.ContractValidationException;
 import lab.shop.api.security.AuthUtils;
 import lab.shop.logging.AccessLogFactory;
 import lab.shop.logging.AccessLogProperties;
@@ -43,6 +42,17 @@ public class RequestLoggingFilter extends OncePerRequestFilter {
     private final AccessLogFactory accessLogFactory;
     private final AccessLogProperties accessLogProperties;
     private final DetectorLogShipper detectorLogShipper;
+    private final DetectorLogShipper.DeliveryListener deliveryListener = new DetectorLogShipper.DeliveryListener() {
+        @Override
+        public void onDelivered(UUID runId, int count) {
+            runtimeStateManager.onLogDelivered(runId, count);
+        }
+
+        @Override
+        public void onError(UUID runId, String safeReason) {
+            runtimeStateManager.onLogError(runId, safeReason);
+        }
+    };
 
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {
@@ -98,7 +108,11 @@ public class RequestLoggingFilter extends OncePerRequestFilter {
         } finally {
             long durationNanos = System.nanoTime() - started;
             if (session != null) {
-                shipAccessLog(session, requestId, hashingRequest, countingResponse, durationNanos);
+                runtimeStateManager.finishRequest(admission, sequence -> publishAccessLog(
+                        session, sequence, requestId, hashingRequest, countingResponse, durationNanos));
+            } else {
+                runtimeStateManager.finishRequest(admission, _ -> {
+                });
             }
             ACCESS.atInfo()
                     .addKeyValue("service", "shop-api")
@@ -115,41 +129,29 @@ public class RequestLoggingFilter extends OncePerRequestFilter {
         }
     }
 
-    private void shipAccessLog(RuntimeStateManager.RunSession session,
-                               String requestId,
-                               HashingHttpServletRequestWrapper request,
-                               CountingHttpServletResponseWrapper response,
-                               long durationNanos) {
-        try {
-            int sequence = runtimeStateManager.allocateSequence(session);
-            if (sequence > 0) {
-                Long userId = request.getAttribute(AuthUtils.USER_ID_ATTRIBUTE) instanceof Long id
-                        ? id : AuthUtils.getOptUserId().orElse(null);
-                String route = request.getAttribute(HandlerMapping.BEST_MATCHING_PATTERN_ATTRIBUTE) instanceof String pattern
-                        ? pattern : null;
-                AccessLog entry = accessLogFactory.create(
-                        sequence,
-                        UUID.fromString(requestId),
-                        request,
-                        request.rawPathWithQuery(),
-                        userId,
-                        route,
-                        response.getStatus(),
-                        response.bytesWritten(),
-                        durationNanos,
-                        request.finishAndGetHash()
-                );
-                detectorLogShipper.enqueue(session.runId(), entry, runtimeStateManager.deliveryListener());
-            }
-        } catch (ContractValidationException _) {
-            runtimeStateManager.deliveryListener()
-                    .onError(session.runId(), "Итоговая запись AccessLog не соответствует контракту");
-        } catch (RuntimeException _) {
-            runtimeStateManager.deliveryListener()
-                    .onError(session.runId(), "Не удалось сформировать итоговую запись AccessLog");
-        } finally {
-            runtimeStateManager.endRequest(session);
-        }
+    private void publishAccessLog(RuntimeStateManager.RunSession session,
+                                  int sequence,
+                                  String requestId,
+                                  HashingHttpServletRequestWrapper request,
+                                  CountingHttpServletResponseWrapper response,
+                                  long durationNanos) {
+        Long userId = request.getAttribute(AuthUtils.USER_ID_ATTRIBUTE) instanceof Long id
+                ? id : AuthUtils.getOptUserId().orElse(null);
+        String route = request.getAttribute(HandlerMapping.BEST_MATCHING_PATTERN_ATTRIBUTE) instanceof String pattern
+                ? pattern : null;
+        AccessLog entry = accessLogFactory.create(
+                sequence,
+                UUID.fromString(requestId),
+                request,
+                request.rawPathWithQuery(),
+                userId,
+                route,
+                response.getStatus(),
+                response.bytesWritten(),
+                durationNanos,
+                request.finishAndGetHash()
+        );
+        detectorLogShipper.enqueue(session.runId(), entry, deliveryListener);
     }
 
     private static boolean validId(@Nullable String value) {
