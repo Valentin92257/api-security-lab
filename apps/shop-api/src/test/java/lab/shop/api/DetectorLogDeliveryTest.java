@@ -55,57 +55,80 @@ class DetectorLogDeliveryTest {
     private static final String SAMPLE_JWT = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiI0MiJ9.forged-signature-value";
     private static final ContractJsonCodec DETECTOR_CODEC = new ContractJsonCodec();
 
-    private static final HttpServer DETECTOR_SERVER;
+    private static final Object SERVER_LOCK = new Object();
+    private static HttpServer detectorServer;
     private static final Map<UUID, List<AccessLog>> SAVED_LOGS = new ConcurrentHashMap<>();
     private static final Set<UUID> CONFLICT_RUNS = ConcurrentHashMap.newKeySet();
 
-    static {
-        try {
-            DETECTOR_SERVER = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-            DETECTOR_SERVER.createContext("/internal/v1/runs/", exchange -> {
-                byte[] body = exchange.getRequestBody().readAllBytes();
-                String path = exchange.getRequestURI().getPath();
-                String auth = exchange.getRequestHeaders().getFirst("Authorization");
-                if (!("Bearer " + DETECTOR_SHOP_TOKEN).equals(auth)) {
-                    exchange.sendResponseHeaders(401, -1);
+    private static int startDetectorServer() {
+        synchronized (SERVER_LOCK) {
+            if (detectorServer != null) {
+                return detectorServer.getAddress().getPort();
+            }
+            SAVED_LOGS.clear();
+            CONFLICT_RUNS.clear();
+            try {
+                HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+                server.createContext("/internal/v1/runs/", exchange -> {
+                    byte[] body = exchange.getRequestBody().readAllBytes();
+                    String path = exchange.getRequestURI().getPath();
+                    String auth = exchange.getRequestHeaders().getFirst("Authorization");
+                    if (!("Bearer " + DETECTOR_SHOP_TOKEN).equals(auth)) {
+                        exchange.sendResponseHeaders(401, -1);
+                        exchange.close();
+                        return;
+                    }
+                    if (!"POST".equals(exchange.getRequestMethod()) || !path.endsWith("/log-batches")) {
+                        exchange.sendResponseHeaders(404, -1);
+                        exchange.close();
+                        return;
+                    }
+                    String runIdPart = path.substring("/internal/v1/runs/".length(), path.length() - "/log-batches".length());
+                    UUID runId = UUID.fromString(runIdPart);
+                    if (CONFLICT_RUNS.contains(runId)) {
+                        exchange.sendResponseHeaders(409, -1);
+                        exchange.close();
+                        return;
+                    }
+                    LogBatch batch = DETECTOR_CODEC.read(body, LogBatch.class);
+                    if (batch.getProducer() != LogBatch.ProducerEnum.SHOP) {
+                        exchange.sendResponseHeaders(403, -1);
+                        exchange.close();
+                        return;
+                    }
+                    SAVED_LOGS.computeIfAbsent(runId, _ -> Collections.synchronizedList(new ArrayList<>()))
+                            .addAll(batch.getEntries());
+                    exchange.sendResponseHeaders(204, -1);
                     exchange.close();
-                    return;
-                }
-                if (!"POST".equals(exchange.getRequestMethod()) || !path.endsWith("/log-batches")) {
-                    exchange.sendResponseHeaders(404, -1);
-                    exchange.close();
-                    return;
-                }
-                String runIdPart = path.substring("/internal/v1/runs/".length(), path.length() - "/log-batches".length());
-                UUID runId = UUID.fromString(runIdPart);
-                if (CONFLICT_RUNS.contains(runId)) {
-                    exchange.sendResponseHeaders(409, -1);
-                    exchange.close();
-                    return;
-                }
-                LogBatch batch = DETECTOR_CODEC.read(body, LogBatch.class);
-                if (batch.getProducer() != LogBatch.ProducerEnum.SHOP) {
-                    exchange.sendResponseHeaders(403, -1);
-                    exchange.close();
-                    return;
-                }
-                SAVED_LOGS.computeIfAbsent(runId, _ -> Collections.synchronizedList(new ArrayList<>()))
-                        .addAll(batch.getEntries());
-                exchange.sendResponseHeaders(204, -1);
-                exchange.close();
-            });
-            DETECTOR_SERVER.start();
-        } catch (IOException e) {
-            throw new IllegalStateException("Не удалось запустить локальный mock Detector", e);
+                });
+                server.start();
+                detectorServer = server;
+                return server.getAddress().getPort();
+            } catch (IOException e) {
+                throw new IllegalStateException("Не удалось запустить локальный mock Detector", e);
+            }
+        }
+    }
+
+    private static void stopDetectorServer() {
+        synchronized (SERVER_LOCK) {
+            if (detectorServer != null) {
+                detectorServer.stop(0);
+                detectorServer = null;
+            }
+            SAVED_LOGS.clear();
+            CONFLICT_RUNS.clear();
         }
     }
 
     @DynamicPropertySource
     static void detectorProperties(DynamicPropertyRegistry registry) {
-        registry.add("app.detector.url", () -> "http://127.0.0.1:" + DETECTOR_SERVER.getAddress().getPort());
+        int serverPort = startDetectorServer();
+        registry.add("app.detector.url", () -> "http://127.0.0.1:" + serverPort);
         registry.add("app.detector.max-retries", () -> "1");
         registry.add("app.detector.retry-initial-delay", () -> "10ms");
         registry.add("app.detector.retry-max-delay", () -> "20ms");
+        registry.add("app.runtime.require-open-run", () -> "true");
     }
 
     @LocalServerPort
@@ -139,13 +162,26 @@ class DetectorLogDeliveryTest {
     }
 
     @AfterAll
-    void closeClient() {
-        client.close();
+    void tearDown() {
+        try {
+            if (client != null) {
+                client.close();
+            }
+        } finally {
+            stopDetectorServer();
+        }
     }
 
     @Test
     @DisplayName("Отправляет итоговые замаскированные AccessLog в Detector с тем же requestId и закрывает прогон")
     void deliversMaskedAccessLogsWithMatchingRequestIdAndClosesRun() throws Exception {
+        // До открытия прогона бизнес-запросы отклоняются с 503 UNAVAILABLE.
+        HttpResponse<String> beforeOpen = client.send(
+                shopRequest("/api/v1/products", UUID.randomUUID().toString(), null).GET().build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertThat(beforeOpen.statusCode()).isEqualTo(503);
+        assertThat(codec.read(beforeOpen.body(), Problem.class).getCode()).isEqualTo(Problem.CodeEnum.UNAVAILABLE);
+
         UUID runId = UUID.randomUUID();
         prepareAndOpen(runId);
 
