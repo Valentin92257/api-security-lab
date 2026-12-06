@@ -5,17 +5,22 @@ import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
 
+import lab.contracts.control.model.TrialReport;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.server.ResponseStatusException;
 
 @Service
 public class TrialService {
     private final TrialRepository repository;
+    private final TrialExecution execution;
 
-    public TrialService(TrialRepository repository) {
+    public TrialService(TrialRepository repository, TrialExecution execution) {
         this.repository = repository;
+        this.execution = execution;
     }
 
     @Transactional
@@ -36,6 +41,7 @@ public class TrialService {
         }
         int seed = requestedSeed != null ? requestedSeed : ThreadLocalRandom.current().nextInt(Integer.MAX_VALUE);
         var trial = repository.insert(UUID.randomUUID(), normalizedFamilies, seed, key, requestedSeed);
+        afterCommit(() -> execution.start(trial));
         return new StartResult(trial, false);
     }
 
@@ -48,6 +54,31 @@ public class TrialService {
     @Transactional(readOnly = true)
     public TrialList list(int limit, int offset) {
         return new TrialList(repository.list(limit, offset), repository.count());
+    }
+
+    @Transactional
+    public TrialSnapshot cancel(UUID id) {
+        get(id);
+        if (repository.requestCancellation(id)) {
+            afterCommit(() -> execution.cancel(id));
+        }
+        return get(id);
+    }
+
+    @Transactional(readOnly = true)
+    public TrialReport report(UUID id) {
+        get(id);
+        return repository.findReport(id)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.CONFLICT, "Отчёт ещё не сформирован"));
+    }
+
+    private static void afterCommit(Runnable action) {
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+                action.run();
+            }
+        });
     }
 
     @Transactional

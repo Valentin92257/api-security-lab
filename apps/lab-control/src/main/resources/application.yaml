@@ -26,6 +26,14 @@ management:
 lab:
   control:
     operator-token: ${LAB_OPERATOR_TOKEN:}
+  execution:
+    gateway-url: ${LAB_RUNTIME_GATEWAY_URL:http://lab-gateway:8081}
+    vulnerable-shop-url: ${LAB_RUNTIME_VULNERABLE_SHOP_URL:http://shop-vulnerable:8080}
+    protected-shop-url: ${LAB_RUNTIME_PROTECTED_SHOP_URL:http://shop-protected:8080}
+    detector-url: ${LAB_DETECTOR_URL:http://lab-detector:8080}
+    gateway-token: ${LAB_RUNTIME_GATEWAY_TOKEN:}
+    shop-token: ${LAB_RUNTIME_SHOP_TOKEN:}
+    detector-token: ${LAB_DETECTOR_CONTROL_TOKEN:}
   fixture:
     username: ${LAB_FIXTURE_DB_USER:fixture_admin}
     password: ${LAB_FIXTURE_DB_PASSWORD:}

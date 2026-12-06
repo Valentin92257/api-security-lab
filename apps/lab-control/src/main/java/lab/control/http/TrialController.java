@@ -22,7 +22,6 @@ import org.springframework.web.accept.HeaderContentNegotiationStrategy;
 import org.springframework.web.bind.annotation.ModelAttribute;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.context.request.NativeWebRequest;
-import org.springframework.web.server.ResponseStatusException;
 
 @RestController
 public class TrialController implements DefaultApi {
@@ -73,14 +72,13 @@ public class TrialController implements DefaultApi {
 
     @Override
     public ResponseEntity<Trial> cancelTrial(UUID trialId) {
-        trials.get(trialId);
-        throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Отмена эксперимента пока не реализована");
+        return ResponseEntity.accepted().contentType(MediaType.APPLICATION_JSON)
+                .body(toResponse(trials.cancel(trialId)));
     }
 
     @Override
     public ResponseEntity<TrialReport> getTrialReport(UUID trialId) {
-        trials.get(trialId);
-        throw new ResponseStatusException(HttpStatus.CONFLICT, "Отчёт ещё не сформирован");
+        return ResponseEntity.ok().contentType(MediaType.APPLICATION_JSON).body(trials.report(trialId));
     }
 
     private static Trial toResponse(TrialSnapshot trial) {
