@@ -11,6 +11,7 @@ cd "$(dirname "$0")/.."
 command -v openssl >/dev/null 2>&1 || { echo "Нужен openssl для подписи учебных JWT" >&2; exit 1; }
 
 GATEWAY=http://lab-gateway:8082/api/v1
+SHOP_RUNTIME=http://shop-protected:8080/internal/v1
 DETECTOR=http://lab-detector:8080/internal/v1
 CURL_IMAGE=${DEMO_CURL_IMAGE:-curlimages/curl:8.11.1}
 project=${COMPOSE_PROJECT_NAME:-api-security-lab}
@@ -20,8 +21,9 @@ network() {
     --filter "label=com.docker.compose.network=$1" | head -n 1
 }
 TRAFFIC=$(network lab-traffic)
+ADMIN=$(network shop-admin)
 INGEST=$(network lab-ingest)
-[ -n "$TRAFFIC" ] && [ -n "$INGEST" ] || { echo "Стенд не запущен: ./scripts/start.sh" >&2; exit 1; }
+[ -n "$TRAFFIC" ] && [ -n "$ADMIN" ] && [ -n "$INGEST" ] || { echo "Стенд не запущен: ./scripts/start.sh" >&2; exit 1; }
 docker image inspect "$CURL_IMAGE" >/dev/null 2>&1 || docker pull -q "$CURL_IMAGE" >/dev/null
 
 env_value() { sed -n "s/^$1=//p" .env; }
@@ -62,6 +64,60 @@ jwt() {
   signature=$(printf '%s.%s' "$header" "$claims" | openssl dgst -sha256 -hmac "$secret" -binary | b64url)
   printf '%s.%s.%s' "$header" "$claims" "$signature"
 }
+
+SHOP_RUN_ID=$(uuid)
+SHOP_RUN_OPEN=0
+
+close_shop_run() {
+  [ "$SHOP_RUN_OPEN" -eq 1 ] || return 0
+  SHOP_RUN_OPEN=0
+  LAB_RUNTIME_SHOP_TOKEN=$(env_value LAB_RUNTIME_SHOP_TOKEN) \
+    docker run --rm -i --network "$ADMIN" --entrypoint sh \
+      -e LAB_RUNTIME_SHOP_TOKEN -e RUN_ID="$SHOP_RUN_ID" -e SHOP_RUNTIME="$SHOP_RUNTIME" \
+      "$CURL_IMAGE" -s >/dev/null <<'SHOP_CLOSE_TRAP' || true
+set -eu
+curl -s -o /dev/null -X POST \
+  -H "Authorization: Bearer $LAB_RUNTIME_SHOP_TOKEN" \
+  "$SHOP_RUNTIME/runs/$RUN_ID/close"
+SHOP_CLOSE_TRAP
+}
+trap close_shop_run EXIT
+
+step "0. Открытие прогона в Detector и protected Shop через Runtime API"
+LAB_DETECTOR_CONTROL_TOKEN=$(env_value LAB_DETECTOR_CONTROL_TOKEN) \
+  docker run --rm -i --network "$INGEST" --entrypoint sh \
+    -e LAB_DETECTOR_CONTROL_TOKEN -e RUN_ID="$SHOP_RUN_ID" -e DETECTOR="$DETECTOR" \
+    "$CURL_IMAGE" -s <<'DETECTOR_PREPARE'
+set -eu
+rid=$(cat /proc/sys/kernel/random/uuid)
+code=$(curl -s -o /dev/null -w '%{http_code}' -X PUT \
+  -H "Authorization: Bearer $LAB_DETECTOR_CONTROL_TOKEN" \
+  -H "X-Request-Id: $rid" \
+  "$DETECTOR/runs/$RUN_ID")
+echo "   detector prepare $code"
+[ "$code" = 201 ] || [ "$code" = 200 ] || { echo "FAIL Detector prepare вернул $code"; exit 1; }
+DETECTOR_PREPARE
+
+LAB_RUNTIME_SHOP_TOKEN=$(env_value LAB_RUNTIME_SHOP_TOKEN) \
+  docker run --rm -i --network "$ADMIN" --entrypoint sh \
+    -e LAB_RUNTIME_SHOP_TOKEN -e RUN_ID="$SHOP_RUN_ID" -e SHOP_RUNTIME="$SHOP_RUNTIME" \
+    "$CURL_IMAGE" -s <<'SHOP_OPEN'
+set -eu
+now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+deadline=$(date -u -d "@$(( $(date +%s) + 600 ))" +%Y-%m-%dT%H:%M:%SZ)
+auth="Authorization: Bearer $LAB_RUNTIME_SHOP_TOKEN"
+prep=$(curl -s -o /dev/null -w '%{http_code}' -X PUT \
+  -H "$auth" -H 'Content-Type: application/json' \
+  --data "{\"mode\":\"PROTECTED\",\"businessTimeBase\":\"$now\",\"deadlineAt\":\"$deadline\"}" \
+  "$SHOP_RUNTIME/runs/$RUN_ID")
+echo "   shop prepare $prep"
+[ "$prep" = 201 ] || [ "$prep" = 200 ] || { echo "FAIL Shop prepare вернул $prep"; exit 1; }
+open=$(curl -s -o /dev/null -w '%{http_code}' -X POST \
+  -H "$auth" "$SHOP_RUNTIME/runs/$RUN_ID/open")
+echo "   shop open $open"
+[ "$open" = 200 ] || { echo "FAIL Shop open вернул $open"; exit 1; }
+SHOP_OPEN
+SHOP_RUN_OPEN=1
 
 step "1. Пользовательский путь через Gateway (8082) в protected Shop"
 login="demo_$(date +%s)"
@@ -111,6 +167,37 @@ step "5. Маскирование: пароль без кавычек в бит�
 call POST "$GATEWAY/auth/login" "{\"login\":\"$login\",\"password\":${password}Unquoted}"
 expect 400 "Битый JSON"
 docker compose logs --no-color --no-log-prefix shop-protected | grep "requestId=$rid" | cut -c1-260
+
+step "5a. Закрытие прогона Shop и проверка доставки AccessLog в Detector"
+LAB_RUNTIME_SHOP_TOKEN=$(env_value LAB_RUNTIME_SHOP_TOKEN) \
+  docker run --rm -i --network "$ADMIN" --entrypoint sh \
+    -e LAB_RUNTIME_SHOP_TOKEN -e RUN_ID="$SHOP_RUN_ID" -e SHOP_RUNTIME="$SHOP_RUNTIME" \
+    "$CURL_IMAGE" -s <<'SHOP_CLOSE'
+set -eu
+body=$(curl -s -X POST \
+  -H "Authorization: Bearer $LAB_RUNTIME_SHOP_TOKEN" \
+  "$SHOP_RUNTIME/runs/$RUN_ID/close")
+state=$(printf '%s' "$body" | sed -n 's/.*"state":"\([A-Z]*\)".*/\1/p')
+last_seq=$(printf '%s' "$body" | sed -n 's/.*"lastSequence":\([0-9]*\).*/\1/p')
+echo "   shop close state=$state lastSequence=$last_seq"
+[ "$state" = CLOSED ] || { echo "FAIL Shop close вернул $body"; exit 1; }
+SHOP_CLOSE
+SHOP_RUN_OPEN=0
+
+LAB_DETECTOR_CONTROL_TOKEN=$(env_value LAB_DETECTOR_CONTROL_TOKEN) \
+  docker run --rm -i --network "$INGEST" --entrypoint sh \
+    -e LAB_DETECTOR_CONTROL_TOKEN -e RUN_ID="$SHOP_RUN_ID" -e PROFILE_RID="$profile_rid" -e DETECTOR="$DETECTOR" \
+    "$CURL_IMAGE" -s <<'DETECTOR_VERIFY'
+set -eu
+rid=$(cat /proc/sys/kernel/random/uuid)
+events=$(curl -s \
+  -H "Authorization: Bearer $LAB_DETECTOR_CONTROL_TOKEN" \
+  -H "X-Request-Id: $rid" \
+  "$DETECTOR/events?runId=$RUN_ID&producer=SHOP&requestId=$PROFILE_RID")
+printf '%s' "$events" | grep -q "\"requestId\":\"$PROFILE_RID\"" \
+  || { echo "FAIL Detector не сохранил AccessLog для $PROFILE_RID: $events"; exit 1; }
+echo "   OK   Detector сохранил AccessLog Shop с requestId=$PROFILE_RID"
+DETECTOR_VERIFY
 
 step "6. Detector: 12 неудачных входов с одного IP за минуту дают инцидент CS-01"
 # Синтетическая пачка access-логов Shop: доставка AccessLog из Gateway/Shop ещё не реализована.
