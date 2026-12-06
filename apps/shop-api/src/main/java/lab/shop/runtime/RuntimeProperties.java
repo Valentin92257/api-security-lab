@@ -11,7 +11,7 @@ import java.time.Duration;
 @ConfigurationProperties(prefix = "app.runtime")
 public record RuntimeProperties(
         @DefaultValue("") String serviceToken,
-        @DefaultValue("false") boolean requireOpenRun,
+        @DefaultValue("true") boolean requireOpenRun,
         @DefaultValue("5s") Duration closeWaitTimeout
 ) {
 

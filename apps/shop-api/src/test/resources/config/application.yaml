@@ -18,3 +18,4 @@ app:
     shop-token: test-detector-shop-token-0123456789
   runtime:
     service-token: test-runtime-service-token-0123456789
+    require-open-run: false
