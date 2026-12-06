@@ -2,8 +2,8 @@
 # Демонстрация спринта 2 на запущенном стенде: ./scripts/demo.sh
 # Сценарий и пояснения к шагам: docs/07-demo.md. Стенд поднимается ./scripts/start.sh.
 # Gateway, Shop и Detector не опубликованы на хост, а в образах сервисов нет curl. Поэтому запросы
-# выполняет временный контейнер с curl, подключённый к internal-сети стенда (lab-traffic или lab-ingest).
-# Служебные токены Detector передаются в него через окружение, не через аргументы команды.
+# выполняет временный контейнер с curl, подключённый к internal-сети стенда (lab-traffic, shop-admin или lab-ingest).
+# Служебные токены Runtime API и Detector передаются в него через окружение, не через аргументы команды.
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -98,6 +98,7 @@ echo "   detector prepare $code"
 [ "$code" = 201 ] || [ "$code" = 200 ] || { echo "FAIL Detector prepare вернул $code"; exit 1; }
 DETECTOR_PREPARE
 
+SHOP_RUN_OPEN=1
 LAB_RUNTIME_SHOP_TOKEN=$(env_value LAB_RUNTIME_SHOP_TOKEN) \
   docker run --rm -i --network "$ADMIN" --entrypoint sh \
     -e LAB_RUNTIME_SHOP_TOKEN -e RUN_ID="$SHOP_RUN_ID" -e SHOP_RUNTIME="$SHOP_RUNTIME" \
@@ -117,7 +118,6 @@ open=$(curl -s -o /dev/null -w '%{http_code}' -X POST \
 echo "   shop open $open"
 [ "$open" = 200 ] || { echo "FAIL Shop open вернул $open"; exit 1; }
 SHOP_OPEN
-SHOP_RUN_OPEN=1
 
 step "1. Пользовательский путь через Gateway (8082) в protected Shop"
 login="demo_$(date +%s)"
@@ -174,10 +174,16 @@ LAB_RUNTIME_SHOP_TOKEN=$(env_value LAB_RUNTIME_SHOP_TOKEN) \
     -e LAB_RUNTIME_SHOP_TOKEN -e RUN_ID="$SHOP_RUN_ID" -e SHOP_RUNTIME="$SHOP_RUNTIME" \
     "$CURL_IMAGE" -s <<'SHOP_CLOSE'
 set -eu
-body=$(curl -s -X POST \
-  -H "Authorization: Bearer $LAB_RUNTIME_SHOP_TOKEN" \
-  "$SHOP_RUNTIME/runs/$RUN_ID/close")
+auth="Authorization: Bearer $LAB_RUNTIME_SHOP_TOKEN"
+body=$(curl -s -X POST -H "$auth" "$SHOP_RUNTIME/runs/$RUN_ID/close")
 state=$(printf '%s' "$body" | sed -n 's/.*"state":"\([A-Z]*\)".*/\1/p')
+tries=0
+while [ "$state" = CLOSING ] && [ "$tries" -lt 30 ]; do
+  sleep 1
+  body=$(curl -s -H "$auth" "$SHOP_RUNTIME/runs/$RUN_ID")
+  state=$(printf '%s' "$body" | sed -n 's/.*"state":"\([A-Z]*\)".*/\1/p')
+  tries=$((tries + 1))
+done
 last_seq=$(printf '%s' "$body" | sed -n 's/.*"lastSequence":\([0-9]*\).*/\1/p')
 echo "   shop close state=$state lastSequence=$last_seq"
 [ "$state" = CLOSED ] || { echo "FAIL Shop close вернул $body"; exit 1; }
@@ -200,7 +206,7 @@ echo "   OK   Detector сохранил AccessLog Shop с requestId=$PROFILE_RID
 DETECTOR_VERIFY
 
 step "6. Detector: 12 неудачных входов с одного IP за минуту дают инцидент CS-01"
-# Синтетическая пачка access-логов Shop: доставка AccessLog из Gateway/Shop ещё не реализована.
+# Синтетическая пачка для демонстрации CS-01 (доставка из Shop проверена на шаге 5a; доставка из Gateway — отдельная задача).
 LAB_DETECTOR_CONTROL_TOKEN=$(env_value LAB_DETECTOR_CONTROL_TOKEN) \
 LAB_DETECTOR_SHOP_TOKEN=$(env_value LAB_DETECTOR_SHOP_TOKEN) \
   docker run --rm -i --network "$INGEST" --entrypoint sh \

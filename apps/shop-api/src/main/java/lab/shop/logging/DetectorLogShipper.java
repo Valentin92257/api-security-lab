@@ -12,12 +12,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.HttpStatusCodeException;
 
-import java.util.ArrayList;
-import java.util.LinkedHashMap;
-import java.util.List;
-import java.util.Map;
-import java.util.Objects;
-import java.util.UUID;
+import java.util.*;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -65,11 +60,16 @@ public class DetectorLogShipper implements SmartLifecycle {
             listener.onError(runId, "Доставщик логов в Detector остановлен");
             return false;
         }
-        boolean offered = queue.offer(new QueuedEntry(runId, entry, listener));
+        QueuedEntry queued = new QueuedEntry(runId, entry, listener);
+        boolean offered = queue.offer(queued);
         if (!offered) {
             log.error("Очередь доставки access-логов в Detector переполнена: runId={}, sequence={}",
                     runId, entry.getSequence());
             listener.onError(runId, "Переполнена очередь доставки access-логов в Detector");
+            return false;
+        }
+        if (!running.get() && queue.remove(queued)) {
+            listener.onError(runId, "Доставщик логов в Detector остановлен");
             return false;
         }
         return true;
@@ -150,7 +150,7 @@ public class DetectorLogShipper implements SmartLifecycle {
             BatchKey key = new BatchKey(item.runId(), item.listener());
             grouped.computeIfAbsent(key, _ -> new ArrayList<>()).add(item.entry());
         }
-        for (var group : grouped.entrySet()) {
+        for (Map.Entry<BatchKey, List<AccessLog>> group : grouped.entrySet()) {
             BatchKey key = group.getKey();
             deliverBatch(key.runId(), group.getValue(), key.listener());
         }

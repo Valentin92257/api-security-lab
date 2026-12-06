@@ -13,12 +13,12 @@ import lab.shop.logging.DecisionLog.Decision;
 import lab.shop.logging.DecisionLog.Kind;
 import lab.shop.logging.DetectorLogShipper;
 import lab.shop.runtime.RuntimeStateManager;
-import lombok.RequiredArgsConstructor;
 import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
@@ -32,7 +32,6 @@ import java.util.UUID;
 
 @Component
 @Order(Ordered.HIGHEST_PRECEDENCE)
-@RequiredArgsConstructor
 public class RequestLoggingFilter extends OncePerRequestFilter {
 
     static final String REQUEST_ID = RequestLoggingFilter.class.getName() + ".requestId";
@@ -42,22 +41,36 @@ public class RequestLoggingFilter extends OncePerRequestFilter {
     private final AccessLogFactory accessLogFactory;
     private final AccessLogProperties accessLogProperties;
     private final DetectorLogShipper detectorLogShipper;
-    private final DetectorLogShipper.DeliveryListener deliveryListener = new DetectorLogShipper.DeliveryListener() {
-        @Override
-        public void onDelivered(UUID runId, int count) {
-            runtimeStateManager.onLogDelivered(runId, count);
-        }
+    private final String basePath;
+    private final DetectorLogShipper.DeliveryListener deliveryListener;
 
-        @Override
-        public void onError(UUID runId, String safeReason) {
-            runtimeStateManager.onLogError(runId, safeReason);
-        }
-    };
+    public RequestLoggingFilter(RuntimeStateManager runtimeStateManager,
+                                AccessLogFactory accessLogFactory,
+                                AccessLogProperties accessLogProperties,
+                                DetectorLogShipper detectorLogShipper,
+                                @Value("${openapi.shop.base-path:/api/v1}") String basePath) {
+        this.runtimeStateManager = runtimeStateManager;
+        this.accessLogFactory = accessLogFactory;
+        this.accessLogProperties = accessLogProperties;
+        this.detectorLogShipper = detectorLogShipper;
+        this.basePath = basePath.endsWith("/") ? basePath.substring(0, basePath.length() - 1) : basePath;
+        this.deliveryListener = new DetectorLogShipper.DeliveryListener() {
+            @Override
+            public void onDelivered(UUID runId, int count) {
+                runtimeStateManager.onLogDelivered(runId, count);
+            }
+
+            @Override
+            public void onError(UUID runId, String safeReason) {
+                runtimeStateManager.onLogError(runId, safeReason);
+            }
+        };
+    }
 
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {
         String path = request.getServletPath().isEmpty() ? request.getRequestURI() : request.getServletPath();
-        return !path.equals("/api/v1") && !path.startsWith("/api/v1/");
+        return !path.equals(basePath) && !path.startsWith(basePath + "/");
     }
 
     @Override
@@ -75,19 +88,25 @@ public class RequestLoggingFilter extends OncePerRequestFilter {
         MDC.put("trace_id", requestId);
         long started = System.nanoTime();
 
-        RuntimeStateManager.Admission admission = runtimeStateManager.tryBeginRequest();
-        RuntimeStateManager.RunSession session = admission.session();
-        HashingHttpServletRequestWrapper hashingRequest = session != null
-                ? new HashingHttpServletRequestWrapper(request, accessLogProperties.maxBodyBytes()) : null;
-        CountingHttpServletResponseWrapper countingResponse = session != null
-                ? new CountingHttpServletResponseWrapper(response) : null;
-        HttpServletRequest activeRequest = hashingRequest != null ? hashingRequest : request;
-        HttpServletResponse activeResponse = countingResponse != null ? countingResponse : response;
+        RuntimeStateManager.Admission admission = null;
+        RuntimeStateManager.RunSession session = null;
+        HashingHttpServletRequestWrapper hashingRequest = null;
+        CountingHttpServletResponseWrapper countingResponse = null;
+        HttpServletResponse activeResponse = response;
 
         try {
+            admission = runtimeStateManager.tryBeginRequest();
+            session = admission.session();
             if (admission.decision() == RuntimeStateManager.AdmissionDecision.REJECTED) {
                 ProblemResponseWriter.write(activeResponse, requestId, 503, "UNAVAILABLE", "Run is not open");
                 return;
+            }
+            HttpServletRequest activeRequest = request;
+            if (session != null) {
+                hashingRequest = new HashingHttpServletRequestWrapper(request, accessLogProperties.maxBodyBytes());
+                countingResponse = new CountingHttpServletResponseWrapper(response);
+                activeRequest = hashingRequest;
+                activeResponse = countingResponse;
             }
             DecisionLog.record(requestId, "http.request-id", Kind.TECHNICAL,
                     valid ? Decision.ALLOW : Decision.BLOCK,
@@ -107,12 +126,21 @@ public class RequestLoggingFilter extends OncePerRequestFilter {
                     "Request processing failed");
         } finally {
             long durationNanos = System.nanoTime() - started;
-            if (session != null) {
-                runtimeStateManager.finishRequest(admission, sequence -> publishAccessLog(
-                        session, sequence, requestId, hashingRequest, countingResponse, durationNanos));
-            } else {
-                runtimeStateManager.finishRequest(admission, _ -> {
-                });
+            if (admission != null) {
+                if (session != null && hashingRequest != null && countingResponse != null) {
+                    RuntimeStateManager.RunSession activeSession = session;
+                    HashingHttpServletRequestWrapper wrappedRequest = hashingRequest;
+                    CountingHttpServletResponseWrapper wrappedResponse = countingResponse;
+                    runtimeStateManager.finishRequest(admission, sequence -> publishAccessLog(
+                            activeSession, sequence, requestId, wrappedRequest, wrappedResponse, durationNanos));
+                } else if (session != null) {
+                    runtimeStateManager.finishRequest(admission, _ -> {
+                        throw new IllegalStateException("Не удалось инициализировать обёртки запроса и ответа");
+                    });
+                } else {
+                    runtimeStateManager.finishRequest(admission, _ -> {
+                    });
+                }
             }
             ACCESS.atInfo()
                     .addKeyValue("service", "shop-api")

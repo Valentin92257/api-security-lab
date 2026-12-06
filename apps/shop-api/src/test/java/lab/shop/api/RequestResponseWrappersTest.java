@@ -163,6 +163,12 @@ class RequestResponseWrappersTest {
         writer.write(utf8Body);
         assertThat(streamWrapper.bytesWritten()).isEqualTo(utf8Body.getBytes(StandardCharsets.UTF_8).length);
         assertThat(streamResponse.getContentAsString(StandardCharsets.UTF_8)).isEqualTo(utf8Body);
+
+        // После reset() закрытие старого PrintWriter не бросает NPE и не искажает счётчик нового ответа.
+        streamWrapper.reset();
+        writer.flush();
+        writer.close();
+        assertThat(streamWrapper.bytesWritten()).isZero();
     }
 
     private static String sha256(String value) {

@@ -18,7 +18,6 @@ import java.nio.charset.StandardCharsets;
  */
 public class CountingHttpServletResponseWrapper extends HttpServletResponseWrapper {
 
-    private long bytesWritten;
     private CountingServletOutputStream countingStream;
     private PrintWriter countingWriter;
 
@@ -44,7 +43,7 @@ public class CountingHttpServletResponseWrapper extends HttpServletResponseWrapp
         }
         if (countingWriter == null) {
             countingStream = new CountingServletOutputStream(super.getOutputStream());
-            countingWriter = new PrintWriter(new DirectCountingWriter(resolveCharset()));
+            countingWriter = new PrintWriter(new DirectCountingWriter(countingStream, resolveCharset()));
         }
         return countingWriter;
     }
@@ -52,19 +51,20 @@ public class CountingHttpServletResponseWrapper extends HttpServletResponseWrapp
     @Override
     public void resetBuffer() {
         super.resetBuffer();
-        bytesWritten = 0;
+        if (countingStream != null) {
+            countingStream.resetCount();
+        }
     }
 
     @Override
     public void reset() {
         super.reset();
-        bytesWritten = 0;
         countingStream = null;
         countingWriter = null;
     }
 
     public long bytesWritten() {
-        return bytesWritten;
+        return countingStream != null ? countingStream.bytesWritten() : 0L;
     }
 
     private Charset resolveCharset() {
@@ -80,9 +80,18 @@ public class CountingHttpServletResponseWrapper extends HttpServletResponseWrapp
     }
 
     @RequiredArgsConstructor
-    private final class CountingServletOutputStream extends ServletOutputStream {
+    private static final class CountingServletOutputStream extends ServletOutputStream {
 
         private final ServletOutputStream delegate;
+        private long bytesWritten;
+
+        long bytesWritten() {
+            return bytesWritten;
+        }
+
+        void resetCount() {
+            bytesWritten = 0L;
+        }
 
         @Override
         public void write(int b) throws IOException {
@@ -118,8 +127,9 @@ public class CountingHttpServletResponseWrapper extends HttpServletResponseWrapp
     }
 
     @RequiredArgsConstructor
-    private final class DirectCountingWriter extends Writer {
+    private static final class DirectCountingWriter extends Writer {
 
+        private final CountingServletOutputStream out;
         private final Charset charset;
 
         @Override
@@ -128,7 +138,7 @@ public class CountingHttpServletResponseWrapper extends HttpServletResponseWrapp
                 return;
             }
             byte[] encoded = new String(cbuf, off, len).getBytes(charset);
-            countingStream.write(encoded, 0, encoded.length);
+            out.write(encoded, 0, encoded.length);
         }
 
         @Override
@@ -137,17 +147,17 @@ public class CountingHttpServletResponseWrapper extends HttpServletResponseWrapp
                 return;
             }
             byte[] encoded = str.substring(off, off + len).getBytes(charset);
-            countingStream.write(encoded, 0, encoded.length);
+            out.write(encoded, 0, encoded.length);
         }
 
         @Override
         public void flush() throws IOException {
-            countingStream.flush();
+            out.flush();
         }
 
         @Override
         public void close() throws IOException {
-            countingStream.close();
+            out.close();
         }
     }
 }

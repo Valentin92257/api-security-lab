@@ -38,7 +38,8 @@ class RequestLoggingFilterTest {
                 runtimeStateManager,
                 mock(AccessLogFactory.class),
                 new AccessLogProperties(8388608, List.of()),
-                mock(DetectorLogShipper.class)
+                mock(DetectorLogShipper.class),
+                "/api/v1"
         );
         MDC.put("trace_id", "outer");
         try {

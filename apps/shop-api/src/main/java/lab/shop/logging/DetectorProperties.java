@@ -30,8 +30,10 @@ public record DetectorProperties(
 
     public DetectorProperties {
         if (url != null && (!url.isAbsolute() || url.getHost() == null || url.getUserInfo() != null
+                || url.getRawQuery() != null || url.getRawFragment() != null
                 || (!"http".equalsIgnoreCase(url.getScheme()) && !"https".equalsIgnoreCase(url.getScheme())))) {
-            throw new IllegalArgumentException("app.detector.url должен быть абсолютным HTTP/HTTPS URI без userinfo");
+            throw new IllegalArgumentException(
+                    "app.detector.url должен быть абсолютным HTTP/HTTPS URI без userinfo, query и fragment");
         }
         shopToken = shopToken == null ? "" : shopToken;
         if (shopToken.chars().anyMatch(Character::isWhitespace)) {
