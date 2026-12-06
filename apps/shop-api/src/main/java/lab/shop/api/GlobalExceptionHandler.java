@@ -3,10 +3,13 @@ package lab.shop.api;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import lab.contracts.common.model.Problem;
+import lab.contracts.json.ContractPayloadTooLargeException;
 import lab.shop.api.exception.BadRequestException;
 import lab.shop.api.exception.ConflictException;
 import lab.shop.api.exception.NotFoundException;
 import lab.shop.api.exception.UnauthorizedException;
+import lab.shop.runtime.RuntimeServiceAccessFilter;
+import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -69,11 +72,11 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
     }
 
     @Override
-    protected @Nullable ResponseEntity<Object> handleExceptionInternal(Exception ex,
+    protected @Nullable ResponseEntity<Object> handleExceptionInternal(@NonNull Exception ex,
                                                                        @Nullable Object body,
-                                                                       HttpHeaders headers,
-                                                                       HttpStatusCode statusCode,
-                                                                       WebRequest request) {
+                                                                       @NonNull HttpHeaders headers,
+                                                                       @NonNull HttpStatusCode statusCode,
+                                                                       @NonNull WebRequest request) {
         HttpServletRequest servletRequest = null;
         if (request instanceof ServletWebRequest servletWebRequest) {
             HttpServletResponse response = servletWebRequest.getResponse();
@@ -83,14 +86,15 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
             servletRequest = servletWebRequest.getRequest();
         }
 
-        UUID requestId = servletRequest != null ? getRequestId(servletRequest) : null;
-        if (statusCode.is5xxServerError()) {
-            log.error("{} requestId={}", statusCode.value(), requestId, ex);
+        HttpStatusCode effectiveStatus = resolvePayloadTooLarge(ex, statusCode);
+        UUID requestId = servletRequest != null ? getRequestId(servletRequest) : UUID.randomUUID();
+        if (effectiveStatus.is5xxServerError()) {
+            log.error("{} requestId={}", effectiveStatus.value(), requestId, ex);
         } else {
-            log.info("{} requestId={}: {}", statusCode.value(), requestId, describe(ex));
+            log.info("{} requestId={}: {}", effectiveStatus.value(), requestId, describe(ex));
         }
 
-        ResponseEntity<Problem> response = respond(statusCode, headers, requestId);
+        ResponseEntity<Problem> response = respond(effectiveStatus, headers, requestId);
         return new ResponseEntity<>(response.getBody(), response.getHeaders(), response.getStatusCode());
     }
 
@@ -133,10 +137,38 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
         };
     }
 
-    private static @Nullable UUID getRequestId(HttpServletRequest request) {
-        String requestId = request.getHeader(REQUEST_ID_HEADER);
+    private static HttpStatusCode resolvePayloadTooLarge(Exception ex, HttpStatusCode statusCode) {
+        for (Throwable cause = ex; cause != null; cause = cause.getCause()) {
+            if (cause instanceof ContractPayloadTooLargeException) {
+                return HttpStatus.CONTENT_TOO_LARGE;
+            }
+        }
+        return statusCode;
+    }
+
+    private static UUID getRequestId(HttpServletRequest request) {
+        UUID fromShopFilter = parseUuidAttribute(request.getAttribute(RequestLoggingFilter.REQUEST_ID));
+        if (fromShopFilter != null) {
+            return fromShopFilter;
+        }
+        UUID fromRuntimeFilter = parseUuidAttribute(request.getAttribute(RuntimeServiceAccessFilter.REQUEST_ID));
+        if (fromRuntimeFilter != null) {
+            return fromRuntimeFilter;
+        }
+        UUID fromHeader = parseUuid(request.getHeader(REQUEST_ID_HEADER));
+        return fromHeader != null ? fromHeader : UUID.randomUUID();
+    }
+
+    private static @Nullable UUID parseUuidAttribute(@Nullable Object attribute) {
+        return attribute instanceof String value ? parseUuid(value) : null;
+    }
+
+    private static @Nullable UUID parseUuid(@Nullable String value) {
+        if (value == null) {
+            return null;
+        }
         try {
-            return requestId != null ? UUID.fromString(requestId) : null;
+            return UUID.fromString(value);
         } catch (IllegalArgumentException _) {
             return null;
         }
