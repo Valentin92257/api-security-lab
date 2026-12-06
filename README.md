@@ -171,6 +171,14 @@ docker compose pull && docker compose up -d --wait # обновить образ
 docker compose down --volumes                      # остановить и удалить БД и журналы
 ```
 
+Если в новой версии `compose.yaml` появились обязательные переменные окружения (например, `LAB_RUNTIME_SHOP_TOKEN`),
+перед `docker compose up` обнови `.env` повторным запуском установщика (`install.sh` / `install.ps1` / `./scripts/start.sh`
+— он сам допишет недостающие ключи из `.env.example`, не трогая существующие) или добавь их вручную:
+
+```sh
+echo "LAB_RUNTIME_SHOP_TOKEN=$(openssl rand -hex 32)" >> .env
+```
+
 ### Запуск из исходников (разработка)
 
 В репозитории рядом с `compose.yaml` лежит `compose.override.yaml` – Docker Compose подхватывает его автоматически и
@@ -521,14 +529,15 @@ mvn --batch-mode --no-transfer-progress -pl apps/shop-api -am verify
 Оба экземпляра Shop (`vulnerable` и `protected`) реализуют [Runtime API](contracts/runtime-api.openapi.yaml)
 (`/internal/v1/runs/{runId}`, `/open`, `/close`) и при открытом прогоне асинхронно отправляют итоговые
 `AccessLog` (`LogBatch`, `producer=SHOP`) в Detector с тем же `X-Request-Id` и маскированием `path`/`user_agent`
-через `SecretMasker`. До первого вызова `prepareRuntime` (при `SHOP_REQUIRE_OPEN_RUN=false`) бизнес-запросы
-проходят в режиме обратной совместимости без открытия run; после `close` новые запросы получают `503 UNAVAILABLE`.
+через `SecretMasker`. По умолчанию (`SHOP_REQUIRE_OPEN_RUN=true`) бизнес-запросы отклоняются с `503 UNAVAILABLE`
+до открытия прогона и после его закрытия; режим `SHOP_REQUIRE_OPEN_RUN=false` предназначен для локальной отладки и
+изолированных бизнес-тестов без Runtime API.
 
 | Параметр                                                 | Где задаётся                                            | Назначение                                                                  |
 |----------------------------------------------------------|---------------------------------------------------------|-----------------------------------------------------------------------------|
 | `LAB_RUNTIME_TOKEN`                                      | compose: `LAB_RUNTIME_SHOP_TOKEN` (оба экземпляра Shop) | ServiceBearer для `/internal/v1/runs/**`                                    |
 | `LAB_DETECTOR_URL`, `LAB_DETECTOR_SHOP_TOKEN`            | compose / `application.yaml`                            | Адрес и токен доставки `LogBatch` (`producer=SHOP`) в Detector              |
-| `SHOP_REQUIRE_OPEN_RUN`                                  | `application.yaml`                                      | Требовать открытый run сразу со старта, по умолчанию `false`                |
+| `SHOP_REQUIRE_OPEN_RUN`                                  | `application.yaml`                                      | Требовать открытый run сразу со старта, по умолчанию `true`                 |
 | `SHOP_TRUSTED_PROXIES`, `SHOP_ACCESS_LOG_MAX_BODY_BYTES` | `application.yaml`                                      | Доверенные прокси для `X-Forwarded-For` и лимит тела для `req_hash` (8 MiB) |
 
 ## Генерация кода из OpenAPI

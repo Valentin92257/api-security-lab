@@ -22,11 +22,13 @@ Detector. Все шаги выполняет скрипт [`scripts/demo.sh`](..
 
 | Шаг | Что показать | Ожидаемый результат |
 |---|---|---|
+| 0. Runtime API | Подготовка run в Detector и `prepare → open` в `shop-protected` (`shop-admin`) | `201/200`, Shop переходит в `OPEN` |
 | 1. Пользовательский путь | Регистрация и вход без токена, профиль и каталог с выданным JWT через `lab-gateway:8082` | 201, 200, 200, 200 |
 | 2. Проверка JWT в Gateway | Запросы без токена, с испорченной подписью, с истёкшим сроком, с issuer/audience vulnerable Shop, обход `/auth/login/../../users/{id}` | 401 на каждый, запрос в Shop не уходит |
 | 3. Журнал решений | Строки `gateway.jwt` для отказов шага 2 | `BLOCK MISSING_TOKEN`, `INVALID_SIGNATURE`, `TOKEN_EXPIRED`, `INVALID_ISSUER`, `MISSING_TOKEN`; токена в строках нет |
 | 4. Корреляция | Access-логи Gateway и Shop запроса профиля | Две JSON-записи `http_request` с одним `trace_id`, равным X-Request-Id |
 | 5. Маскирование | Вход с паролем без кавычек (битый JSON) | 400; в логе Shop только `HttpMessageNotReadableException`, пароля нет |
+| 5a. Доставка AccessLog | Закрытие run в `shop-protected` (`POST .../close`) и проверка `GET /internal/v1/events` в Detector | `state=CLOSED`, запись профиля Shop сохранена в Detector с тем же `requestId` |
 | 6. Detector | Синтетическая пачка из 12 ответов 401 на login с одного IP за 22 секунды, finish анализа | `analysis COMPLETED`, инцидент `CREDENTIAL_STUFFING` по правилу CS-01 |
 | 7. Проверка логов | [`scripts/check-logs.sh`](../scripts/check-logs.sh) с паролем и JWT демо-пользователя | Все строки пяти Java-сервисов - JSON; секретов из `.env`, пароля, JWT и Bearer-токенов в логах нет |
 
@@ -60,6 +62,7 @@ docker compose exec -T lab-gateway tail -f /app/logs/decisions.jsonl
 
 - Listener `8081` (vulnerable Shop через Gateway) пока отвечает 404; сравнение режимов через Gateway
   появится вместе с этим маршрутом.
-- Gateway и Shop ещё не отправляют AccessLog в Detector, поэтому шаг 6 использует синтетическую пачку.
+- Gateway ещё не отправляет AccessLog в Detector, поэтому шаг 6 использует синтетическую пачку (доставка из Shop
+  проверена на шаге 5a).
 - Сценарий credential stuffing запускается Java API Runner внутри Control; HTTP-запуска из `POST /trials`
   и отчёта пока нет.
