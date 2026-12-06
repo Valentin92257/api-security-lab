@@ -8,8 +8,8 @@ import lombok.RequiredArgsConstructor;
 import org.jspecify.annotations.NonNull;
 
 import java.io.IOException;
-import java.io.OutputStreamWriter;
 import java.io.PrintWriter;
+import java.io.Writer;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 
@@ -44,26 +44,15 @@ public class CountingHttpServletResponseWrapper extends HttpServletResponseWrapp
         }
         if (countingWriter == null) {
             countingStream = new CountingServletOutputStream(super.getOutputStream());
-            countingWriter = new PrintWriter(new OutputStreamWriter(countingStream, resolveCharset()));
+            countingWriter = new PrintWriter(new DirectCountingWriter(resolveCharset()));
         }
         return countingWriter;
-    }
-
-    @Override
-    public void flushBuffer() throws IOException {
-        if (countingWriter != null) {
-            countingWriter.flush();
-        }
-        super.flushBuffer();
     }
 
     @Override
     public void resetBuffer() {
         super.resetBuffer();
         bytesWritten = 0;
-        if (countingWriter != null) {
-            countingWriter = new PrintWriter(new OutputStreamWriter(countingStream, resolveCharset()));
-        }
     }
 
     @Override
@@ -75,9 +64,6 @@ public class CountingHttpServletResponseWrapper extends HttpServletResponseWrapp
     }
 
     public long bytesWritten() {
-        if (countingWriter != null) {
-            countingWriter.flush();
-        }
         return bytesWritten;
     }
 
@@ -128,6 +114,40 @@ public class CountingHttpServletResponseWrapper extends HttpServletResponseWrapp
         @Override
         public void setWriteListener(WriteListener writeListener) {
             delegate.setWriteListener(writeListener);
+        }
+    }
+
+    @RequiredArgsConstructor
+    private final class DirectCountingWriter extends Writer {
+
+        private final Charset charset;
+
+        @Override
+        public void write(char @NonNull [] cbuf, int off, int len) throws IOException {
+            if (len <= 0) {
+                return;
+            }
+            byte[] encoded = new String(cbuf, off, len).getBytes(charset);
+            countingStream.write(encoded, 0, encoded.length);
+        }
+
+        @Override
+        public void write(@NonNull String str, int off, int len) throws IOException {
+            if (len <= 0) {
+                return;
+            }
+            byte[] encoded = str.substring(off, off + len).getBytes(charset);
+            countingStream.write(encoded, 0, encoded.length);
+        }
+
+        @Override
+        public void flush() throws IOException {
+            countingStream.flush();
+        }
+
+        @Override
+        public void close() throws IOException {
+            countingStream.close();
         }
     }
 }

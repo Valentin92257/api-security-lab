@@ -9,6 +9,7 @@ import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
 
 import java.io.IOException;
+import java.io.PrintWriter;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.HexFormat;
@@ -153,8 +154,13 @@ class RequestResponseWrappersTest {
         // Имитация обработки 500: reset() после getOutputStream(), затем ProblemResponseWriter вызывает getWriter().
         streamWrapper.reset();
         streamWrapper.setCharacterEncoding("UTF-8");
+        PrintWriter writer = streamWrapper.getWriter();
+        writer.write("старый текст до сброса");
+        streamWrapper.resetBuffer();
+        assertThat(streamWrapper.bytesWritten()).isZero();
+
         String utf8Body = "{\"title\":\"Ошибка\"}";
-        streamWrapper.getWriter().write(utf8Body);
+        writer.write(utf8Body);
         assertThat(streamWrapper.bytesWritten()).isEqualTo(utf8Body.getBytes(StandardCharsets.UTF_8).length);
         assertThat(streamResponse.getContentAsString(StandardCharsets.UTF_8)).isEqualTo(utf8Body);
     }
