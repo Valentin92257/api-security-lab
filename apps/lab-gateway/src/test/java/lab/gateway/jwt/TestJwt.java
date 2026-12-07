@@ -14,7 +14,6 @@ import com.nimbusds.jwt.JWTClaimsSet;
 import com.nimbusds.jwt.SignedJWT;
 
 public final class TestJwt {
-    /** Same value as lab.gateway.jwt.secret in src/test/resources/config/application.yaml. */
     public static final String SECRET = "test-gateway-jwt-secret-0123456789abcdef";
     public static final String ISSUER = "urn:lab:shop:protected";
     public static final String AUDIENCE = "shop-protected";

@@ -83,7 +83,6 @@ class ShopProxyController {
         proxy(incoming, outgoing);
     }
 
-    /** JWT is checked only on the protected route; the vulnerable Shop verifies its own tokens. */
     private boolean verifyToken(HttpServletRequest incoming, HttpServletResponse outgoing, String requestId)
             throws IOException {
         boolean tokenRequired = jwt.requiresToken(incoming.getRequestURI());

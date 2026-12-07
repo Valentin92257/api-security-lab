@@ -12,7 +12,6 @@ import java.util.stream.Stream;
 
 import static org.mockito.Mockito.verifyNoInteractions;
 
-/** Media type negotiation is the same for every operation, so it is checked once for all nine. */
 @ActiveProfiles("protected")
 class MediaTypeEndpointTest extends AbstractShopEndpointTest {
 

@@ -115,10 +115,6 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
         return new ResponseEntity<>(problem, headers, statusCode);
     }
 
-    /**
-     * Shop exceptions carry fixed texts from code. Framework messages may echo request content,
-     * for example an unquoted password in a JSON parse error, so only their type is logged.
-     */
     private static String describe(Exception ex) {
         return ex.getClass().getPackageName().equals(BadRequestException.class.getPackageName())
                 ? ex.getMessage() : ex.getClass().getSimpleName();

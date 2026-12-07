@@ -1,9 +1,4 @@
 #!/usr/bin/env sh
-# Демонстрация на запущенном стенде: ./scripts/demo.sh
-# Сценарий и пояснения к шагам: docs/07-demo.md. Стенд поднимается ./scripts/start.sh.
-# Gateway, Shop и Detector не опубликованы на хост, а в образах сервисов нет curl. Поэтому запросы
-# выполняет временный контейнер с curl, подключённый к internal-сети стенда (lab-traffic, shop-admin или lab-ingest).
-# Служебные токены Runtime API и Detector передаются в него через окружение, не через аргументы команды.
 set -eu
 cd "$(dirname "$0")/.."
 
@@ -31,15 +26,12 @@ step() { printf '\n== %s\n' "$*"; }
 fail() { echo "FAIL $*"; exit 1; }
 uuid() { cat /proc/sys/kernel/random/uuid 2>/dev/null || uuidgen | tr 'A-Z' 'a-z'; }
 b64url() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
-# iso_after SECONDS: UTC-время через SECONDS секунд (GNU date и BSD date)
 iso_after() {
   at=$(( $(date +%s) + $1 ))
   date -u -d "@$at" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -r "$at" +%Y-%m-%dT%H:%M:%SZ
 }
 field() { printf '%s' "$body" | sed -n "s/.*\"$1\":\"\{0,1\}\([^\",}]*\).*/\1/p"; }
 
-# call METHOD URL [BODY] [Authorization]: бизнес-запрос из сети lab-traffic;
-# статус в $status, тело в $body, X-Request-Id в $rid
 call() {
   rid=$(uuid)
   data=${3:-}
@@ -52,8 +44,6 @@ call() {
   body=$(printf '%s' "$out" | sed '$d')
 }
 
-# service NETWORK TOKEN_KEY METHOD URL [BODY]: служебный запрос с ServiceBearer из .env;
-# статус в $status, тело в $body
 service() {
   out=$(SERVICE_TOKEN=$(env_value "$2") docker run --rm -i --network "$1" --entrypoint sh \
     -e SERVICE_TOKEN -e METHOD="$3" -e URL="$4" -e DATA="${5:-}" "$CURL_IMAGE" -s <<'REQUEST'
@@ -76,7 +66,6 @@ expect() {
   fi
 }
 
-# jwt ISS AUD EXP_OFFSET: учебный токен, подписанный секретом protected Shop
 jwt() {
   now=$(date +%s)
   secret=$(env_value JWT_SECRET_PROTECTED)
@@ -87,7 +76,6 @@ jwt() {
   printf '%s.%s.%s' "$header" "$claims" "$signature"
 }
 
-# Прогон на режим: Detector и Shop этого режима. Control делает то же через Runtime API.
 RUN_PROTECTED=$(uuid)
 RUN_VULNERABLE=$(uuid)
 OPENED=""
@@ -109,7 +97,6 @@ open_run() {
   echo "   $1: runId=$run, Detector ACCEPTING, Shop OPEN"
 }
 
-# close_run MODE: закрыть Shop и дождаться CLOSED; окончательный lastSequence в $closed_sequence
 close_run() {
   run=$(run_of "$1")
   url=$(shop_runtime "$1")/runs/$run
@@ -233,7 +220,6 @@ done
 OPENED=""
 
 step "9. Detector: 12 неудачных входов с одного IP за минуту дают инцидент CS-01"
-# Синтетическая пачка для правила CS-01: обычный трафик демо не содержит атаки.
 LAB_DETECTOR_CONTROL_TOKEN=$(env_value LAB_DETECTOR_CONTROL_TOKEN) \
 LAB_DETECTOR_SHOP_TOKEN=$(env_value LAB_DETECTOR_SHOP_TOKEN) \
   docker run --rm -i --network "$INGEST" --entrypoint sh \

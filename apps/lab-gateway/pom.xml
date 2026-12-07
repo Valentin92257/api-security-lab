@@ -15,7 +15,6 @@
       <artifactId>httpclient5</artifactId>
     </dependency>
     <dependency>
-      <!-- Nimbus JOSE in the version managed by Spring Security, as in shop-api -->
       <groupId>org.springframework.security</groupId>
       <artifactId>spring-security-oauth2-jose</artifactId>
     </dependency>
