@@ -305,7 +305,11 @@ class ShopProxyTest {
     @Test
     void doesNotProxyManagementPaths() throws Exception {
         var response = send(request("/internal/v1/runs", UUID.randomUUID().toString()).GET().build());
-        assertThat(response.statusCode()).isEqualTo(404);
+        assertThat(response.statusCode()).isEqualTo(401);
+        assertThat(response.headers().firstValue("WWW-Authenticate")).contains("Bearer");
+        var authorized = send(unauthenticated("/internal/v1/runs", UUID.randomUUID().toString())
+                .header("Authorization", "Bearer test-gateway-runtime-token-0123456789").GET().build());
+        assertThat(authorized.statusCode()).isEqualTo(404);
         assertThat(CALLS.get()).isZero();
     }
 

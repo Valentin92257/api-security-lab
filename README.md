@@ -171,7 +171,7 @@ docker compose pull && docker compose up -d --wait # обновить образ
 docker compose down --volumes                      # остановить и удалить БД и журналы
 ```
 
-Если в новой версии `compose.yaml` появились обязательные переменные окружения (например, `LAB_RUNTIME_SHOP_TOKEN`),
+Если в новой версии `compose.yaml` появились обязательные переменные окружения (например, `LAB_RUNTIME_SHOP_TOKEN` или `LAB_RUNTIME_GATEWAY_TOKEN`),
 перед `docker compose up` обнови `.env` повторным запуском установщика (`install.sh` / `install.ps1` / `./scripts/start.sh`
 — он сам допишет недостающие ключи из `.env.example`, не трогая существующие) или добавь их вручную:
 
@@ -259,6 +259,9 @@ docker buildx bake -f docker-bake.hcl --load
 | `GATEWAY_UPSTREAM_TIMEOUT`        | нет         | `5s`                                     | Таймаут ответа магазина                                                   |
 | `GATEWAY_MAX_BODY_BYTES`          | нет         | `8388608`                                | Максимальный размер тела запроса/ответа                                   |
 | `LAB_RUNTIME_SHOP_TOKEN`          | да          | -                                        | Bearer-токен Runtime API (`/internal/v1/runs/{runId}`) для обоих Shop     |
+| `LAB_RUNTIME_GATEWAY_TOKEN`       | да          | -                                        | Bearer-токен Runtime API Gateway (`/internal/v1/runs/{runId}`)           |
+| `GATEWAY_REQUIRE_OPEN_RUN`        | нет         | `true`                                   | `false` пропускает бизнес-трафик Gateway без открытого прогона (только локально) |
+| `GATEWAY_CLOSE_WAIT_TIMEOUT`      | нет         | `5s`                                     | Сколько `close` ждёт завершения принятых запросов до ответа 202 CLOSING   |
 | `JWT_SECRET_PROTECTED`            | да          | -                                        | JWT секрет защищенной версии API: подпись в Shop и проверка в Gateway     |
 | `JWT_SECRET_VULNERABLE`           | да          | -                                        | JWT секрет для авторизации уязвимой версии API                            |
 | `IDEMPOTENCY_SECRET`              | да          | -                                        | HMAC-ключ для хеширования `Idempotency-Key` в checkout                    |
@@ -580,7 +583,7 @@ docker run --rm -v "$PWD:/workspace" -w /workspace \
 
 Прокси сохраняет метод, исходный path/query, тело и прикладные заголовки, включая Authorization, Content-Type и Idempotency-Key. Ответ магазина передаётся с исходным статусом и телом; сохраняются Retry-After, WWW-Authenticate, Location, Idempotency-Replayed и повторяющиеся заголовки. Hop-by-hop заголовки (включая перечисленные в Connection) удаляются, Host/Content-Length формируются транспортом. Автоматические retries, redirects, cookie storage и распаковка ответа отключены. Gateway не валидирует бизнес-схему и не применяет login limiter; JWT проверяется до проксирования (см. ниже).
 
-Обязателен ровно один `X-Request-Id` в полном UUID-формате. Корректный ID передаётся в Shop и возвращается клиенту. Отсутствующий/неверный/повторяющийся заголовок даёт 400/INVALID_REQUEST без обращения к upstream; для самого отказа создаётся один UUID, общий для ответа и лога. В Shop действует тот же контракт. `/internal/**` не проксируется; служебный Runtime API в Gateway пока не реализован.
+Обязателен ровно один `X-Request-Id` в полном UUID-формате. Корректный ID передаётся в Shop и возвращается клиенту. Отсутствующий/неверный/повторяющийся заголовок даёт 400/INVALID_REQUEST без обращения к upstream; для самого отказа создаётся один UUID, общий для ответа и лога. В Shop действует тот же контракт. `/internal/**` не проксируется: там служебный Runtime API самого Gateway (см. ниже).
 
 Gateway и оба Shop пишут JSON-логи `http_request`: `service`, `trace_id`, `method`, `path`, `status`, `duration_ms`. Здесь `trace_id` — тот же X-Request-Id в MDC, отдельного ID не генерируется. В `path` нет query; токены, пароли, тела и заголовки не записываются. Это операционные диагностические логи; полный `AccessLog`/`LogBatch` для Detector сейчас формируется и доставляется в Shop (в Gateway — отдельная задача). Фильтр работает для синхронных `/api/v1` запросов после допуска HTTP-парсером; ошибки самого парсера до servlet-фильтров сюда не входят.
 
@@ -595,6 +598,21 @@ Gateway и оба Shop пишут JSON-логи `http_request`: `service`, `trac
 Недоступный upstream даёт 502/UNAVAILABLE, таймаут — 504/UNAVAILABLE. Слишком большой запрос — 413/INVALID_REQUEST, ответ upstream сверх бюджета — 502/UNAVAILABLE. Все эти ответы содержат X-Request-Id и Problem.requestId. Таймаут не означает откат заказа, proxy не повторяет операцию. Бюджеты — технические ограничения транспорта, а не экспериментальные политики.
 
 Тесты запускаются при Docker-сборке. Gateway integration tests используют два локальных тестовых HTTP upstream (по одному на listener): каждый listener попадает в свой Shop независимо от заголовков и query; методы, query/body/headers, ID, ответы 429/redirect, disconnect без retry, timeout заголовков/тела, ограничения буфера и listener, отказ JWT без обращения к upstream и без токена в логах. `JwtVerifierTest` проверяет каждую причину отказа. Shop HTTP-тесты проверяют тот же ID в ответе/логе обоих профилей, 400/500, отсутствие секретов и восстановление MDC. Тестовые ручки существуют только в `src/test`.
+
+### Runtime API Gateway
+
+Gateway реализует [Runtime API](contracts/runtime-api.openapi.yaml): `PUT/GET /internal/v1/runs/{runId}`, `POST .../open`, `POST .../close`. Control вызывает его на `http://lab-gateway:8081` с `Authorization: Bearer <LAB_RUNTIME_GATEWAY_TOKEN>` (в контейнер передаётся как `LAB_RUNTIME_TOKEN`). Без токена или с неверным токеном ответ 401 с `WWW-Authenticate: Bearer`; все ответы имеют `Cache-Control: no-store` и `X-Request-Id`, ошибки - `application/problem+json`.
+
+| Операция | Поведение |
+|---|---|
+| `PUT /runs/{runId}` с `RunSetup` | 201 `PREPARED`; повтор с тем же телом - 200; другое тело или другой активный прогон - 409 |
+| `POST /runs/{runId}/open` | `PREPARED -> OPEN`, повтор - 200; закрытый прогон не открывается - 409 |
+| `POST /runs/{runId}/close` | Сразу прекращает приём новых запросов и ждёт уже принятые до `GATEWAY_CLOSE_WAIT_TIMEOUT`: 200 `CLOSED` или 202 `CLOSING`, затем Control опрашивает `GET` |
+| `GET /runs/{runId}` | Текущее состояние; неизвестный runId - 404 |
+
+Одновременно активен один прогон. Бизнес-запрос принимается только в `OPEN` и только на listener режима прогона: `VULNERABLE` - 8081, `PROTECTED` - 8082. Иначе Gateway отвечает 503/UNAVAILABLE, не обращаясь к Shop. Решение пишется в журнал как `gateway.runtime`: `RUN_OPEN`, `RUN_NOT_OPEN` или `ROUTE_NOT_IN_RUN`. `instanceId` меняется при перезапуске процесса, по нему Control обнаруживает рестарт. `lastSequence` остаётся 0, пока Gateway не отправляет AccessLog в Detector.
+
+`GATEWAY_REQUIRE_OPEN_RUN=false` пропускает трафик без прогона (решение `RUN_NOT_REQUIRED`); так работают тесты прокси, в стенде значение `true`.
 
 ### Проверка JWT в Gateway
 

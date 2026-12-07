@@ -34,6 +34,10 @@ lab:
       connect-timeout: ${GATEWAY_CONNECT_TIMEOUT:2s}
       timeout: ${GATEWAY_UPSTREAM_TIMEOUT:5s}
       max-body-bytes: ${GATEWAY_MAX_BODY_BYTES:8388608}
+    runtime:
+      service-token: ${LAB_RUNTIME_TOKEN:}
+      require-open-run: ${GATEWAY_REQUIRE_OPEN_RUN:true}
+      close-wait-timeout: ${GATEWAY_CLOSE_WAIT_TIMEOUT:5s}
     jwt:
       secret: ${GATEWAY_JWT_SECRET}
       issuer: urn:lab:shop:protected

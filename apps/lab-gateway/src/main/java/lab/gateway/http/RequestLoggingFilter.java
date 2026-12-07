@@ -3,6 +3,8 @@ package lab.gateway.http;
 import lab.gateway.logging.DecisionLog;
 import lab.gateway.logging.DecisionLog.Decision;
 import lab.gateway.logging.DecisionLog.Kind;
+import lab.gateway.runtime.RuntimeStateManager;
+import lab.gateway.runtime.RuntimeStateManager.Admission;
 
 import java.io.IOException;
 import java.util.Collections;
@@ -16,6 +18,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
 import org.springframework.core.Ordered;
+import org.springframework.boot.tomcat.servlet.TomcatServletWebServerFactory;
 import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
@@ -24,7 +27,16 @@ import org.springframework.web.filter.OncePerRequestFilter;
 @Order(Ordered.HIGHEST_PRECEDENCE)
 public class RequestLoggingFilter extends OncePerRequestFilter {
     static final String REQUEST_ID = RequestLoggingFilter.class.getName() + ".requestId";
+    static final String ROUTE = RequestLoggingFilter.class.getName() + ".route";
     private static final Logger ACCESS = LoggerFactory.getLogger("lab.access");
+
+    private final RuntimeStateManager runtime;
+    private final TomcatServletWebServerFactory factory;
+
+    public RequestLoggingFilter(RuntimeStateManager runtime, TomcatServletWebServerFactory factory) {
+        this.runtime = runtime;
+        this.factory = factory;
+    }
 
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {
@@ -44,7 +56,18 @@ public class RequestLoggingFilter extends OncePerRequestFilter {
         String previous = MDC.get("trace_id");
         MDC.put("trace_id", requestId);
         long started = System.nanoTime();
+        ShopRoute route = ShopRoute.of(request, factory);
+        request.setAttribute(ROUTE, route);
+        Admission admission = runtime.tryBegin(route);
         try {
+            DecisionLog.record(requestId, "gateway.runtime", Kind.TECHNICAL,
+                    admission.accepted() ? Decision.ALLOW : Decision.BLOCK, reason(admission));
+            if (!admission.accepted()) {
+                ProblemResponseWriter.write(response, requestId, 503, "UNAVAILABLE",
+                        admission.decision() == RuntimeStateManager.AdmissionDecision.ROUTE_NOT_IN_RUN
+                                ? "Route is not open in the current run" : "Run is not open");
+                return;
+            }
             DecisionLog.record(requestId, "http.request-id", Kind.TECHNICAL,
                     valid ? Decision.ALLOW : Decision.BLOCK,
                     valid ? "VALID_REQUEST_ID" : "INVALID_REQUEST_ID");
@@ -60,6 +83,7 @@ public class RequestLoggingFilter extends OncePerRequestFilter {
             response.reset();
             ProblemResponseWriter.write(response, requestId, 500, "INTERNAL_ERROR", "Request processing failed");
         } finally {
+            runtime.finish(admission, null);
             ACCESS.atInfo()
                     .addKeyValue("service", "lab-gateway")
                     .addKeyValue("method", request.getMethod())
@@ -73,6 +97,15 @@ public class RequestLoggingFilter extends OncePerRequestFilter {
                 MDC.put("trace_id", previous);
             }
         }
+    }
+
+    private static String reason(Admission admission) {
+        return switch (admission.decision()) {
+            case ADMITTED -> "RUN_OPEN";
+            case WITHOUT_RUN -> "RUN_NOT_REQUIRED";
+            case RUN_NOT_OPEN -> "RUN_NOT_OPEN";
+            case ROUTE_NOT_IN_RUN -> "ROUTE_NOT_IN_RUN";
+        };
     }
 
     private static boolean validId(String value) {
