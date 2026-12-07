@@ -28,14 +28,16 @@ import org.springframework.web.bind.annotation.RequestMethod;
 import org.springframework.web.bind.annotation.RestController;
 
 @RestController
-class ProtectedProxyController {
+class ShopProxyController {
+    static final String ROUTE = ShopProxyController.class.getName() + ".route";
+
     private final GatewayProxyProperties properties;
     private final CloseableHttpClient client;
     private final ScheduledExecutorService deadlines;
     private final TomcatServletWebServerFactory factory;
     private final JwtVerifier jwt;
 
-    ProtectedProxyController(GatewayProxyProperties properties, CloseableHttpClient client,
+    ShopProxyController(GatewayProxyProperties properties, CloseableHttpClient client,
                              ScheduledExecutorService deadlines, TomcatServletWebServerFactory factory,
                              JwtVerifier jwt) {
         this.properties = properties;
@@ -48,24 +50,10 @@ class ProtectedProxyController {
     @RequestMapping({"/api/v1", "/api/v1/**"})
     void proxy(HttpServletRequest incoming, HttpServletResponse outgoing) throws IOException {
         String requestId = (String) incoming.getAttribute(RequestLoggingFilter.REQUEST_ID);
-        boolean protectedListener = factory.getAdditionalConnectors().stream()
-                .anyMatch(connector -> connector.getLocalPort() == incoming.getLocalPort());
-        DecisionLog.record(requestId, "gateway.route", Kind.TECHNICAL,
-                protectedListener ? Decision.ALLOW : Decision.BLOCK,
-                protectedListener ? "ROUTE_CONFIGURED" : "ROUTE_NOT_CONFIGURED");
-        if (!protectedListener) {
-            ProblemResponseWriter.write(outgoing, requestId, 404, "NOT_FOUND", "Route is not configured on this listener");
-            return;
-        }
-        boolean tokenRequired = jwt.requiresToken(incoming.getRequestURI());
-        Optional<JwtRejection> rejection = tokenRequired
-                ? jwt.verify(Collections.list(incoming.getHeaders("Authorization"))) : Optional.empty();
-        DecisionLog.record(requestId, "gateway.jwt", Kind.SECURITY,
-                rejection.isPresent() ? Decision.BLOCK : Decision.ALLOW,
-                rejection.map(JwtRejection::name).orElse(tokenRequired ? "VALID_TOKEN" : "PUBLIC_ROUTE"));
-        if (rejection.isPresent()) {
-            outgoing.setHeader("WWW-Authenticate", "Bearer");
-            ProblemResponseWriter.write(outgoing, requestId, 401, "UNAUTHORIZED", "Bearer token is missing or invalid");
+        ShopRoute route = ShopRoute.of(incoming, factory);
+        incoming.setAttribute(ROUTE, route);
+        DecisionLog.record(requestId, "gateway.route", Kind.TECHNICAL, Decision.ALLOW, route.name() + "_ROUTE");
+        if (route == ShopRoute.PROTECTED && !verifyToken(incoming, outgoing, requestId)) {
             return;
         }
         byte[] body = incoming.getInputStream().readNBytes(properties.maxBodyBytes() + 1);
@@ -79,7 +67,7 @@ class ProtectedProxyController {
         }
         ProxyResponse result;
         try {
-            result = exchange(createRequest(incoming, requestId, body));
+            result = exchange(createRequest(incoming, route, requestId, body));
         } catch (SocketTimeoutException timeout) {
             ProblemResponseWriter.write(outgoing, requestId, 504, "UNAVAILABLE", "Upstream timed out");
             return;
@@ -95,8 +83,25 @@ class ProtectedProxyController {
         proxy(incoming, outgoing);
     }
 
-    private HttpUriRequestBase createRequest(HttpServletRequest incoming, String requestId, byte[] body) {
-        String origin = properties.upstream().toString().replaceAll("/$", "");
+    private boolean verifyToken(HttpServletRequest incoming, HttpServletResponse outgoing, String requestId)
+            throws IOException {
+        boolean tokenRequired = jwt.requiresToken(incoming.getRequestURI());
+        Optional<JwtRejection> rejection = tokenRequired
+                ? jwt.verify(Collections.list(incoming.getHeaders("Authorization"))) : Optional.empty();
+        DecisionLog.record(requestId, "gateway.jwt", Kind.SECURITY,
+                rejection.isPresent() ? Decision.BLOCK : Decision.ALLOW,
+                rejection.map(JwtRejection::name).orElse(tokenRequired ? "VALID_TOKEN" : "PUBLIC_ROUTE"));
+        if (rejection.isPresent()) {
+            outgoing.setHeader("WWW-Authenticate", "Bearer");
+            ProblemResponseWriter.write(outgoing, requestId, 401, "UNAUTHORIZED", "Bearer token is missing or invalid");
+            return false;
+        }
+        return true;
+    }
+
+    private HttpUriRequestBase createRequest(HttpServletRequest incoming, ShopRoute route, String requestId,
+                                             byte[] body) {
+        String origin = properties.upstream(route).toString().replaceAll("/$", "");
         String query = incoming.getQueryString();
         URI target = URI.create(origin + incoming.getRequestURI() + (query == null ? "" : "?" + query));
         var request = new HttpUriRequestBase(incoming.getMethod(), target);

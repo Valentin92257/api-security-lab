@@ -30,7 +30,8 @@ class UnavailableUpstreamTest {
 
     @DynamicPropertySource
     static void upstream(DynamicPropertyRegistry registry) {
-        registry.add("lab.gateway.proxy.upstream", () -> "http://127.0.0.1:" + CLOSED_PORT);
+        registry.add("lab.gateway.proxy.protected-upstream", () -> "http://127.0.0.1:" + CLOSED_PORT);
+        registry.add("lab.gateway.proxy.vulnerable-upstream", () -> "http://127.0.0.1:" + CLOSED_PORT);
     }
 
     @Test

@@ -103,7 +103,6 @@ public class BolaEvaluator {
             return new BolaAssessment(CaseKind.MISSING_ORDER, orderId, Effect.EFFECT_OBSERVED,
                     response.requestId(), "Missing order returned 200", null);
         }
-        // Technical failures (401, 409, 5xx) are not evidence of an effect.
         return new BolaAssessment(CaseKind.MISSING_ORDER, orderId, Effect.INCONCLUSIVE, response.requestId(),
                 "Status " + response.status() + " proves neither access nor a block", null);
     }
