@@ -29,8 +29,8 @@
 | 2. Проверка JWT в Gateway | На 8082 запросы без токена, с испорченной подписью, с истёкшим сроком, с issuer/audience vulnerable Shop, обход `/auth/login/../../users/{id}` | 401 на каждый, запрос в Shop не уходит |
 | 3. Журнал решений | Строки `gateway.jwt` для отказов шага 2 | `BLOCK MISSING_TOKEN`, `INVALID_SIGNATURE`, `TOKEN_EXPIRED`, `INVALID_ISSUER`, `MISSING_TOKEN`; токена в строках нет |
 | 4. Маскирование | Вход с паролем без кавычек (битый JSON) | 400; в логе Shop только `HttpMessageNotReadableException`, пароля нет |
-| 5. Закрытие PROTECTED | `close` Gateway, затем Shop; запись Shop в Detector; запрос после закрытия | Оба `CLOSED`; Detector сохранил профиль; новый запрос - 503 `RUN_NOT_OPEN` |
-| 6. Прогон VULNERABLE | Тот же логин через `lab-gateway:8081`: регистрация в отдельной БД vulnerable Shop, вход, профиль; токен protected Shop; закрытие | 201, 200, 200; чужой токен - 401 от самого vulnerable Shop, без `gateway.jwt`; оба `CLOSED` |
+| 5. Закрытие PROTECTED | `close` Gateway, затем Shop; `finish` в Detector; записи профиля и отказа JWT; запрос после закрытия | Оба `CLOSED`, Detector `COMPLETED`; профиль есть от Gateway и Shop, отказ JWT - только от Gateway со статусом 401 и решением в журнале; новый запрос - 503 `RUN_NOT_OPEN` |
+| 6. Прогон VULNERABLE | Тот же логин через `lab-gateway:8081`: регистрация в отдельной БД vulnerable Shop, вход, профиль; токен protected Shop; закрытие | 201, 200, 200; чужой токен - 401 от самого vulnerable Shop, без `gateway.jwt`; оба `CLOSED`, записи Gateway и Shop в Detector |
 | 7. Корреляция | Access-логи Gateway и Shop профиля на каждом маршруте | По две JSON-записи `http_request` с одним `trace_id`, равным X-Request-Id |
 | 8. Границы сети | Из `lab-traffic` (сеть Runner): `/health` Gateway, Runtime API без токена, Shop напрямую; опубликованные порты | Gateway 200, Runtime API 401, Shop недоступны; на хост опубликован только `lab-control` |
 | 9. Detector | Синтетическая пачка из 12 ответов 401 на login с одного IP за 22 секунды, finish анализа | `analysis COMPLETED`, инцидент `CREDENTIAL_STUFFING` по правилу CS-01 |
@@ -58,7 +58,9 @@ docker compose exec -T lab-gateway tail -f /app/logs/decisions.jsonl
 4. Сообщения фреймворков могут содержать фрагменты запроса. Shop пишет для них только тип исключения, а общий
    маскировщик логов скрывает пароли, токены и JWT, если они всё же попали в сообщение.
 5. `close` сразу закрывает приём и ждёт уже принятые запросы; `CLOSED` означает, что в обработке ничего не
-   осталось. Gateway закрывается раньше Shop, чтобы в Shop не пришёл запрос после его закрытия.
+   осталось и Detector подтвердил все записи. Gateway закрывается раньше Shop, чтобы в Shop не пришёл запрос
+   после его закрытия. Отказ Gateway виден в Detector как запись с фактическим статусом, а его причина - в
+   журнале решений по тому же `requestId`.
 6. Backend выбирается фиксированным listener: 8081 - vulnerable Shop. На этом маршруте Gateway JWT не
    проверяет: токен проверяет сам vulnerable Shop со своим секретом, поэтому токен protected Shop он отклоняет.
 7. Runner создаёт X-Request-Id, Gateway и Shop пишут его в `trace_id`; по нему Detector и оператор связывают
@@ -72,6 +74,4 @@ docker compose exec -T lab-gateway tail -f /app/logs/decisions.jsonl
 
 ## Ограничения, которые стоит назвать
 
-- Gateway ещё не отправляет AccessLog в Detector: его `lastSequence` равен 0, на шаге 5 проверяется
-  доставка из Shop.
 - Сценарии запускаются Java API Runner внутри Control; HTTP-запуска из `POST /trials` и отчёта пока нет.

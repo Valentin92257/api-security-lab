@@ -135,11 +135,27 @@ cleanup() {
 }
 trap cleanup EXIT
 
-shop_record() {
+finish_run() {
+  run=$(run_of "$1")
+  service "$INGEST" LAB_DETECTOR_CONTROL_TOKEN PUT "$DETECTOR/runs/$run/finish" \
+    "{\"gatewayLastSequence\":$gateway_sequence,\"shopLastSequence\":$shop_sequence,\"deadlineAt\":\"$(iso_after 120)\"}"
+  [ "$status" = 202 ] || fail "Detector finish $1: HTTP $status $body"
+  tries=0
+  while [ "$(field state)" != COMPLETED ] && [ "$tries" -lt 60 ]; do
+    sleep 1
+    service "$INGEST" LAB_DETECTOR_CONTROL_TOKEN GET "$DETECTOR/runs/$run"
+    tries=$((tries + 1))
+  done
+  [ "$(field state)" = COMPLETED ] || fail "Detector не завершил анализ $1: $body"
+  echo "   OK   Detector COMPLETED: получены 1..$gateway_sequence от Gateway и 1..$shop_sequence от Shop"
+}
+
+record() {
   service "$INGEST" LAB_DETECTOR_CONTROL_TOKEN GET \
-    "$DETECTOR/events?runId=$(run_of "$1")&producer=SHOP&requestId=$2"
-  printf '%s' "$body" | grep -q "\"requestId\":\"$2\"" || fail "Detector не сохранил AccessLog Shop $1: $body"
-  echo "   OK   Detector сохранил запись Shop requestId=$2"
+    "$DETECTOR/events?runId=$(run_of "$2")&producer=$1&requestId=$3"
+  count=$(printf '%s' "$body" | grep -o "\"requestId\":\"$3\"" | wc -l | tr -d ' ')
+  [ "$count" = "${4:-1}" ] || fail "Detector: $count записей $1 для $3, ожидалось ${4:-1}: $body"
+  record_status=$(field status)
 }
 
 runtime_decision() {
@@ -198,9 +214,21 @@ call POST "$GATEWAY_PROTECTED/auth/login" "{\"login\":\"$login\",\"password\":${
 expect 400 "Битый JSON"
 docker compose logs --no-color --no-log-prefix shop-protected | grep "requestId=$rid" | cut -c1-260
 
-step "5. Закрытие прогона PROTECTED: сначала Gateway, затем Shop"
+step "5. Закрытие прогона PROTECTED и записи Gateway и Shop в Detector"
 close_run PROTECTED
-shop_record PROTECTED "$profile_rid"
+finish_run PROTECTED
+record GATEWAY PROTECTED "$profile_rid"
+echo "   OK   профиль $profile_rid: запись Gateway status=$record_status"
+record SHOP PROTECTED "$profile_rid"
+echo "   OK   профиль $profile_rid: запись Shop status=$record_status"
+denied_rid=${reject_rids# }
+denied_rid=${denied_rid%% *}
+record GATEWAY PROTECTED "$denied_rid"
+[ "$record_status" = 401 ] || fail "Запись Gateway для отказа JWT: status=$record_status"
+record SHOP PROTECTED "$denied_rid" 0
+echo "   OK   отказ JWT $denied_rid: только запись Gateway, status=401; решение Gateway:"
+docker compose exec -T lab-gateway grep "\"requestId\":\"$denied_rid\"" /app/logs/decisions.jsonl \
+  | sed 's/.*"policyId":"\([a-z.-]*\)".*"decision":"\([A-Z]*\)","reason":"\([A-Z_]*\)".*/   \1 \2 \3/'
 call GET "$GATEWAY_PROTECTED/products?q=lamp" "" "Bearer $token"
 expect 503 "После CLOSED Gateway не принимает запросы"
 runtime_decision "$rid"
@@ -222,7 +250,10 @@ expect 401 "Токен protected Shop отклоняет сам vulnerable Shop"
 docker compose exec -T lab-gateway grep "\"requestId\":\"$rid\"" /app/logs/decisions.jsonl \
   | sed 's/.*"policyId":"\([a-z.-]*\)".*"decision":"\([A-Z]*\)","reason":"\([A-Z_]*\)".*/   \1 \2 \3/'
 close_run VULNERABLE
-shop_record VULNERABLE "$vulnerable_rid"
+finish_run VULNERABLE
+record GATEWAY VULNERABLE "$vulnerable_rid"
+record SHOP VULNERABLE "$vulnerable_rid"
+echo "   OK   профиль $vulnerable_rid: записи Gateway и Shop в Detector"
 
 step "7. Сквозной X-Request-Id: access-логи Gateway и Shop одного запроса на каждом маршруте"
 docker compose logs --no-color --no-log-prefix lab-gateway shop-protected \

@@ -9,7 +9,11 @@ import lab.gateway.logging.DecisionLog.Kind;
 import java.io.IOException;
 import java.net.SocketTimeoutException;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.Collections;
+import java.util.HexFormat;
 import java.util.Optional;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -58,6 +62,7 @@ class ShopProxyController {
             ProblemResponseWriter.write(outgoing, requestId, 413, "INVALID_REQUEST", "Request body exceeds transport limit");
             return;
         }
+        incoming.setAttribute(RequestLoggingFilter.REQ_HASH, requestHash(incoming, body));
         ProxyResponse result;
         try {
             result = exchange(createRequest(incoming, route, requestId, body));
@@ -90,6 +95,18 @@ class ShopProxyController {
             return false;
         }
         return true;
+    }
+
+    private static String requestHash(HttpServletRequest incoming, byte[] body) {
+        String query = incoming.getQueryString();
+        String head = incoming.getMethod() + "\n" + incoming.getRequestURI() + (query == null ? "" : "?" + query) + "\n";
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            digest.update(head.getBytes(StandardCharsets.UTF_8));
+            return HexFormat.of().formatHex(digest.digest(body));
+        } catch (NoSuchAlgorithmException unavailable) {
+            throw new IllegalStateException(unavailable);
+        }
     }
 
     private HttpUriRequestBase createRequest(HttpServletRequest incoming, ShopRoute route, String requestId,

@@ -262,6 +262,7 @@ docker buildx bake -f docker-bake.hcl --load
 | `LAB_RUNTIME_GATEWAY_TOKEN`       | да          | -                                        | Bearer-токен Runtime API Gateway (`/internal/v1/runs/{runId}`)           |
 | `GATEWAY_REQUIRE_OPEN_RUN`        | нет         | `true`                                   | `false` пропускает бизнес-трафик Gateway без открытого прогона (только локально) |
 | `GATEWAY_CLOSE_WAIT_TIMEOUT`      | нет         | `5s`                                     | Сколько `close` ждёт завершения принятых запросов до ответа 202 CLOSING   |
+| `GATEWAY_TRUSTED_PROXIES`         | нет         | частные сети и loopback                  | Адреса, от которых Gateway принимает `X-Forwarded-For` для `remote_addr`  |
 | `JWT_SECRET_PROTECTED`            | да          | -                                        | JWT секрет защищенной версии API: подпись в Shop и проверка в Gateway     |
 | `JWT_SECRET_VULNERABLE`           | да          | -                                        | JWT секрет для авторизации уязвимой версии API                            |
 | `IDEMPOTENCY_SECRET`              | да          | -                                        | HMAC-ключ для хеширования `Idempotency-Key` в checkout                    |
@@ -408,8 +409,8 @@ ID и detectedAt первого обнаружения сохраняются; �
 корреляция и evidence описаны в [правилах Detector](docs/04-events-and-detection.md#реализованные-правила-входа).
 Движок использует текущие AccessLog и Incident; ruleset `credential-stuffing-v1`
 зафиксирован в коде. Оценку качества обнаружения выполняет Control отдельно.
-Доставка полного AccessLog из Shop уже реализована; доставка из Gateway и вызовы
-оркестрации из Control пока остаются отдельными задачами.
+AccessLog доставляют и Shop, и Gateway (см. [Доставка AccessLog Gateway](#доставка-accesslog-gateway-в-detector));
+вызовы оркестрации из Control остаются отдельной задачей.
 
 Интеграционные тесты протокола запускаются с Java 25, Maven и Docker:
 
@@ -610,9 +611,26 @@ Gateway реализует [Runtime API](contracts/runtime-api.openapi.yaml): `P
 | `POST /runs/{runId}/close` | Сразу прекращает приём новых запросов и ждёт уже принятые до `GATEWAY_CLOSE_WAIT_TIMEOUT`: 200 `CLOSED` или 202 `CLOSING`, затем Control опрашивает `GET` |
 | `GET /runs/{runId}` | Текущее состояние; неизвестный runId - 404 |
 
-Одновременно активен один прогон. Бизнес-запрос принимается только в `OPEN` и только на listener режима прогона: `VULNERABLE` - 8081, `PROTECTED` - 8082. Иначе Gateway отвечает 503/UNAVAILABLE, не обращаясь к Shop. Решение пишется в журнал как `gateway.runtime`: `RUN_OPEN`, `RUN_NOT_OPEN` или `ROUTE_NOT_IN_RUN`. `instanceId` меняется при перезапуске процесса, по нему Control обнаруживает рестарт. `lastSequence` остаётся 0, пока Gateway не отправляет AccessLog в Detector.
+Одновременно активен один прогон. Бизнес-запрос принимается только в `OPEN` и только на listener режима прогона: `VULNERABLE` - 8081, `PROTECTED` - 8082. Иначе Gateway отвечает 503/UNAVAILABLE, не обращаясь к Shop. Решение пишется в журнал как `gateway.runtime`: `RUN_OPEN`, `RUN_NOT_OPEN` или `ROUTE_NOT_IN_RUN`. `instanceId` меняется при перезапуске процесса, по нему Control обнаруживает рестарт. `lastSequence` - номер последней записи AccessLog Gateway в прогоне; `CLOSED` наступает, только когда принятые запросы завершены и Detector подтвердил все записи 1..lastSequence.
 
 `GATEWAY_REQUIRE_OPEN_RUN=false` пропускает трафик без прогона (решение `RUN_NOT_REQUIRED`); так работают тесты прокси, в стенде значение `true`.
+
+### Доставка AccessLog Gateway в Detector
+
+Каждый запрос, принятый в открытом прогоне, даёт ровно одну итоговую запись [AccessLog](contracts/schemas/logs.yaml) с `sequence` от 1, в том числе отказы самого Gateway (401 JWT, 400 X-Request-Id, 413, 502/504) с фактическим HTTP-статусом. Запросы, отклонённые вне прогона (503), в поток не попадают. Поля записи:
+
+| Поле | Значение в Gateway |
+|---|---|
+| `requestId` | X-Request-Id запроса; для неверного заголовка - ID, выданный в ответе |
+| `remote_addr` | `X-Forwarded-For` (один IP), если запрос пришёл от доверенного адреса из `GATEWAY_TRUSTED_PROXIES`; иначе адрес соединения |
+| `user`, `route` | `null`: Gateway не устанавливает пользователя и не знает шаблон маршрута Shop |
+| `path`, `user_agent` | Исходный путь с query и User-Agent после `SecretMasker` |
+| `bytes`, `request_time` | Размер тела ответа и длительность обработки в секундах |
+| `req_hash` | SHA-256 от `method\npath?query\nтело`, если тело прочитано целиком; при отказе до чтения тела - `null` |
+
+Записи отправляются фоновым потоком пачками до 100 в `POST /internal/v1/runs/{runId}/log-batches` Detector (`LAB_DETECTOR_URL`) с токеном producer GATEWAY (`LAB_DETECTOR_GATEWAY_TOKEN`). При 5xx, 429 и сетевой ошибке пачка повторяется до 5 раз с экспоненциальной задержкой 100 мс - 2 с. Отказ Detector (4xx), исчерпание повторов, переполнение очереди или запись вне контракта переводят прогон в `ERROR`: причина видна в `RuntimeStatus.error` (например, `Detector delivery failed: HTTP 409`) и в событии `detector_delivery_failed` лога `lab.detector.shipper` с `runId`, диапазоном `sequence` и ошибкой. Control получает `ERROR` вместо `CLOSED` и помечает прогон INCONCLUSIVE.
+
+Решение Gateway в AccessLog не входит: контракт записи закрыт, а Detector получает только HTTP-наблюдения. Причину отказа видно в журнале решений по тому же `requestId` (`gateway.runtime`, `gateway.jwt`, `gateway.request-size`).
 
 ### Проверка JWT в Gateway
 
