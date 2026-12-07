@@ -29,10 +29,26 @@ lab:
   gateway:
     additional-port: ${GATEWAY_ADDITIONAL_PORT:8082}
     proxy:
-      upstream: ${SHOP_PROTECTED_URL:http://shop-protected:8080}
+      vulnerable-upstream: ${SHOP_VULNERABLE_URL:http://shop-vulnerable:8080}
+      protected-upstream: ${SHOP_PROTECTED_URL:http://shop-protected:8080}
       connect-timeout: ${GATEWAY_CONNECT_TIMEOUT:2s}
       timeout: ${GATEWAY_UPSTREAM_TIMEOUT:5s}
       max-body-bytes: ${GATEWAY_MAX_BODY_BYTES:8388608}
+    runtime:
+      service-token: ${LAB_RUNTIME_TOKEN:}
+      require-open-run: ${GATEWAY_REQUIRE_OPEN_RUN:true}
+      close-wait-timeout: ${GATEWAY_CLOSE_WAIT_TIMEOUT:5s}
+    detector:
+      url: ${LAB_DETECTOR_URL:http://lab-detector:8080}
+      token: ${LAB_DETECTOR_GATEWAY_TOKEN:}
+      connect-timeout: 2s
+      request-timeout: 5s
+      max-batch-size: 100
+      queue-capacity: 10000
+      max-retries: 5
+      retry-initial-delay: 100ms
+      retry-max-delay: 2s
+      trusted-proxies: ${GATEWAY_TRUSTED_PROXIES:127.0.0.1/32,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}
     jwt:
       secret: ${GATEWAY_JWT_SECRET}
       issuer: urn:lab:shop:protected

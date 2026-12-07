@@ -16,7 +16,6 @@ import tools.jackson.databind.json.JsonMapper;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-/** Boots the real logging system with the same settings the applications use. */
 @ExtendWith(OutputCaptureExtension.class)
 @SpringBootTest(classes = SecretMaskingStructuredLoggingTest.Empty.class, webEnvironment = SpringBootTest.WebEnvironment.NONE,
         properties = {"logging.structured.format.console=logstash",

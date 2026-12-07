@@ -4,8 +4,8 @@ import java.io.IOException;
 
 import jakarta.servlet.http.HttpServletResponse;
 
-final class ProblemResponseWriter {
-    static void write(HttpServletResponse response, String requestId, int status, String code, String title)
+public final class ProblemResponseWriter {
+    public static void write(HttpServletResponse response, String requestId, int status, String code, String title)
             throws IOException {
         response.setStatus(status);
         response.setHeader("X-Request-Id", requestId);

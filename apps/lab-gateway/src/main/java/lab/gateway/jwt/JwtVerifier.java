@@ -27,10 +27,6 @@ import static lab.gateway.jwt.JwtRejection.TOKEN_EXPIRED;
 import static lab.gateway.jwt.JwtRejection.TOKEN_NOT_YET_VALID;
 import static lab.gateway.jwt.JwtRejection.UNSUPPORTED_ALGORITHM;
 
-/**
- * Checks the protected Shop access token by the Shop rules: HS256 only, signature, required exp, nbf
- * with clock skew, exact issuer and audience. The token is never logged or returned.
- */
 public final class JwtVerifier {
     private static final Pattern BEARER = Pattern.compile("^Bearer (?<token>[a-zA-Z0-9-._~+/]+=*)$",
             Pattern.CASE_INSENSITIVE);
@@ -49,7 +45,6 @@ public final class JwtVerifier {
         }
     }
 
-    /** Public paths are compared with the raw request URI, so encoded or dot-segment variants still need a token. */
     public boolean requiresToken(String rawPath) {
         return !properties.publicPaths().contains(rawPath);
     }

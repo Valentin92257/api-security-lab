@@ -1,4 +1,13 @@
 lab:
   gateway:
+    runtime:
+      service-token: test-gateway-runtime-token-0123456789
+      require-open-run: false
+      close-wait-timeout: 1s
+    detector:
+      token: test-gateway-detector-token-0123456789
+      max-retries: 1
+      retry-initial-delay: 10ms
+      retry-max-delay: 20ms
     jwt:
       secret: test-gateway-jwt-secret-0123456789abcdef

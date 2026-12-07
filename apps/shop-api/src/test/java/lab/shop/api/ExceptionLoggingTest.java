@@ -74,7 +74,6 @@ class ExceptionLoggingTest {
         }
     }
 
-    /** Console output is the structured JSON the container writes; each line is one event. */
     private static JsonNode exceptionLog(CapturedOutput output, String id) {
         var json = new JsonMapper();
         List<JsonNode> events = output.getOut().lines().filter(line -> line.startsWith("{")).map(json::readTree)

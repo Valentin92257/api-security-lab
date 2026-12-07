@@ -11,6 +11,8 @@ import java.util.Optional;
 @UtilityClass
 public class AuthUtils {
 
+    public final String USER_ID_ATTRIBUTE = AuthUtils.class.getName() + ".userId";
+
     /**
      * Id текущего пользователя.
      *

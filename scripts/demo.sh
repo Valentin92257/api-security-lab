@@ -1,16 +1,12 @@
 #!/usr/bin/env sh
-# Демонстрация спринта 2 на запущенном стенде: ./scripts/demo.sh
-# Сценарий и пояснения к шагам: docs/07-demo.md. Стенд поднимается ./scripts/start.sh.
-# Gateway, Shop и Detector не опубликованы на хост, а в образах сервисов нет curl. Поэтому запросы
-# выполняет временный контейнер с curl, подключённый к internal-сети стенда (lab-traffic или lab-ingest).
-# Служебные токены Detector передаются в него через окружение, не через аргументы команды.
 set -eu
 cd "$(dirname "$0")/.."
 
 [ -f .env ] || { echo "Нет .env: сначала запусти ./scripts/start.sh" >&2; exit 1; }
 command -v openssl >/dev/null 2>&1 || { echo "Нужен openssl для подписи учебных JWT" >&2; exit 1; }
 
-GATEWAY=http://lab-gateway:8082/api/v1
+GATEWAY_VULNERABLE=http://lab-gateway:8081/api/v1
+GATEWAY_PROTECTED=http://lab-gateway:8082/api/v1
 DETECTOR=http://lab-detector:8080/internal/v1
 CURL_IMAGE=${DEMO_CURL_IMAGE:-curlimages/curl:8.11.1}
 project=${COMPOSE_PROJECT_NAME:-api-security-lab}
@@ -20,17 +16,22 @@ network() {
     --filter "label=com.docker.compose.network=$1" | head -n 1
 }
 TRAFFIC=$(network lab-traffic)
+ADMIN=$(network shop-admin)
 INGEST=$(network lab-ingest)
-[ -n "$TRAFFIC" ] && [ -n "$INGEST" ] || { echo "Стенд не запущен: ./scripts/start.sh" >&2; exit 1; }
+[ -n "$TRAFFIC" ] && [ -n "$ADMIN" ] && [ -n "$INGEST" ] || { echo "Стенд не запущен: ./scripts/start.sh" >&2; exit 1; }
 docker image inspect "$CURL_IMAGE" >/dev/null 2>&1 || docker pull -q "$CURL_IMAGE" >/dev/null
 
 env_value() { sed -n "s/^$1=//p" .env; }
-
 step() { printf '\n== %s\n' "$*"; }
+fail() { echo "FAIL $*"; exit 1; }
 uuid() { cat /proc/sys/kernel/random/uuid 2>/dev/null || uuidgen | tr 'A-Z' 'a-z'; }
 b64url() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
+iso_after() {
+  at=$(( $(date +%s) + $1 ))
+  date -u -d "@$at" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -r "$at" +%Y-%m-%dT%H:%M:%SZ
+}
+field() { printf '%s' "$body" | sed -n "s/.*\"$1\":\"\{0,1\}\([^\",}]*\).*/\1/p"; }
 
-# call METHOD URL [BODY] [Authorization]; печатает статус, тело кладёт в $body, requestId в $rid
 call() {
   rid=$(uuid)
   data=${3:-}
@@ -39,6 +40,19 @@ call() {
   [ -z "$data" ] || set -- "$@" --data-binary "$data"
   [ -z "$auth" ] || set -- "$@" -H "Authorization: $auth"
   out=$(docker run --rm --network "$TRAFFIC" "$CURL_IMAGE" "$@")
+  status=$(printf '%s' "$out" | tail -n 1)
+  body=$(printf '%s' "$out" | sed '$d')
+}
+
+service() {
+  out=$(SERVICE_TOKEN=$(env_value "$2") docker run --rm -i --network "$1" --entrypoint sh \
+    -e SERVICE_TOKEN -e METHOD="$3" -e URL="$4" -e DATA="${5:-}" "$CURL_IMAGE" -s <<'REQUEST'
+set -- -s -w '\n%{http_code}' -X "$METHOD" -H "Authorization: Bearer $SERVICE_TOKEN" \
+  -H "X-Request-Id: $(cat /proc/sys/kernel/random/uuid)" -H 'Accept: application/json'
+[ -z "$DATA" ] || set -- "$@" -H 'Content-Type: application/json' --data-binary "$DATA"
+curl "$@" "$URL"
+REQUEST
+)
   status=$(printf '%s' "$out" | tail -n 1)
   body=$(printf '%s' "$out" | sed '$d')
 }
@@ -52,10 +66,9 @@ expect() {
   fi
 }
 
-# jwt ISS AUD EXP_OFFSET: учебный токен, подписанный секретом protected Shop
 jwt() {
   now=$(date +%s)
-  secret=$(sed -n 's/^JWT_SECRET_PROTECTED=//p' .env)
+  secret=$(env_value JWT_SECRET_PROTECTED)
   header=$(printf '{"alg":"HS256","typ":"JWT"}' | b64url)
   claims=$(printf '{"iss":"%s","aud":["%s"],"sub":"%s","iat":%d,"nbf":%d,"exp":%d}' \
     "$1" "$2" "$user_id" "$((now - 3600))" "$((now - 3600))" "$((now + $3))" | b64url)
@@ -63,37 +76,130 @@ jwt() {
   printf '%s.%s.%s' "$header" "$claims" "$signature"
 }
 
-step "1. Пользовательский путь через Gateway (8082) в protected Shop"
+GATEWAY_RUNTIME=http://lab-gateway:8081/internal/v1
+RUN_PROTECTED=$(uuid)
+RUN_VULNERABLE=$(uuid)
+OPENED=""
+run_of() { if [ "$1" = PROTECTED ]; then echo "$RUN_PROTECTED"; else echo "$RUN_VULNERABLE"; fi; }
+shop_runtime() {
+  if [ "$1" = PROTECTED ]; then echo http://shop-protected:8080/internal/v1; else echo http://shop-vulnerable:8080/internal/v1; fi
+}
+gateway_runtime() { service "$TRAFFIC" LAB_RUNTIME_GATEWAY_TOKEN "$1" "$GATEWAY_RUNTIME/runs/$2" "${3:-}"; }
+shop_runtime_call() { service "$ADMIN" LAB_RUNTIME_SHOP_TOKEN "$2" "$(shop_runtime "$1")/runs/$3" "${4:-}"; }
+
+open_run() {
+  run=$(run_of "$1")
+  service "$INGEST" LAB_DETECTOR_CONTROL_TOKEN PUT "$DETECTOR/runs/$run"
+  [ "$status" = 201 ] || [ "$status" = 200 ] || fail "Detector prepare $1: HTTP $status"
+  setup="{\"mode\":\"$1\",\"businessTimeBase\":\"$(iso_after 0)\",\"deadlineAt\":\"$(iso_after 600)\"}"
+  OPENED="$1"
+  gateway_runtime PUT "$run" "$setup"
+  [ "$status" = 201 ] && [ "$(field state)" = PREPARED ] || fail "Gateway prepare $1: HTTP $status $body"
+  shop_runtime_call "$1" PUT "$run" "$setup"
+  [ "$status" = 201 ] || fail "Shop $1 prepare: HTTP $status $body"
+  shop_runtime_call "$1" POST "$run/open"
+  [ "$(field state)" = OPEN ] || fail "Shop $1 open: HTTP $status $body"
+  gateway_runtime POST "$run/open"
+  [ "$(field state)" = OPEN ] || fail "Gateway open $1: HTTP $status $body"
+  echo "   $1: runId=$run, Detector ACCEPTING, Shop OPEN, Gateway OPEN"
+}
+
+wait_closed() {
+  tries=0
+  while [ "$(field state)" = CLOSING ] && [ "$tries" -lt 30 ]; do
+    sleep 1
+    "$@"
+    tries=$((tries + 1))
+  done
+}
+
+close_run() {
+  run=$(run_of "$1")
+  gateway_runtime POST "$run/close"
+  wait_closed gateway_runtime GET "$run"
+  [ "$(field state)" = CLOSED ] || fail "Gateway close $1: $body"
+  gateway_sequence=$(field lastSequence)
+  shop_runtime_call "$1" POST "$run/close"
+  wait_closed shop_runtime_call "$1" GET "$run"
+  [ "$(field state)" = CLOSED ] || fail "Shop $1 close: $body"
+  shop_sequence=$(field lastSequence)
+  OPENED=""
+  echo "   $1: Gateway CLOSED lastSequence=$gateway_sequence, Shop CLOSED lastSequence=$shop_sequence"
+}
+
+cleanup() {
+  for mode in $OPENED; do
+    gateway_runtime POST "$(run_of "$mode")/close" || true
+    shop_runtime_call "$mode" POST "$(run_of "$mode")/close" || true
+  done
+}
+trap cleanup EXIT
+
+finish_run() {
+  run=$(run_of "$1")
+  service "$INGEST" LAB_DETECTOR_CONTROL_TOKEN PUT "$DETECTOR/runs/$run/finish" \
+    "{\"gatewayLastSequence\":$gateway_sequence,\"shopLastSequence\":$shop_sequence,\"deadlineAt\":\"$(iso_after 120)\"}"
+  [ "$status" = 202 ] || fail "Detector finish $1: HTTP $status $body"
+  tries=0
+  while [ "$(field state)" != COMPLETED ] && [ "$tries" -lt 60 ]; do
+    sleep 1
+    service "$INGEST" LAB_DETECTOR_CONTROL_TOKEN GET "$DETECTOR/runs/$run"
+    tries=$((tries + 1))
+  done
+  [ "$(field state)" = COMPLETED ] || fail "Detector не завершил анализ $1: $body"
+  echo "   OK   Detector COMPLETED: получены 1..$gateway_sequence от Gateway и 1..$shop_sequence от Shop"
+}
+
+record() {
+  service "$INGEST" LAB_DETECTOR_CONTROL_TOKEN GET \
+    "$DETECTOR/events?runId=$(run_of "$2")&producer=$1&requestId=$3"
+  count=$(printf '%s' "$body" | grep -o "\"requestId\":\"$3\"" | wc -l | tr -d ' ')
+  [ "$count" = "${4:-1}" ] || fail "Detector: $count записей $1 для $3, ожидалось ${4:-1}: $body"
+  record_status=$(field status)
+}
+
+runtime_decision() {
+  docker compose exec -T lab-gateway grep "\"requestId\":\"$1\".*\"gateway.runtime\"" /app/logs/decisions.jsonl \
+    | sed 's/.*"decision":"\([A-Z]*\)","reason":"\([A-Z_]*\)".*/   gateway.runtime \1 \2/'
+}
+
+step "0. Прогон PROTECTED: Detector, Gateway и Shop через Runtime API"
+open_run PROTECTED
+
+step "1. Пользовательский путь через Gateway 8082 в protected Shop"
 login="demo_$(date +%s)"
 password="Demo$(uuid | tr -d - | cut -c1-16)"
-call POST "$GATEWAY/auth/register" \
+call POST "$GATEWAY_PROTECTED/auth/register" \
   "{\"login\":\"$login\",\"password\":\"$password\",\"name\":\"Demo\",\"email\":\"$login@example.com\"}"
 expect 201 "Регистрация без токена"
-user_id=$(printf '%s' "$body" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
-call POST "$GATEWAY/auth/login" "{\"login\":\"$login\",\"password\":\"$password\"}"
+user_id=$(field id)
+call POST "$GATEWAY_PROTECTED/auth/login" "{\"login\":\"$login\",\"password\":\"$password\"}"
 expect 200 "Вход, Shop выдаёт JWT"
-token=$(printf '%s' "$body" | sed -n 's/.*"accessToken":"\([^"]*\)".*/\1/p')
-call GET "$GATEWAY/users/$user_id" "" "Bearer $token"
+token=$(field accessToken)
+call GET "$GATEWAY_PROTECTED/users/$user_id" "" "Bearer $token"
 expect 200 "Профиль с выданным токеном"
 profile_rid=$rid
-call GET "$GATEWAY/products?q=lamp" "" "Bearer $token"
+call GET "$GATEWAY_PROTECTED/products?q=lamp" "" "Bearer $token"
 expect 200 "Каталог"
+call GET "$GATEWAY_VULNERABLE/products?q=lamp"
+expect 503 "Listener 8081 закрыт: прогон открыт в режиме PROTECTED"
+runtime_decision "$rid"
 
-step "2. Gateway отклоняет невалидные JWT до Shop (401)"
+step "2. Gateway отклоняет невалидные JWT на 8082 до Shop (401)"
 reject_rids=""
-call GET "$GATEWAY/users/$user_id"
+call GET "$GATEWAY_PROTECTED/users/$user_id"
 expect 401 "Без токена"
 reject_rids="$reject_rids $rid"
-call GET "$GATEWAY/users/$user_id" "" "Bearer ${token%??}xx"
+call GET "$GATEWAY_PROTECTED/users/$user_id" "" "Bearer ${token%??}xx"
 expect 401 "Испорченная подпись"
 reject_rids="$reject_rids $rid"
-call GET "$GATEWAY/users/$user_id" "" "Bearer $(jwt urn:lab:shop:protected shop-protected -1800)"
+call GET "$GATEWAY_PROTECTED/users/$user_id" "" "Bearer $(jwt urn:lab:shop:protected shop-protected -1800)"
 expect 401 "Истёкший срок"
 reject_rids="$reject_rids $rid"
-call GET "$GATEWAY/users/$user_id" "" "Bearer $(jwt urn:lab:shop:vulnerable shop-vulnerable 600)"
+call GET "$GATEWAY_PROTECTED/users/$user_id" "" "Bearer $(jwt urn:lab:shop:vulnerable shop-vulnerable 600)"
 expect 401 "Чужие issuer и audience"
 reject_rids="$reject_rids $rid"
-call GET "$GATEWAY/auth/login/../../users/$user_id"
+call GET "$GATEWAY_PROTECTED/auth/login/../../users/$user_id"
 expect 401 "Обход публичного пути через .."
 reject_rids="$reject_rids $rid"
 
@@ -103,17 +209,79 @@ for id in $reject_rids; do
     | sed 's/.*"decision":"\([A-Z]*\)","reason":"\([A-Z_]*\)".*/   gateway.jwt \1 \2/'
 done
 
-step "4. Сквозной X-Request-Id: access-логи Gateway и Shop одного запроса"
-docker compose logs --no-color --no-log-prefix lab-gateway shop-protected \
-  | grep "\"trace_id\":\"$profile_rid\"" | grep '"http_request"' | cut -c1-260
-
-step "5. Маскирование: пароль без кавычек в битом JSON не попадает в лог Shop"
-call POST "$GATEWAY/auth/login" "{\"login\":\"$login\",\"password\":${password}Unquoted}"
+step "4. Маскирование: пароль без кавычек в битом JSON не попадает в лог Shop"
+call POST "$GATEWAY_PROTECTED/auth/login" "{\"login\":\"$login\",\"password\":${password}Unquoted}"
 expect 400 "Битый JSON"
 docker compose logs --no-color --no-log-prefix shop-protected | grep "requestId=$rid" | cut -c1-260
 
-step "6. Detector: 12 неудачных входов с одного IP за минуту дают инцидент CS-01"
-# Синтетическая пачка access-логов Shop: доставка AccessLog из Gateway/Shop ещё не реализована.
+step "5. Закрытие прогона PROTECTED и записи Gateway и Shop в Detector"
+close_run PROTECTED
+finish_run PROTECTED
+record GATEWAY PROTECTED "$profile_rid"
+echo "   OK   профиль $profile_rid: запись Gateway status=$record_status"
+record SHOP PROTECTED "$profile_rid"
+echo "   OK   профиль $profile_rid: запись Shop status=$record_status"
+denied_rid=${reject_rids# }
+denied_rid=${denied_rid%% *}
+record GATEWAY PROTECTED "$denied_rid"
+[ "$record_status" = 401 ] || fail "Запись Gateway для отказа JWT: status=$record_status"
+record SHOP PROTECTED "$denied_rid" 0
+echo "   OK   отказ JWT $denied_rid: только запись Gateway, status=401; решение Gateway:"
+docker compose exec -T lab-gateway grep "\"requestId\":\"$denied_rid\"" /app/logs/decisions.jsonl \
+  | sed 's/.*"policyId":"\([a-z.-]*\)".*"decision":"\([A-Z]*\)","reason":"\([A-Z_]*\)".*/   \1 \2 \3/'
+call GET "$GATEWAY_PROTECTED/products?q=lamp" "" "Bearer $token"
+expect 503 "После CLOSED Gateway не принимает запросы"
+runtime_decision "$rid"
+
+step "6. Прогон VULNERABLE: Gateway 8081 ведёт в vulnerable Shop"
+open_run VULNERABLE
+call POST "$GATEWAY_VULNERABLE/auth/register" \
+  "{\"login\":\"$login\",\"password\":\"$password\",\"name\":\"Demo\",\"email\":\"$login@example.com\"}"
+expect 201 "Регистрация того же логина: у vulnerable своя БД"
+vulnerable_user_id=$(field id)
+call POST "$GATEWAY_VULNERABLE/auth/login" "{\"login\":\"$login\",\"password\":\"$password\"}"
+expect 200 "Вход в vulnerable Shop"
+vulnerable_token=$(field accessToken)
+call GET "$GATEWAY_VULNERABLE/users/$vulnerable_user_id" "" "Bearer $vulnerable_token"
+expect 200 "Профиль через 8081"
+vulnerable_rid=$rid
+call GET "$GATEWAY_VULNERABLE/users/$vulnerable_user_id" "" "Bearer $token"
+expect 401 "Токен protected Shop отклоняет сам vulnerable Shop"
+docker compose exec -T lab-gateway grep "\"requestId\":\"$rid\"" /app/logs/decisions.jsonl \
+  | sed 's/.*"policyId":"\([a-z.-]*\)".*"decision":"\([A-Z]*\)","reason":"\([A-Z_]*\)".*/   \1 \2 \3/'
+close_run VULNERABLE
+finish_run VULNERABLE
+record GATEWAY VULNERABLE "$vulnerable_rid"
+record SHOP VULNERABLE "$vulnerable_rid"
+echo "   OK   профиль $vulnerable_rid: записи Gateway и Shop в Detector"
+
+step "7. Сквозной X-Request-Id: access-логи Gateway и Shop одного запроса на каждом маршруте"
+docker compose logs --no-color --no-log-prefix lab-gateway shop-protected \
+  | grep "\"trace_id\":\"$profile_rid\"" | grep '"http_request"' | cut -c1-260
+docker compose logs --no-color --no-log-prefix lab-gateway shop-vulnerable \
+  | grep "\"trace_id\":\"$vulnerable_rid\"" | grep '"http_request"' | cut -c1-260
+[ "$(docker compose logs --no-color --no-log-prefix shop-vulnerable | grep "\"trace_id\":\"$vulnerable_rid\"" | grep -c '"http_request"')" = 1 ] \
+  || fail "vulnerable Shop не записал запрос с X-Request-Id=$vulnerable_rid"
+
+step "8. Границы сети: Shop доступны только через Gateway, Runtime API только с токеном"
+probe() { docker run --rm --network "$TRAFFIC" "$CURL_IMAGE" -s -o /dev/null -w '%{http_code}' --max-time 3 "$1" || true; }
+for target in http://lab-gateway:8081/health http://lab-gateway:8082/health; do
+  [ "$(probe "$target")" = 200 ] || fail "Gateway недоступен из lab-traffic: $target"
+  echo "   OK   lab-traffic -> $target: 200"
+done
+[ "$(probe "$GATEWAY_RUNTIME/runs/$RUN_PROTECTED")" = 401 ] || fail "Runtime API Gateway доступен без токена"
+echo "   OK   lab-traffic -> Runtime API Gateway без токена: 401"
+for target in http://shop-vulnerable:8080/health http://shop-protected:8080/health; do
+  code=$(probe "$target")
+  [ "$code" = 000 ] || fail "Shop доступен из lab-traffic напрямую: $target -> $code"
+  echo "   OK   lab-traffic -> $target: нет соединения"
+done
+published=$(docker ps --filter "label=com.docker.compose.project=$project" \
+  --format '{{.Label "com.docker.compose.service"}} {{.Ports}}' | grep -e '->' | cut -d' ' -f1 | sort | tr '\n' ' ')
+[ "$published" = "lab-control " ] || fail "На хост опубликованы порты не только Control: $published"
+echo "   OK   на хост опубликован только lab-control"
+
+step "9. Detector: 12 неудачных входов с одного IP за минуту дают инцидент CS-01"
 LAB_DETECTOR_CONTROL_TOKEN=$(env_value LAB_DETECTOR_CONTROL_TOKEN) \
 LAB_DETECTOR_SHOP_TOKEN=$(env_value LAB_DETECTOR_SHOP_TOKEN) \
   docker run --rm -i --network "$INGEST" --entrypoint sh \
@@ -161,5 +329,5 @@ echo "   incident $family: $description"
 [ "$state" = COMPLETED ] && [ -n "$family" ] || { echo "FAIL Detector не создал инцидент"; exit 1; }
 DETECTOR_DEMO
 
-step "7. Проверка логов: JSON и отсутствие секретов"
-./scripts/check-logs.sh "$password" "$token"
+step "10. Проверка логов: JSON и отсутствие секретов"
+./scripts/check-logs.sh "$password" "$token" "$vulnerable_token"

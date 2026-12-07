@@ -171,6 +171,14 @@ docker compose pull && docker compose up -d --wait # обновить образ
 docker compose down --volumes                      # остановить и удалить БД и журналы
 ```
 
+Если в новой версии `compose.yaml` появились обязательные переменные окружения (например, `LAB_RUNTIME_SHOP_TOKEN` или `LAB_RUNTIME_GATEWAY_TOKEN`),
+перед `docker compose up` обнови `.env` повторным запуском установщика (`install.sh` / `install.ps1` / `./scripts/start.sh`
+— он сам допишет недостающие ключи из `.env.example`, не трогая существующие) или добавь их вручную:
+
+```sh
+echo "LAB_RUNTIME_SHOP_TOKEN=$(openssl rand -hex 32)" >> .env
+```
+
 ### Запуск из исходников (разработка)
 
 В репозитории рядом с `compose.yaml` лежит `compose.override.yaml` – Docker Compose подхватывает его автоматически и
@@ -237,6 +245,7 @@ docker buildx bake -f docker-bake.hcl --load
 | `LAB_FIXTURE_USER_COUNT`          | нет         | `24`                                     | Число пользователей в фикстуре магазина (минимум 24)                      |
 | `LAB_FIXTURE_CS_ATTEMPTS`         | нет         | `200`                                    | Число попыток входа в Credential Stuffing: от числа валидных аккаунтов до 200 |
 | `LAB_FIXTURE_CS_VALID_ACCOUNTS`   | нет         | `3`                                      | Число валидных аккаунтов-жертв в сценарии Credential Stuffing             |
+| `LAB_DETECTOR_URL`                | нет         | `http://lab-detector:8080`               | Базовый адрес Detector во внутренней сети `lab-ingest`                    |
 | `LAB_DETECTOR_CONTROL_TOKEN`      | да          | -                                        | Управление и чтение Detector из Control                                   |
 | `LAB_DETECTOR_GATEWAY_TOKEN`      | да          | -                                        | Запись логов только producer GATEWAY                                      |
 | `LAB_DETECTOR_SHOP_TOKEN`         | да          | -                                        | Запись логов только producer SHOP                                         |
@@ -244,10 +253,16 @@ docker buildx bake -f docker-bake.hcl --load
 | `LAB_DETECTOR_MIGRATION_PASSWORD` | да          | -                                        | Пароль роли миграций `detector_migrator`                                  |
 | `POSTGRES_USER`                   | нет         | `lab_admin`                              | Администратор БД; должен совпадать с администратором существующего volume |
 | `LAB_CONTROL_PORT`                | нет         | `8080`                                   | Порт Control на `127.0.0.1`                                               |
-| `SHOP_PROTECTED_URL`              | нет         | `http://shop-protected:8080`             | Адрес protected-магазина для Gateway                                      |
+| `SHOP_VULNERABLE_URL`             | нет         | `http://shop-vulnerable:8080`            | Адрес vulnerable-магазина для Gateway (listener 8081)                     |
+| `SHOP_PROTECTED_URL`              | нет         | `http://shop-protected:8080`             | Адрес protected-магазина для Gateway (listener 8082)                      |
 | `GATEWAY_CONNECT_TIMEOUT`         | нет         | `2s`                                     | Таймаут соединения Gateway                                                |
 | `GATEWAY_UPSTREAM_TIMEOUT`        | нет         | `5s`                                     | Таймаут ответа магазина                                                   |
 | `GATEWAY_MAX_BODY_BYTES`          | нет         | `8388608`                                | Максимальный размер тела запроса/ответа                                   |
+| `LAB_RUNTIME_SHOP_TOKEN`          | да          | -                                        | Bearer-токен Runtime API (`/internal/v1/runs/{runId}`) для обоих Shop     |
+| `LAB_RUNTIME_GATEWAY_TOKEN`       | да          | -                                        | Bearer-токен Runtime API Gateway (`/internal/v1/runs/{runId}`)           |
+| `GATEWAY_REQUIRE_OPEN_RUN`        | нет         | `true`                                   | `false` пропускает бизнес-трафик Gateway без открытого прогона (только локально) |
+| `GATEWAY_CLOSE_WAIT_TIMEOUT`      | нет         | `5s`                                     | Сколько `close` ждёт завершения принятых запросов до ответа 202 CLOSING   |
+| `GATEWAY_TRUSTED_PROXIES`         | нет         | частные сети и loopback                  | Адреса, от которых Gateway принимает `X-Forwarded-For` для `remote_addr`  |
 | `JWT_SECRET_PROTECTED`            | да          | -                                        | JWT секрет защищенной версии API: подпись в Shop и проверка в Gateway     |
 | `JWT_SECRET_VULNERABLE`           | да          | -                                        | JWT секрет для авторизации уязвимой версии API                            |
 | `IDEMPOTENCY_SECRET`              | да          | -                                        | HMAC-ключ для хеширования `Idempotency-Key` в checkout                    |
@@ -394,8 +409,8 @@ ID и detectedAt первого обнаружения сохраняются; �
 корреляция и evidence описаны в [правилах Detector](docs/04-events-and-detection.md#реализованные-правила-входа).
 Движок использует текущие AccessLog и Incident; ruleset `credential-stuffing-v1`
 зафиксирован в коде. Оценку качества обнаружения выполняет Control отдельно.
-Доставка полного AccessLog из Gateway/Shop и вызовы оркестрации из Control пока
-остаются отдельными задачами.
+AccessLog доставляют и Shop, и Gateway (см. [Доставка AccessLog Gateway](#доставка-accesslog-gateway-в-detector));
+вызовы оркестрации из Control остаются отдельной задачей.
 
 Интеграционные тесты протокола запускаются с Java 25, Maven и Docker:
 
@@ -519,6 +534,22 @@ mvn --batch-mode --no-transfer-progress -pl apps/shop-api -am verify
 | IDEMPOTENCY_SECRET            | compose: `IDEMPOTENCY_SECRET` (оба экземпляра Shop) | HMAC-ключ для `idempotency_key_hash`, не короче 32 символов        |
 | app.checkout.key-lock-timeout | `application.yaml`                                  | Ожидание advisory lock по ключу идемпотентности, по умолчанию `2s` |
 
+### Runtime API и доставка AccessLog
+
+Оба экземпляра Shop (`vulnerable` и `protected`) реализуют [Runtime API](contracts/runtime-api.openapi.yaml)
+(`/internal/v1/runs/{runId}`, `/open`, `/close`) и при открытом прогоне асинхронно отправляют итоговые
+`AccessLog` (`LogBatch`, `producer=SHOP`) в Detector с тем же `X-Request-Id` и маскированием `path`/`user_agent`
+через `SecretMasker`. По умолчанию (`SHOP_REQUIRE_OPEN_RUN=true`) бизнес-запросы отклоняются с `503 UNAVAILABLE`
+до открытия прогона и после его закрытия; режим `SHOP_REQUIRE_OPEN_RUN=false` предназначен для локальной отладки и
+изолированных бизнес-тестов без Runtime API.
+
+| Параметр                                                 | Где задаётся                                            | Назначение                                                                  |
+|----------------------------------------------------------|---------------------------------------------------------|-----------------------------------------------------------------------------|
+| `LAB_RUNTIME_TOKEN`                                      | compose: `LAB_RUNTIME_SHOP_TOKEN` (оба экземпляра Shop) | ServiceBearer для `/internal/v1/runs/**`                                    |
+| `LAB_DETECTOR_URL`, `LAB_DETECTOR_SHOP_TOKEN`            | compose / `application.yaml`                            | Адрес и токен доставки `LogBatch` (`producer=SHOP`) в Detector              |
+| `SHOP_REQUIRE_OPEN_RUN`                                  | `application.yaml`                                      | Требовать открытый run сразу со старта, по умолчанию `true`                 |
+| `SHOP_TRUSTED_PROXIES`, `SHOP_ACCESS_LOG_MAX_BODY_BYTES` | `application.yaml`                                      | Доверенные прокси для `X-Forwarded-For` и лимит тела для `req_hash` (8 MiB) |
+
 ## Генерация кода из OpenAPI
 
 [Единые спецификации](contracts/README.md) используются при Docker-сборке и в CI. Сгенерировать Java-интерфейсы API и DTO из корня проекта в том же образе Maven:
@@ -554,24 +585,57 @@ docker run --rm -v "$PWD:/workspace" -w /workspace \
 
 ## Каркас gateway и корреляция
 
-`/api/v1/**` на listener `8082` проксируется в `SHOP_PROTECTED_URL` (по умолчанию `http://shop-protected:8080`). Listener `8081` пока возвращает 404 для бизнес-запросов; vulnerable-маршрут добавится отдельной задачей. `/health` работает на обоих портах без X-Request-Id и проверяет сам процесс, а не доступность Shop.
+`/api/v1/**` на listener `8081` проксируется в `SHOP_VULNERABLE_URL` (по умолчанию `http://shop-vulnerable:8080`), на listener `8082` - в `SHOP_PROTECTED_URL` (по умолчанию `http://shop-protected:8080`). Backend определяется только портом listener: Host, query и заголовки клиента его не переключают, а решение `gateway.route` в журнале содержит `VULNERABLE_ROUTE` или `PROTECTED_ROUTE`. JWT Gateway проверяет только на 8082; на 8081 токен проверяет сам vulnerable Shop. `/health` работает на обоих портах без X-Request-Id и проверяет сам процесс, а не доступность Shop.
 
 Прокси сохраняет метод, исходный path/query, тело и прикладные заголовки, включая Authorization, Content-Type и Idempotency-Key. Ответ магазина передаётся с исходным статусом и телом; сохраняются Retry-After, WWW-Authenticate, Location, Idempotency-Replayed и повторяющиеся заголовки. Hop-by-hop заголовки (включая перечисленные в Connection) удаляются, Host/Content-Length формируются транспортом. Автоматические retries, redirects, cookie storage и распаковка ответа отключены. Gateway не валидирует бизнес-схему и не применяет login limiter; JWT проверяется до проксирования (см. ниже).
 
-Обязателен ровно один `X-Request-Id` в полном UUID-формате. Корректный ID передаётся в Shop и возвращается клиенту. Отсутствующий/неверный/повторяющийся заголовок даёт 400/INVALID_REQUEST без обращения к upstream; для самого отказа создаётся один UUID, общий для ответа и лога. В Shop действует тот же контракт. `/internal/**` не проксируется; служебный Runtime API пока не реализован.
+Обязателен ровно один `X-Request-Id` в полном UUID-формате. Корректный ID передаётся в Shop и возвращается клиенту. Отсутствующий/неверный/повторяющийся заголовок даёт 400/INVALID_REQUEST без обращения к upstream; для самого отказа создаётся один UUID, общий для ответа и лога. В Shop действует тот же контракт. `/internal/**` не проксируется: там служебный Runtime API самого Gateway (см. ниже).
 
-Gateway и оба Shop пишут JSON-логи `http_request`: `service`, `trace_id`, `method`, `path`, `status`, `duration_ms`. Здесь `trace_id` — тот же X-Request-Id в MDC, отдельного ID не генерируется. В `path` нет query; токены, пароли, тела и заголовки не записываются. Это минимальные диагностические логи, ещё не полный AccessLog/LogBatch для Detector. Фильтр работает для синхронных `/api/v1` запросов после допуска HTTP-парсером; ошибки самого парсера до servlet-фильтров сюда не входят.
+Gateway и оба Shop пишут JSON-логи `http_request`: `service`, `trace_id`, `method`, `path`, `status`, `duration_ms`. Здесь `trace_id` — тот же X-Request-Id в MDC, отдельного ID не генерируется. В `path` нет query; токены, пароли, тела и заголовки не записываются. Это операционные диагностические логи; полный `AccessLog`/`LogBatch` для Detector сейчас формируется и доставляется в Shop (в Gateway — отдельная задача). Фильтр работает для синхронных `/api/v1` запросов после допуска HTTP-парсером; ошибки самого парсера до servlet-фильтров сюда не входят.
 
 | Параметр | По умолчанию | Назначение |
 |---|---|---|
-| SHOP_PROTECTED_URL | http://shop-protected:8080 | Фиксированный HTTP origin, без path/query/userinfo |
+| SHOP_VULNERABLE_URL | http://shop-vulnerable:8080 | Upstream listener 8081; фиксированный HTTP origin, без path/query/userinfo |
+| SHOP_PROTECTED_URL | http://shop-protected:8080 | Upstream listener 8082; фиксированный HTTP origin, без path/query/userinfo |
 | GATEWAY_CONNECT_TIMEOUT | 2s | Установление соединения |
 | GATEWAY_UPSTREAM_TIMEOUT | 5s | Общий deadline обращения к upstream, включая чтение тела и ожидание соединения из пула |
 | GATEWAY_MAX_BODY_BYTES | 8388608 | Максимальный буфер тела запроса/ответа; допустимо до 16 MiB |
 
 Недоступный upstream даёт 502/UNAVAILABLE, таймаут — 504/UNAVAILABLE. Слишком большой запрос — 413/INVALID_REQUEST, ответ upstream сверх бюджета — 502/UNAVAILABLE. Все эти ответы содержат X-Request-Id и Problem.requestId. Таймаут не означает откат заказа, proxy не повторяет операцию. Бюджеты — технические ограничения транспорта, а не экспериментальные политики.
 
-Тесты запускаются при Docker-сборке. Gateway integration tests используют локальный тестовый HTTP upstream: методы, query/body/headers, ID, ответы 429/redirect, disconnect без retry, timeout заголовков/тела, ограничения буфера и listener, отказ JWT без обращения к upstream и без токена в логах. `JwtVerifierTest` проверяет каждую причину отказа. Shop HTTP-тесты проверяют тот же ID в ответе/логе обоих профилей, 400/500, отсутствие секретов и восстановление MDC. Тестовые ручки существуют только в `src/test`.
+Тесты запускаются при Docker-сборке. Gateway integration tests используют два локальных тестовых HTTP upstream (по одному на listener): каждый listener попадает в свой Shop независимо от заголовков и query; методы, query/body/headers, ID, ответы 429/redirect, disconnect без retry, timeout заголовков/тела, ограничения буфера и listener, отказ JWT без обращения к upstream и без токена в логах. `JwtVerifierTest` проверяет каждую причину отказа. Shop HTTP-тесты проверяют тот же ID в ответе/логе обоих профилей, 400/500, отсутствие секретов и восстановление MDC. Тестовые ручки существуют только в `src/test`.
+
+### Runtime API Gateway
+
+Gateway реализует [Runtime API](contracts/runtime-api.openapi.yaml): `PUT/GET /internal/v1/runs/{runId}`, `POST .../open`, `POST .../close`. Control вызывает его на `http://lab-gateway:8081` с `Authorization: Bearer <LAB_RUNTIME_GATEWAY_TOKEN>` (в контейнер передаётся как `LAB_RUNTIME_TOKEN`). Без токена или с неверным токеном ответ 401 с `WWW-Authenticate: Bearer`; все ответы имеют `Cache-Control: no-store` и `X-Request-Id`, ошибки - `application/problem+json`.
+
+| Операция | Поведение |
+|---|---|
+| `PUT /runs/{runId}` с `RunSetup` | 201 `PREPARED`; повтор с тем же телом - 200; другое тело или другой активный прогон - 409 |
+| `POST /runs/{runId}/open` | `PREPARED -> OPEN`, повтор - 200; закрытый прогон не открывается - 409 |
+| `POST /runs/{runId}/close` | Сразу прекращает приём новых запросов и ждёт уже принятые до `GATEWAY_CLOSE_WAIT_TIMEOUT`: 200 `CLOSED` или 202 `CLOSING`, затем Control опрашивает `GET` |
+| `GET /runs/{runId}` | Текущее состояние; неизвестный runId - 404 |
+
+Одновременно активен один прогон. Бизнес-запрос принимается только в `OPEN` и только на listener режима прогона: `VULNERABLE` - 8081, `PROTECTED` - 8082. Иначе Gateway отвечает 503/UNAVAILABLE, не обращаясь к Shop. Решение пишется в журнал как `gateway.runtime`: `RUN_OPEN`, `RUN_NOT_OPEN` или `ROUTE_NOT_IN_RUN`. `instanceId` меняется при перезапуске процесса, по нему Control обнаруживает рестарт. `lastSequence` - номер последней записи AccessLog Gateway в прогоне; `CLOSED` наступает, только когда принятые запросы завершены и Detector подтвердил все записи 1..lastSequence.
+
+`GATEWAY_REQUIRE_OPEN_RUN=false` пропускает трафик без прогона (решение `RUN_NOT_REQUIRED`); так работают тесты прокси, в стенде значение `true`.
+
+### Доставка AccessLog Gateway в Detector
+
+Каждый запрос, принятый в открытом прогоне, даёт ровно одну итоговую запись [AccessLog](contracts/schemas/logs.yaml) с `sequence` от 1, в том числе отказы самого Gateway (401 JWT, 400 X-Request-Id, 413, 502/504) с фактическим HTTP-статусом. Запросы, отклонённые вне прогона (503), в поток не попадают. Поля записи:
+
+| Поле | Значение в Gateway |
+|---|---|
+| `requestId` | X-Request-Id запроса; для неверного заголовка - ID, выданный в ответе |
+| `remote_addr` | `X-Forwarded-For` (один IP), если запрос пришёл от доверенного адреса из `GATEWAY_TRUSTED_PROXIES`; иначе адрес соединения |
+| `user`, `route` | `null`: Gateway не устанавливает пользователя и не знает шаблон маршрута Shop |
+| `path`, `user_agent` | Исходный путь с query и User-Agent после `SecretMasker` |
+| `bytes`, `request_time` | Размер тела ответа и длительность обработки в секундах |
+| `req_hash` | SHA-256 от `method\npath?query\nтело`, если тело прочитано целиком; при отказе до чтения тела - `null` |
+
+Записи отправляются фоновым потоком пачками до 100 в `POST /internal/v1/runs/{runId}/log-batches` Detector (`LAB_DETECTOR_URL`) с токеном producer GATEWAY (`LAB_DETECTOR_GATEWAY_TOKEN`). При 5xx, 429 и сетевой ошибке пачка повторяется до 5 раз с экспоненциальной задержкой 100 мс - 2 с. Отказ Detector (4xx), исчерпание повторов, переполнение очереди или запись вне контракта переводят прогон в `ERROR`: причина видна в `RuntimeStatus.error` (например, `Detector delivery failed: HTTP 409`) и в событии `detector_delivery_failed` лога `lab.detector.shipper` с `runId`, диапазоном `sequence` и ошибкой. Control получает `ERROR` вместо `CLOSED` и помечает прогон INCONCLUSIVE.
+
+Решение Gateway в AccessLog не входит: контракт записи закрыт, а Detector получает только HTTP-наблюдения. Причину отказа видно в журнале решений по тому же `requestId` (`gateway.runtime`, `gateway.jwt`, `gateway.request-size`).
 
 ### Проверка JWT в Gateway
 
