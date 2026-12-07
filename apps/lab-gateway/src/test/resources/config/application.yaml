@@ -1,4 +1,8 @@
 lab:
   gateway:
+    runtime:
+      service-token: test-gateway-runtime-token-0123456789
+      require-open-run: false
+      close-wait-timeout: 1s
     jwt:
       secret: test-gateway-jwt-secret-0123456789abcdef

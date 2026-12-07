@@ -22,36 +22,29 @@ import org.apache.hc.client5.http.impl.classic.CloseableHttpClient;
 import org.apache.hc.core5.http.Header;
 import org.apache.hc.core5.http.ConnectionRequestTimeoutException;
 import org.apache.hc.core5.http.io.entity.ByteArrayEntity;
-import org.springframework.boot.tomcat.servlet.TomcatServletWebServerFactory;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestMethod;
 import org.springframework.web.bind.annotation.RestController;
 
 @RestController
 class ShopProxyController {
-    static final String ROUTE = ShopProxyController.class.getName() + ".route";
-
     private final GatewayProxyProperties properties;
     private final CloseableHttpClient client;
     private final ScheduledExecutorService deadlines;
-    private final TomcatServletWebServerFactory factory;
     private final JwtVerifier jwt;
 
     ShopProxyController(GatewayProxyProperties properties, CloseableHttpClient client,
-                             ScheduledExecutorService deadlines, TomcatServletWebServerFactory factory,
-                             JwtVerifier jwt) {
+                        ScheduledExecutorService deadlines, JwtVerifier jwt) {
         this.properties = properties;
         this.client = client;
         this.deadlines = deadlines;
-        this.factory = factory;
         this.jwt = jwt;
     }
 
     @RequestMapping({"/api/v1", "/api/v1/**"})
     void proxy(HttpServletRequest incoming, HttpServletResponse outgoing) throws IOException {
         String requestId = (String) incoming.getAttribute(RequestLoggingFilter.REQUEST_ID);
-        ShopRoute route = ShopRoute.of(incoming, factory);
-        incoming.setAttribute(ROUTE, route);
+        ShopRoute route = (ShopRoute) incoming.getAttribute(RequestLoggingFilter.ROUTE);
         DecisionLog.record(requestId, "gateway.route", Kind.TECHNICAL, Decision.ALLOW, route.name() + "_ROUTE");
         if (route == ShopRoute.PROTECTED && !verifyToken(incoming, outgoing, requestId)) {
             return;

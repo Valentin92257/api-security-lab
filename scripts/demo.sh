@@ -76,6 +76,7 @@ jwt() {
   printf '%s.%s.%s' "$header" "$claims" "$signature"
 }
 
+GATEWAY_RUNTIME=http://lab-gateway:8081/internal/v1
 RUN_PROTECTED=$(uuid)
 RUN_VULNERABLE=$(uuid)
 OPENED=""
@@ -83,44 +84,71 @@ run_of() { if [ "$1" = PROTECTED ]; then echo "$RUN_PROTECTED"; else echo "$RUN_
 shop_runtime() {
   if [ "$1" = PROTECTED ]; then echo http://shop-protected:8080/internal/v1; else echo http://shop-vulnerable:8080/internal/v1; fi
 }
+gateway_runtime() { service "$TRAFFIC" LAB_RUNTIME_GATEWAY_TOKEN "$1" "$GATEWAY_RUNTIME/runs/$2" "${3:-}"; }
+shop_runtime_call() { service "$ADMIN" LAB_RUNTIME_SHOP_TOKEN "$2" "$(shop_runtime "$1")/runs/$3" "${4:-}"; }
 
 open_run() {
   run=$(run_of "$1")
   service "$INGEST" LAB_DETECTOR_CONTROL_TOKEN PUT "$DETECTOR/runs/$run"
   [ "$status" = 201 ] || [ "$status" = 200 ] || fail "Detector prepare $1: HTTP $status"
   setup="{\"mode\":\"$1\",\"businessTimeBase\":\"$(iso_after 0)\",\"deadlineAt\":\"$(iso_after 600)\"}"
-  OPENED="$OPENED $1"
-  service "$ADMIN" LAB_RUNTIME_SHOP_TOKEN PUT "$(shop_runtime "$1")/runs/$run" "$setup"
+  OPENED="$1"
+  gateway_runtime PUT "$run" "$setup"
+  [ "$status" = 201 ] && [ "$(field state)" = PREPARED ] || fail "Gateway prepare $1: HTTP $status $body"
+  shop_runtime_call "$1" PUT "$run" "$setup"
   [ "$status" = 201 ] || fail "Shop $1 prepare: HTTP $status $body"
-  service "$ADMIN" LAB_RUNTIME_SHOP_TOKEN POST "$(shop_runtime "$1")/runs/$run/open"
+  shop_runtime_call "$1" POST "$run/open"
   [ "$(field state)" = OPEN ] || fail "Shop $1 open: HTTP $status $body"
-  echo "   $1: runId=$run, Detector ACCEPTING, Shop OPEN"
+  gateway_runtime POST "$run/open"
+  [ "$(field state)" = OPEN ] || fail "Gateway open $1: HTTP $status $body"
+  echo "   $1: runId=$run, Detector ACCEPTING, Shop OPEN, Gateway OPEN"
+}
+
+wait_closed() {
+  tries=0
+  while [ "$(field state)" = CLOSING ] && [ "$tries" -lt 30 ]; do
+    sleep 1
+    "$@"
+    tries=$((tries + 1))
+  done
 }
 
 close_run() {
   run=$(run_of "$1")
-  url=$(shop_runtime "$1")/runs/$run
-  service "$ADMIN" LAB_RUNTIME_SHOP_TOKEN POST "$url/close"
-  tries=0
-  while [ "$(field state)" = CLOSING ] && [ "$tries" -lt 30 ]; do
-    sleep 1
-    service "$ADMIN" LAB_RUNTIME_SHOP_TOKEN GET "$url"
-    tries=$((tries + 1))
-  done
+  gateway_runtime POST "$run/close"
+  wait_closed gateway_runtime GET "$run"
+  [ "$(field state)" = CLOSED ] || fail "Gateway close $1: $body"
+  gateway_sequence=$(field lastSequence)
+  shop_runtime_call "$1" POST "$run/close"
+  wait_closed shop_runtime_call "$1" GET "$run"
   [ "$(field state)" = CLOSED ] || fail "Shop $1 close: $body"
-  closed_sequence=$(field lastSequence)
+  shop_sequence=$(field lastSequence)
+  OPENED=""
+  echo "   $1: Gateway CLOSED lastSequence=$gateway_sequence, Shop CLOSED lastSequence=$shop_sequence"
 }
 
 cleanup() {
   for mode in $OPENED; do
-    service "$ADMIN" LAB_RUNTIME_SHOP_TOKEN POST "$(shop_runtime "$mode")/runs/$(run_of "$mode")/close" || true
+    gateway_runtime POST "$(run_of "$mode")/close" || true
+    shop_runtime_call "$mode" POST "$(run_of "$mode")/close" || true
   done
 }
 trap cleanup EXIT
 
-step "0. Прогоны PROTECTED и VULNERABLE: Detector и Shop через Runtime API"
+shop_record() {
+  service "$INGEST" LAB_DETECTOR_CONTROL_TOKEN GET \
+    "$DETECTOR/events?runId=$(run_of "$1")&producer=SHOP&requestId=$2"
+  printf '%s' "$body" | grep -q "\"requestId\":\"$2\"" || fail "Detector не сохранил AccessLog Shop $1: $body"
+  echo "   OK   Detector сохранил запись Shop requestId=$2"
+}
+
+runtime_decision() {
+  docker compose exec -T lab-gateway grep "\"requestId\":\"$1\".*\"gateway.runtime\"" /app/logs/decisions.jsonl \
+    | sed 's/.*"decision":"\([A-Z]*\)","reason":"\([A-Z_]*\)".*/   gateway.runtime \1 \2/'
+}
+
+step "0. Прогон PROTECTED: Detector, Gateway и Shop через Runtime API"
 open_run PROTECTED
-open_run VULNERABLE
 
 step "1. Пользовательский путь через Gateway 8082 в protected Shop"
 login="demo_$(date +%s)"
@@ -137,25 +165,11 @@ expect 200 "Профиль с выданным токеном"
 profile_rid=$rid
 call GET "$GATEWAY_PROTECTED/products?q=lamp" "" "Bearer $token"
 expect 200 "Каталог"
+call GET "$GATEWAY_VULNERABLE/products?q=lamp"
+expect 503 "Listener 8081 закрыт: прогон открыт в режиме PROTECTED"
+runtime_decision "$rid"
 
-step "2. Маршрут VULNERABLE: Gateway 8081 ведёт в vulnerable Shop"
-call POST "$GATEWAY_VULNERABLE/auth/register" \
-  "{\"login\":\"$login\",\"password\":\"$password\",\"name\":\"Demo\",\"email\":\"$login@example.com\"}"
-expect 201 "Регистрация того же логина: у vulnerable своя БД"
-vulnerable_user_id=$(field id)
-call POST "$GATEWAY_VULNERABLE/auth/login" "{\"login\":\"$login\",\"password\":\"$password\"}"
-expect 200 "Вход в vulnerable Shop"
-vulnerable_token=$(field accessToken)
-call GET "$GATEWAY_VULNERABLE/users/$vulnerable_user_id" "" "Bearer $vulnerable_token"
-expect 200 "Профиль через 8081"
-vulnerable_rid=$rid
-call GET "$GATEWAY_VULNERABLE/users/$vulnerable_user_id" "" "Bearer $token"
-expect 401 "Токен protected Shop отклоняет сам vulnerable Shop"
-foreign_token_rid=$rid
-docker compose exec -T lab-gateway grep "\"requestId\":\"$foreign_token_rid\"" /app/logs/decisions.jsonl \
-  | sed 's/.*"policyId":"\([a-z.-]*\)".*"decision":"\([A-Z]*\)","reason":"\([A-Z_]*\)".*/   \1 \2 \3/'
-
-step "3. Gateway отклоняет невалидные JWT на 8082 до Shop (401)"
+step "2. Gateway отклоняет невалидные JWT на 8082 до Shop (401)"
 reject_rids=""
 call GET "$GATEWAY_PROTECTED/users/$user_id"
 expect 401 "Без токена"
@@ -173,13 +187,44 @@ call GET "$GATEWAY_PROTECTED/auth/login/../../users/$user_id"
 expect 401 "Обход публичного пути через .."
 reject_rids="$reject_rids $rid"
 
-step "4. Журнал решений Gateway: причина отказа без значения токена"
+step "3. Журнал решений Gateway: причина отказа без значения токена"
 for id in $reject_rids; do
   docker compose exec -T lab-gateway grep "\"requestId\":\"$id\".*\"gateway.jwt\"" /app/logs/decisions.jsonl \
     | sed 's/.*"decision":"\([A-Z]*\)","reason":"\([A-Z_]*\)".*/   gateway.jwt \1 \2/'
 done
 
-step "5. Сквозной X-Request-Id: access-логи Gateway и Shop одного запроса на каждом маршруте"
+step "4. Маскирование: пароль без кавычек в битом JSON не попадает в лог Shop"
+call POST "$GATEWAY_PROTECTED/auth/login" "{\"login\":\"$login\",\"password\":${password}Unquoted}"
+expect 400 "Битый JSON"
+docker compose logs --no-color --no-log-prefix shop-protected | grep "requestId=$rid" | cut -c1-260
+
+step "5. Закрытие прогона PROTECTED: сначала Gateway, затем Shop"
+close_run PROTECTED
+shop_record PROTECTED "$profile_rid"
+call GET "$GATEWAY_PROTECTED/products?q=lamp" "" "Bearer $token"
+expect 503 "После CLOSED Gateway не принимает запросы"
+runtime_decision "$rid"
+
+step "6. Прогон VULNERABLE: Gateway 8081 ведёт в vulnerable Shop"
+open_run VULNERABLE
+call POST "$GATEWAY_VULNERABLE/auth/register" \
+  "{\"login\":\"$login\",\"password\":\"$password\",\"name\":\"Demo\",\"email\":\"$login@example.com\"}"
+expect 201 "Регистрация того же логина: у vulnerable своя БД"
+vulnerable_user_id=$(field id)
+call POST "$GATEWAY_VULNERABLE/auth/login" "{\"login\":\"$login\",\"password\":\"$password\"}"
+expect 200 "Вход в vulnerable Shop"
+vulnerable_token=$(field accessToken)
+call GET "$GATEWAY_VULNERABLE/users/$vulnerable_user_id" "" "Bearer $vulnerable_token"
+expect 200 "Профиль через 8081"
+vulnerable_rid=$rid
+call GET "$GATEWAY_VULNERABLE/users/$vulnerable_user_id" "" "Bearer $token"
+expect 401 "Токен protected Shop отклоняет сам vulnerable Shop"
+docker compose exec -T lab-gateway grep "\"requestId\":\"$rid\"" /app/logs/decisions.jsonl \
+  | sed 's/.*"policyId":"\([a-z.-]*\)".*"decision":"\([A-Z]*\)","reason":"\([A-Z_]*\)".*/   \1 \2 \3/'
+close_run VULNERABLE
+shop_record VULNERABLE "$vulnerable_rid"
+
+step "7. Сквозной X-Request-Id: access-логи Gateway и Shop одного запроса на каждом маршруте"
 docker compose logs --no-color --no-log-prefix lab-gateway shop-protected \
   | grep "\"trace_id\":\"$profile_rid\"" | grep '"http_request"' | cut -c1-260
 docker compose logs --no-color --no-log-prefix lab-gateway shop-vulnerable \
@@ -187,17 +232,14 @@ docker compose logs --no-color --no-log-prefix lab-gateway shop-vulnerable \
 [ "$(docker compose logs --no-color --no-log-prefix shop-vulnerable | grep "\"trace_id\":\"$vulnerable_rid\"" | grep -c '"http_request"')" = 1 ] \
   || fail "vulnerable Shop не записал запрос с X-Request-Id=$vulnerable_rid"
 
-step "6. Маскирование: пароль без кавычек в битом JSON не попадает в лог Shop"
-call POST "$GATEWAY_PROTECTED/auth/login" "{\"login\":\"$login\",\"password\":${password}Unquoted}"
-expect 400 "Битый JSON"
-docker compose logs --no-color --no-log-prefix shop-protected | grep "requestId=$rid" | cut -c1-260
-
-step "7. Границы сети: Shop доступны только через Gateway"
+step "8. Границы сети: Shop доступны только через Gateway, Runtime API только с токеном"
 probe() { docker run --rm --network "$TRAFFIC" "$CURL_IMAGE" -s -o /dev/null -w '%{http_code}' --max-time 3 "$1" || true; }
 for target in http://lab-gateway:8081/health http://lab-gateway:8082/health; do
   [ "$(probe "$target")" = 200 ] || fail "Gateway недоступен из lab-traffic: $target"
   echo "   OK   lab-traffic -> $target: 200"
 done
+[ "$(probe "$GATEWAY_RUNTIME/runs/$RUN_PROTECTED")" = 401 ] || fail "Runtime API Gateway доступен без токена"
+echo "   OK   lab-traffic -> Runtime API Gateway без токена: 401"
 for target in http://shop-vulnerable:8080/health http://shop-protected:8080/health; do
   code=$(probe "$target")
   [ "$code" = 000 ] || fail "Shop доступен из lab-traffic напрямую: $target -> $code"
@@ -207,17 +249,6 @@ published=$(docker ps --filter "label=com.docker.compose.project=$project" \
   --format '{{.Label "com.docker.compose.service"}} {{.Ports}}' | grep -e '->' | cut -d' ' -f1 | sort | tr '\n' ' ')
 [ "$published" = "lab-control " ] || fail "На хост опубликованы порты не только Control: $published"
 echo "   OK   на хост опубликован только lab-control"
-
-step "8. Закрытие прогонов Shop и проверка доставки AccessLog в Detector"
-for mode in PROTECTED VULNERABLE; do
-  close_run "$mode"
-  if [ "$mode" = PROTECTED ]; then id=$profile_rid; else id=$vulnerable_rid; fi
-  service "$INGEST" LAB_DETECTOR_CONTROL_TOKEN GET \
-    "$DETECTOR/events?runId=$(run_of "$mode")&producer=SHOP&requestId=$id"
-  printf '%s' "$body" | grep -q "\"requestId\":\"$id\"" || fail "Detector не сохранил AccessLog Shop $mode: $body"
-  echo "   OK   $mode: Shop CLOSED, lastSequence=$closed_sequence, Detector сохранил запись requestId=$id"
-done
-OPENED=""
 
 step "9. Detector: 12 неудачных входов с одного IP за минуту дают инцидент CS-01"
 LAB_DETECTOR_CONTROL_TOKEN=$(env_value LAB_DETECTOR_CONTROL_TOKEN) \

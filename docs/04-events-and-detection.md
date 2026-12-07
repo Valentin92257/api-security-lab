@@ -48,6 +48,7 @@ Gateway и оба Shop пишут отдельный operational-журнал `d
 | Проверка | Где | ALLOW / BLOCK |
 |---|---|---|
 | `http.request-id` | Gateway и оба Shop | `VALID_REQUEST_ID` / `INVALID_REQUEST_ID` |
+| `gateway.runtime` | Gateway | `RUN_OPEN` (или `RUN_NOT_REQUIRED` без обязательного прогона) / `RUN_NOT_OPEN`, `ROUTE_NOT_IN_RUN` |
 | `gateway.route` | Gateway | `VULNERABLE_ROUTE` (8081) или `PROTECTED_ROUTE` (8082) / - |
 | `gateway.request-size` | Gateway | `WITHIN_REQUEST_LIMIT` / `REQUEST_LIMIT_EXCEEDED` |
 | `gateway.jwt` (SECURITY) | Gateway, listener 8082 | `VALID_TOKEN` или `PUBLIC_ROUTE` / причина из README, например `TOKEN_EXPIRED`, `INVALID_SIGNATURE` |
