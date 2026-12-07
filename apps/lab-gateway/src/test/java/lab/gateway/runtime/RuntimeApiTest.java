@@ -24,6 +24,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.core.FileAppender;
 import com.sun.net.httpserver.HttpServer;
+import lab.gateway.detector.FakeDetector;
 import lab.gateway.jwt.TestJwt;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
@@ -54,6 +55,7 @@ class RuntimeApiTest {
     private static final AtomicReference<CountDownLatch> ENTERED = new AtomicReference<>(new CountDownLatch(0));
     private static final ExecutorService EXECUTOR = Executors.newVirtualThreadPerTaskExecutor();
     private static final HttpServer UPSTREAM = startUpstream();
+    private static final FakeDetector DETECTOR = new FakeDetector();
 
     @LocalServerPort
     private int mainPort;
@@ -69,6 +71,7 @@ class RuntimeApiTest {
         String origin = "http://127.0.0.1:" + UPSTREAM.getAddress().getPort();
         registry.add("lab.gateway.proxy.vulnerable-upstream", () -> origin);
         registry.add("lab.gateway.proxy.protected-upstream", () -> origin);
+        registry.add("lab.gateway.detector.url", DETECTOR::url);
     }
 
     @BeforeEach
@@ -88,6 +91,7 @@ class RuntimeApiTest {
     @AfterAll
     static void stopUpstream() {
         UPSTREAM.stop(0);
+        DETECTOR.close();
         EXECUTOR.close();
     }
 
@@ -129,9 +133,9 @@ class RuntimeApiTest {
         assertDecision(otherRoute, "BLOCK", "ROUTE_NOT_IN_RUN");
         assertThat(CALLS.get()).isEqualTo(1);
 
-        JsonNode closed = assertStatus(runtime("POST", runId + "/close", null, TOKEN), 200, "CLOSED", 0);
+        JsonNode closed = assertStatus(runtime("POST", runId + "/close", null, TOKEN), 200, "CLOSED", 1);
         assertThat(closed.get("instanceId").asString()).isEqualTo(instanceId);
-        assertStatus(runtime("POST", runId + "/close", null, TOKEN), 200, "CLOSED", 0);
+        assertStatus(runtime("POST", runId + "/close", null, TOKEN), 200, "CLOSED", 1);
         assertProblem(runtime("POST", runId + "/open", null, TOKEN), 409, "CONFLICT");
         assertProblem(business(protectedPort(), UUID.randomUUID().toString()), 503, "UNAVAILABLE");
         assertThat(CALLS.get()).isEqualTo(1);
@@ -140,7 +144,7 @@ class RuntimeApiTest {
         assertStatus(runtime("PUT", next.toString(), setup("VULNERABLE"), TOKEN), 201, "PREPARED", 0);
         assertStatus(runtime("POST", next + "/open", null, TOKEN), 200, "OPEN", 0);
         assertThat(business(mainPort, UUID.randomUUID().toString()).statusCode()).isEqualTo(200);
-        assertStatus(runtime("POST", next + "/close", null, TOKEN), 200, "CLOSED", 0);
+        assertStatus(runtime("POST", next + "/close", null, TOKEN), 200, "CLOSED", 1);
     }
 
     @Test
@@ -160,7 +164,7 @@ class RuntimeApiTest {
 
         RELEASE.get().countDown();
         assertThat(slow.get(5, TimeUnit.SECONDS).statusCode()).isEqualTo(200);
-        assertStatus(runtime("POST", runId + "/close", null, TOKEN), 200, "CLOSED", 0);
+        assertStatus(runtime("POST", runId + "/close", null, TOKEN), 200, "CLOSED", 1);
         assertThat(CALLS.get()).isEqualTo(1);
     }
 
