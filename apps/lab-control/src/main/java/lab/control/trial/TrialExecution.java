@@ -394,7 +394,11 @@ public class TrialExecution {
 
         private void requireState(RuntimeStatus status, RuntimeStatus.StateEnum expected) {
             if (!Objects.equals(instanceId, status.getInstanceId()) || status.getState() != expected) {
-                throw new RunFailed(endpoint.service() + " не подтвердил состояние " + expected);
+                String message = endpoint.service() + " не подтвердил состояние " + expected;
+                if (status.getState() == RuntimeStatus.StateEnum.ERROR && status.getError() != null) {
+                    message += ", ERROR: " + status.getError();
+                }
+                throw new RunFailed(message.length() <= 500 ? message : message.substring(0, 500));
             }
         }
     }

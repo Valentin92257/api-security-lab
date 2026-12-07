@@ -468,6 +468,17 @@ Gateway, Runtime API Gateway и обоих Shop и доставку их access-
 После рестарта незавершённый trial становится INCONCLUSIVE, ключ и занятый слот сохраняются.
 Следующий запуск разрешён после сохранения результата и подтверждения безопасной очистки.
 
+Если trial завершился с `cleanupSafe=false` (Gateway или Shop не подтвердили закрытие прогона, например из-за
+сбоя доставки логов в Detector, или Control перезапустился), слот остаётся занятым и новый trial получает 409.
+Причина видна в поле `error` trial. Чтобы разблокировать стенд, перезапусти Gateway и оба Shop: это сбрасывает их
+прогоны и обрывает запросы в работе. Затем освободи слот; следующий trial заново загрузит фикстуры:
+
+```sh
+docker compose restart lab-gateway shop-vulnerable shop-protected
+docker compose exec -T db sh -c 'psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d lab_control \
+  -c "UPDATE control.execution_slot SET trial_id = NULL WHERE id = 1"'
+```
+
 Для интеграционных тестов нужны Java 25, Maven и Docker:
 
 ```sh
