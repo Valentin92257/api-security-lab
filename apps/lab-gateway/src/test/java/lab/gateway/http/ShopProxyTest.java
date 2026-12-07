@@ -53,12 +53,13 @@ import static org.assertj.core.api.Assertions.assertThat;
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
         properties = {"lab.gateway.additional-port=0", "lab.gateway.proxy.timeout=1s",
                 "lab.gateway.proxy.connect-timeout=500ms", "lab.gateway.proxy.max-body-bytes=1024"})
-class ProtectedProxyTest {
+class ShopProxyTest {
     private static final AtomicInteger CALLS = new AtomicInteger();
     private static final AtomicReference<Received> RECEIVED = new AtomicReference<>();
     private static final AtomicReference<CountDownLatch> RELEASE = new AtomicReference<>(new CountDownLatch(0));
     private static final ExecutorService EXECUTOR = Executors.newVirtualThreadPerTaskExecutor();
-    private static final HttpServer UPSTREAM = startUpstream();
+    private static final HttpServer UPSTREAM = startUpstream("protected");
+    private static final HttpServer VULNERABLE_UPSTREAM = startUpstream("vulnerable");
     private final BlockingQueue<ILoggingEvent> logs = new LinkedBlockingQueue<>();
     private final Logger logger = (Logger) LoggerFactory.getLogger("lab.access");
     private AppenderBase<ILoggingEvent> appender;
@@ -73,7 +74,10 @@ class ProtectedProxyTest {
 
     @DynamicPropertySource
     static void upstream(DynamicPropertyRegistry registry) {
-        registry.add("lab.gateway.proxy.upstream", () -> "http://127.0.0.1:" + UPSTREAM.getAddress().getPort());
+        registry.add("lab.gateway.proxy.protected-upstream",
+                () -> "http://127.0.0.1:" + UPSTREAM.getAddress().getPort());
+        registry.add("lab.gateway.proxy.vulnerable-upstream",
+                () -> "http://127.0.0.1:" + VULNERABLE_UPSTREAM.getAddress().getPort());
     }
 
     @BeforeEach
@@ -106,6 +110,7 @@ class ProtectedProxyTest {
     @AfterAll
     static void stopUpstream() {
         UPSTREAM.stop(0);
+        VULNERABLE_UPSTREAM.stop(0);
         EXECUTOR.close();
     }
 
@@ -127,6 +132,7 @@ class ProtectedProxyTest {
         assertThat(response.headers().allValues("Set-Cookie")).hasSize(2);
         assertThat(response.headers().firstValue("X-Upstream-Hop")).isEmpty();
         Received received = RECEIVED.get();
+        assertThat(received.upstream()).isEqualTo("protected");
         assertThat(received.method()).isEqualTo(method);
         assertThat(received.uri()).isEqualTo("/api/v1/echo?q=a%2Bb&q=c&token=query-secret");
         assertThat(received.body()).isEqualTo(body);
@@ -200,15 +206,39 @@ class ProtectedProxyTest {
     }
 
     @Test
-    void doesNotRouteProtectedRequestsOnTheVulnerableListener() throws Exception {
+    void routesTheMainListenerToTheVulnerableShopWithoutGatewayJwt() throws Exception {
         String id = UUID.randomUUID().toString();
-        var response = send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + mainPort + "/api/v1/echo"))
-                .header("X-Request-Id", id).GET().build());
-        assertThat(response.statusCode()).isEqualTo(404);
-        assertThat(CALLS.get()).isZero();
-        assertLog(id, "GET", "/api/v1/echo", 404);
-        assertDecision(id, "gateway.route", "BLOCK", "ROUTE_NOT_CONFIGURED");
+        byte[] body = "{\"orderId\":7}".getBytes(StandardCharsets.UTF_8);
+        var response = send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + mainPort + "/api/v1/echo?q=1"))
+                .timeout(Duration.ofSeconds(5))
+                .header("X-Request-Id", id)
+                .header("Authorization", "Bearer not-checked-by-gateway")
+                .POST(HttpRequest.BodyPublishers.ofByteArray(body)).build());
+        assertThat(response.statusCode()).isEqualTo(201);
+        assertThat(response.headers().firstValue("X-Request-Id")).contains(id);
+        assertThat(response.body()).isEqualTo(body);
+        Received received = RECEIVED.get();
+        assertThat(received.upstream()).isEqualTo("vulnerable");
+        assertThat(received.uri()).isEqualTo("/api/v1/echo?q=1");
+        assertThat(received.requestId()).isEqualTo(id);
+        assertThat(received.authorization()).isEqualTo("Bearer not-checked-by-gateway");
+        assertThat(CALLS.get()).isEqualTo(1);
+        assertLog(id, "POST", "/api/v1/echo", 201, ShopRoute.VULNERABLE);
         assertThat(decisions(id, "gateway.jwt")).isEmpty();
+    }
+
+    @Test
+    void keepsEachListenerOnItsOwnShop() throws Exception {
+        send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + mainPort + "/api/v1/echo"))
+                .header("X-Request-Id", UUID.randomUUID().toString()).GET().build());
+        assertThat(RECEIVED.get().upstream()).isEqualTo("vulnerable");
+        send(request("/api/v1/echo", UUID.randomUUID().toString()).GET().build());
+        assertThat(RECEIVED.get().upstream()).isEqualTo("protected");
+        send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + mainPort + "/api/v1/echo?route=protected"))
+                .header("X-Request-Id", UUID.randomUUID().toString())
+                .header("X-Forwarded-Host", "shop-protected").GET().build());
+        assertThat(RECEIVED.get().upstream()).isEqualTo("vulnerable");
+        assertThat(CALLS.get()).isEqualTo(3);
     }
 
     @ParameterizedTest(name = "{0}")
@@ -335,6 +365,10 @@ class ProtectedProxyTest {
     }
 
     private void assertLog(String id, String method, String path, int status) throws Exception {
+        assertLog(id, method, path, status, ShopRoute.PROTECTED);
+    }
+
+    private void assertLog(String id, String method, String path, int status, ShopRoute route) throws Exception {
         ILoggingEvent event = logs.poll(2, TimeUnit.SECONDS);
         assertThat(event).isNotNull();
         assertThat(event.getMDCPropertyMap()).containsEntry("trace_id", id);
@@ -359,7 +393,7 @@ class ProtectedProxyTest {
         assertDecision(id, "http.request-id", status == 400 ? "BLOCK" : "ALLOW",
                 status == 400 ? "INVALID_REQUEST_ID" : "VALID_REQUEST_ID");
         if (status == 201 || status == 429 || status >= 500) {
-            assertDecision(id, "gateway.route", "ALLOW", "ROUTE_CONFIGURED");
+            assertDecision(id, "gateway.route", "ALLOW", route.name() + "_ROUTE");
             assertDecision(id, "gateway.request-size", "ALLOW", "WITHIN_REQUEST_LIMIT");
         }
     }
@@ -393,7 +427,7 @@ class ProtectedProxyTest {
         return Path.of(((FileAppender<?>) decisionLogger.getAppender("DECISIONS")).getFile());
     }
 
-    private static HttpServer startUpstream() {
+    private static HttpServer startUpstream(String name) {
         try {
             var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
             server.setExecutor(EXECUTOR);
@@ -401,7 +435,7 @@ class ProtectedProxyTest {
                 CALLS.incrementAndGet();
                 byte[] body = exchange.getRequestBody().readAllBytes();
                 var headers = exchange.getRequestHeaders();
-                RECEIVED.set(new Received(exchange.getRequestMethod(), exchange.getRequestURI().toString(), body,
+                RECEIVED.set(new Received(name, exchange.getRequestMethod(), exchange.getRequestURI().toString(), body,
                         headers.getFirst("X-Request-Id"), headers.getFirst("Authorization"),
                         headers.getFirst("Idempotency-Key")));
                 try (exchange) {
@@ -458,7 +492,7 @@ class ProtectedProxyTest {
         }
     }
 
-    private record Received(String method, String uri, byte[] body, String requestId,
+    private record Received(String upstream, String method, String uri, byte[] body, String requestId,
                             String authorization, String idempotencyKey) {
     }
 }
