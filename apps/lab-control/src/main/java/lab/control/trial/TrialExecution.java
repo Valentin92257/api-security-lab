@@ -1,0 +1,425 @@
+package lab.control.trial;
+
+import java.time.Duration;
+import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicReference;
+
+import jakarta.annotation.PreDestroy;
+import lab.contracts.detector.model.AnalysisStatus;
+import lab.contracts.detector.model.FinishAnalysisRequest;
+import lab.contracts.detector.model.Incident;
+import lab.contracts.runtime.model.RunSetup;
+import lab.contracts.runtime.model.RuntimeStatus;
+import lab.control.fixture.PreparedFixture;
+import lab.control.fixture.ShopFixtureManager;
+import lab.control.fixture.ShopTarget;
+import lab.control.fixture.model.FixtureProduct;
+import lab.control.fixture.model.FixtureUserRole;
+import lab.control.result.StepResultRepository;
+import lab.control.runner.BenignSession;
+import lab.control.runner.BenignUserScenario;
+import lab.control.runner.GatewayTarget;
+import lab.control.runner.RunHandle;
+import lab.control.runner.RunOutcome;
+import lab.control.runner.RunResult;
+import lab.control.runner.ScenarioRunner;
+import lab.control.runner.StepResult;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Component;
+
+@Component
+public class TrialExecution {
+    private static final Logger LOG = LoggerFactory.getLogger(TrialExecution.class);
+    private static final Duration FINALIZATION_TIMEOUT = Duration.ofSeconds(30);
+    private static final List<ShopTarget> TARGETS = List.of(ShopTarget.VULNERABLE, ShopTarget.PROTECTED);
+
+    private final TrialRepository trials;
+    private final StepResultRepository steps;
+    private final ShopFixtureManager fixtures;
+    private final ScenarioRunner runner;
+    private final BenignUserScenario scenario;
+    private final TrialEndpoints endpoints;
+    private final Duration runTimeout;
+    private final ExecutorService executor = Executors.newSingleThreadExecutor(
+            Thread.ofPlatform().name("trial-execution").daemon(true).factory());
+    private final Map<UUID, RunHandle> handles = new ConcurrentHashMap<>();
+
+    TrialExecution(TrialRepository trials, StepResultRepository steps, ShopFixtureManager fixtures,
+                   ScenarioRunner runner, BenignUserScenario scenario, TrialEndpoints endpoints,
+                   @Value("${lab.runner.run-timeout:PT5M}") Duration runTimeout) {
+        this.trials = trials;
+        this.steps = steps;
+        this.fixtures = fixtures;
+        this.runner = runner;
+        this.scenario = scenario;
+        this.endpoints = endpoints;
+        this.runTimeout = runTimeout;
+    }
+
+    public void start(TrialSnapshot trial) {
+        executor.execute(() -> execute(trial));
+    }
+
+    public void cancel(UUID trialId) {
+        RunHandle handle = handles.get(trialId);
+        if (handle != null) {
+            handle.cancel();
+        }
+    }
+
+    private void execute(TrialSnapshot trial) {
+        List<FinishedRun> reports = new ArrayList<>(TARGETS.size());
+        TrialState state = TrialState.COMPLETED;
+        String error = null;
+        boolean cleanupSafe = true;
+        try {
+            checkCancellation(trial.id());
+            endpoints.requireCredentials();
+            var fixture = fixtures.prepare(fixtures.generate(trial.seed(), trial.createdAt().toInstant()));
+            var sessions = sessions(trial.families().size(), fixture);
+            long planned = sessions.stream().mapToLong(session -> session.actions().size()).sum() * TARGETS.size();
+            long finished = 0;
+            for (ShopTarget target : TARGETS) {
+                checkCancellation(trial.id());
+                var run = executeRun(trial, target, fixture, sessions, planned, finished);
+                reports.add(run);
+                finished += run.finished();
+                trials.progress(trial.id(), TrialState.FINALIZING, planned, finished);
+                cleanupSafe = run.cleanupSafe();
+                if (run.state() != TrialState.COMPLETED) {
+                    state = run.state();
+                    error = run.error();
+                    break;
+                }
+            }
+        } catch (TrialCancelled cancelled) {
+            state = TrialState.CANCELLED;
+        } catch (TrialEndpoints.MissingCredentials failure) {
+            state = TrialState.FAILED;
+            error = failure.getMessage();
+        } catch (RuntimeException failure) {
+            LOG.error("Не удалось выполнить испытание {}", trial.id(), failure);
+            state = TrialState.INCONCLUSIVE;
+            error = "Не удалось выполнить испытание";
+            cleanupSafe = false;
+        }
+        try {
+            trials.finish(BenignTrialReport.trial(trial, state, reports), cleanupSafe, error);
+        } catch (RuntimeException failure) {
+            LOG.error("Не удалось сохранить результат испытания {}", trial.id(), failure);
+            trials.markInterrupted(trial.id());
+        }
+    }
+
+    private FinishedRun executeRun(TrialSnapshot trial, ShopTarget target, PreparedFixture fixture,
+                                   List<BenignSession> sessions, long planned, long finished) {
+        UUID runId = UUID.randomUUID();
+        var gateway = new RunRuntime(endpoints.gateway(runId));
+        var shop = new RunRuntime(endpoints.shop(target, runId));
+        var gatewayTarget = GatewayTarget.valueOf(target.name());
+        var setup = new RunSetup(RunSetup.ModeEnum.valueOf(target.name()),
+                utc(fixture.manifest().businessTimeBase()), utc(Instant.now().plus(runTimeout).plus(FINALIZATION_TIMEOUT)));
+        var evidence = new AtomicReference<List<BenignUserScenario.SessionEvidence>>(List.of());
+        TrialState state = TrialState.COMPLETED;
+        String error = null;
+        UUID detectorInstance = null;
+        boolean runnerStopped = true;
+        try {
+            trials.progress(trial.id(), TrialState.PREPARING, planned, finished);
+            gateway.prepare(setup);
+            shop.prepare(setup);
+            checkCancellation(trial.id());
+            fixtures.load(target, fixture);
+            AnalysisStatus analysis = endpoints.prepareAnalysis(runId);
+            if (analysis.getState() != AnalysisStatus.StateEnum.ACCEPTING) {
+                throw new RunFailed("Detector не принял новый прогон");
+            }
+            detectorInstance = analysis.getInstanceId();
+            checkCancellation(trial.id());
+            shop.open();
+            gateway.open();
+            trials.progress(trial.id(), TrialState.RUNNING, planned, finished);
+            RunResult result = run(trial.id(), runId, gatewayTarget, sessions, evidence);
+            if (result.outcome() == RunOutcome.CANCELLED || trials.cancellationRequested(trial.id())) {
+                state = TrialState.CANCELLED;
+            } else if (result.outcome() != RunOutcome.COMPLETED || result.startedSteps() != result.steps().size()) {
+                state = TrialState.INCONCLUSIVE;
+                error = "Выполнение прогона прервано";
+            } else if (!successful(sessions, evidence.get())) {
+                state = TrialState.FAILED;
+                error = "Обычная сессия завершилась с ошибкой";
+            }
+        } catch (TrialCancelled cancelled) {
+            state = TrialState.CANCELLED;
+        } catch (RunnerNotStopped failure) {
+            runnerStopped = false;
+            state = TrialState.INCONCLUSIVE;
+            error = failure.getMessage();
+        } catch (TrialEndpoints.CallFailed | RunFailed failure) {
+            state = TrialState.INCONCLUSIVE;
+            error = failure.getMessage();
+        } catch (RuntimeException failure) {
+            LOG.error("Ошибка прогона {} испытания {}", runId, trial.id(), failure);
+            state = TrialState.INCONCLUSIVE;
+            error = "Ошибка подготовки или выполнения прогона";
+        }
+
+        try {
+            trials.progress(trial.id(), TrialState.FINALIZING, planned, finished);
+        } catch (RuntimeException failure) {
+            LOG.error("Не удалось сохранить состояние прогона {}", runId, failure);
+            state = TrialState.INCONCLUSIVE;
+            error = "Не удалось сохранить состояние прогона";
+        }
+        var closeDeadline = Instant.now().plus(FINALIZATION_TIMEOUT);
+        boolean cleanupSafe = runnerStopped;
+        List<Incident> incidents = null;
+        Integer gatewaySequence = null;
+        Integer shopSequence = null;
+        try {
+            gatewaySequence = gateway.closeAndWait(closeDeadline);
+        } catch (TrialEndpoints.CallFailed | RunFailed failure) {
+            cleanupSafe = false;
+            error = failure.getMessage();
+        }
+        try {
+            shopSequence = shop.closeAndWait(closeDeadline);
+        } catch (TrialEndpoints.CallFailed | RunFailed failure) {
+            cleanupSafe = false;
+            if (error == null) {
+                error = failure.getMessage();
+            }
+        }
+        if (!cleanupSafe) {
+            state = TrialState.INCONCLUSIVE;
+        }
+
+        List<StepResult> saved = steps.findByRun(trial.id(), runId, gatewayTarget);
+        if (detectorInstance != null && gatewaySequence != null && shopSequence != null) {
+            try {
+                incidents = finishAnalysis(runId, detectorInstance, gatewaySequence, shopSequence, saved);
+            } catch (TrialEndpoints.CallFailed | RunFailed failure) {
+                state = TrialState.INCONCLUSIVE;
+                if (error == null) {
+                    error = failure.getMessage();
+                }
+            }
+        }
+
+        return new FinishedRun(runId, target, state, evidence.get(), incidents, error, saved.size(), cleanupSafe);
+    }
+
+    private RunResult run(UUID trialId, UUID runId, GatewayTarget target, List<BenignSession> sessions,
+                          AtomicReference<List<BenignUserScenario.SessionEvidence>> evidence) {
+        checkCancellation(trialId);
+        var handle = runner.start(trialId, runId, context -> evidence.set(scenario.run(context, target, sessions)));
+        handles.put(trialId, handle);
+        try {
+            try {
+                if (trials.cancellationRequested(trialId)) {
+                    handle.cancel();
+                }
+            } catch (RuntimeException failure) {
+                handle.cancel();
+                throw new RunnerNotStopped("Не удалось проверить отмену прогона");
+            }
+            return handle.completion().toCompletableFuture()
+                    .get(runTimeout.plus(FINALIZATION_TIMEOUT).toMillis(), TimeUnit.MILLISECONDS);
+        } catch (InterruptedException interrupted) {
+            handle.cancel();
+            Thread.currentThread().interrupt();
+            throw new RunnerNotStopped("Ожидание исполнителя прервано");
+        } catch (TimeoutException | ExecutionException failure) {
+            handle.cancel();
+            throw new RunnerNotStopped("Исполнитель не подтвердил завершение прогона");
+        } finally {
+            handles.remove(trialId, handle);
+        }
+    }
+
+    private List<Incident> finishAnalysis(UUID runId, UUID instanceId, int gatewaySequence, int shopSequence,
+                                         List<StepResult> saved) {
+        Instant deadline = Instant.now().plus(FINALIZATION_TIMEOUT);
+        AnalysisStatus status = endpoints.finishAnalysis(runId,
+                new FinishAnalysisRequest(gatewaySequence, shopSequence, utc(deadline)));
+        while (true) {
+            if (!instanceId.equals(status.getInstanceId())) {
+                throw new RunFailed("Detector перезапустился во время прогона");
+            }
+            if (status.getState() == AnalysisStatus.StateEnum.COMPLETED) {
+                break;
+            }
+            if (status.getState() == AnalysisStatus.StateEnum.FAILED) {
+                throw new RunFailed("Detector не завершил анализ");
+            }
+            pause(deadline, "Истёк срок завершения анализа Detector");
+            status = endpoints.analysisStatus(runId);
+        }
+
+        Set<UUID> observed = status.getObservedRequestIds();
+        if (observed == null || saved.stream().filter(step -> step.status() != null)
+                .anyMatch(step -> !observed.contains(step.requestId()))) {
+            throw new RunFailed("В Detector отсутствуют записи о завершённых HTTP-запросах");
+        }
+
+        List<Incident> incidents = new ArrayList<>();
+        long total;
+        do {
+            if (!Instant.now().isBefore(deadline)) {
+                throw new RunFailed("Истёк срок чтения итоговых инцидентов");
+            }
+            var page = endpoints.incidents(runId, incidents.size());
+            total = page.getTotal();
+            if (total > 10000 || (page.getItems().isEmpty() && total > incidents.size())) {
+                throw new RunFailed("Некорректная страница итоговых инцидентов");
+            }
+            incidents.addAll(page.getItems());
+        } while (incidents.size() < total);
+        if (!instanceId.equals(endpoints.analysisStatus(runId).getInstanceId())) {
+            throw new RunFailed("Detector перезапустился при чтении итоговых инцидентов");
+        }
+        return List.copyOf(incidents);
+    }
+
+    private void checkCancellation(UUID trialId) {
+        if (trials.cancellationRequested(trialId)) {
+            throw new TrialCancelled();
+        }
+    }
+
+    private static List<BenignSession> sessions(int count, PreparedFixture fixture) {
+        var user = fixture.manifest().usersByRole(FixtureUserRole.EMPTY_CART_USER).getFirst();
+        var product = fixture.manifest().products().stream().filter(FixtureProduct::published).findFirst().orElseThrow();
+        List<BenignSession> plan = new ArrayList<>(count);
+        for (int i = 0; i < count; i++) {
+            plan.add(BenignSession.shopper("198.51.100." + (i + 1), user.login(), user.password(), "", product.id(), 1));
+        }
+        return List.copyOf(plan);
+    }
+
+    private static boolean successful(List<BenignSession> sessions, List<BenignUserScenario.SessionEvidence> evidence) {
+        return sessions.size() == evidence.size() && evidence.stream().allMatch(BenignTrialReport::successful);
+    }
+
+    private static OffsetDateTime utc(Instant instant) {
+        return instant.atOffset(ZoneOffset.UTC);
+    }
+
+    private static void pause(Instant deadline, String message) {
+        Duration remaining = Duration.between(Instant.now(), deadline);
+        if (remaining.isNegative() || remaining.isZero()) {
+            throw new RunFailed(message);
+        }
+        try {
+            Thread.sleep(Math.min(250, Math.max(1, remaining.toMillis())));
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new RunFailed("Ожидание завершения прогона прервано");
+        }
+    }
+
+    @PreDestroy
+    void stop() {
+        handles.values().forEach(RunHandle::cancel);
+        executor.shutdownNow();
+        try {
+            executor.awaitTermination(8, TimeUnit.SECONDS);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private static final class RunRuntime {
+        private final TrialEndpoints.Runtime endpoint;
+        private UUID instanceId;
+        private boolean attempted;
+
+        RunRuntime(TrialEndpoints.Runtime endpoint) {
+            this.endpoint = endpoint;
+        }
+
+        void prepare(RunSetup setup) {
+            attempted = true;
+            RuntimeStatus reply;
+            try {
+                reply = endpoint.prepare(setup);
+            } catch (TrialEndpoints.CallFailed failure) {
+                attempted = failure.mayHaveReachedService();
+                throw failure;
+            }
+            instanceId = reply.getInstanceId();
+            requireState(reply, RuntimeStatus.StateEnum.PREPARED);
+        }
+
+        void open() {
+            requireState(endpoint.open(), RuntimeStatus.StateEnum.OPEN);
+        }
+
+        int closeAndWait(Instant deadline) {
+            if (!attempted) {
+                return 0;
+            }
+            RuntimeStatus status = endpoint.closeRun();
+            if (instanceId == null) {
+                instanceId = status.getInstanceId();
+            }
+            while (true) {
+                if (!instanceId.equals(status.getInstanceId())) {
+                    throw new RunFailed(endpoint.service() + " перезапустился во время прогона");
+                }
+                if (status.getState() == RuntimeStatus.StateEnum.CLOSED) {
+                    return status.getLastSequence();
+                }
+                requireState(status, RuntimeStatus.StateEnum.CLOSING);
+                pause(deadline, endpoint.service() + " не подтвердил закрытие прогона");
+                status = endpoint.status();
+            }
+        }
+
+        private void requireState(RuntimeStatus status, RuntimeStatus.StateEnum expected) {
+            if (!Objects.equals(instanceId, status.getInstanceId()) || status.getState() != expected) {
+                String message = endpoint.service() + " не подтвердил состояние " + expected;
+                if (status.getState() == RuntimeStatus.StateEnum.ERROR && status.getError() != null) {
+                    message += ", ERROR: " + status.getError();
+                }
+                throw new RunFailed(message.length() <= 500 ? message : message.substring(0, 500));
+            }
+        }
+    }
+
+    record FinishedRun(UUID id, ShopTarget target, TrialState state,
+                       List<BenignUserScenario.SessionEvidence> sessions, List<Incident> incidents,
+                       String error, int finished, boolean cleanupSafe) {
+    }
+
+    private static final class TrialCancelled extends RuntimeException {
+    }
+
+    private static final class RunnerNotStopped extends RuntimeException {
+        RunnerNotStopped(String message) {
+            super(message);
+        }
+    }
+
+    private static final class RunFailed extends RuntimeException {
+        RunFailed(String message) {
+            super(message);
+        }
+    }
+}

@@ -14,6 +14,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
+import lab.control.trial.TrialExecution;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -26,6 +27,7 @@ import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
@@ -33,6 +35,8 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.verify;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
         properties = "lab.control.operator-token=integration-token")
@@ -58,6 +62,9 @@ class ControlApiIntegrationTest {
     @Autowired
     private JdbcClient runtime;
 
+    @MockitoBean
+    private TrialExecution execution;
+
     @DynamicPropertySource
     static void database(DynamicPropertyRegistry properties) {
         properties.add("spring.datasource.url", POSTGRES::getJdbcUrl);
@@ -66,7 +73,7 @@ class ControlApiIntegrationTest {
 
     @BeforeEach
     void emptyDatabase() {
-        admin.sql("TRUNCATE control.bola_assessments, control.step_results, control.execution_slot, control.trials").update();
+        admin.sql("TRUNCATE control.trial_reports, control.bola_assessments, control.step_results, control.execution_slot, control.trials").update();
         admin.sql("INSERT INTO control.execution_slot (id) VALUES (1)").update();
     }
 
@@ -96,7 +103,8 @@ class ControlApiIntegrationTest {
         assertThat(body(get("/scenarios")).size()).isEqualTo(5);
         assertThat(get("/trials/" + id + "/report").statusCode()).isEqualTo(409);
         assertThat(send("POST", "/trials/" + id + "/cancel", null, "integration-token", "").statusCode())
-                .isEqualTo(503);
+                .isEqualTo(202);
+        verify(execution).cancel(UUID.fromString(id));
     }
 
     @Test
@@ -112,6 +120,7 @@ class ControlApiIntegrationTest {
                 .statusCode()).isEqualTo(409);
         assertThat(post(UUID.randomUUID(), original).statusCode()).isEqualTo(409);
         assertThat(admin.sql("SELECT count(*) FROM control.trials").query(Long.class).single()).isEqualTo(1);
+        verify(execution).start(any());
     }
 
     @Test

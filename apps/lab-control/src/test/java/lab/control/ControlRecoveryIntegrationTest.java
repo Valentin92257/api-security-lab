@@ -5,12 +5,17 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.util.List;
 import java.util.UUID;
 
+import lab.control.trial.TrialRepository;
+import lab.control.trial.TrialSnapshot;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
@@ -31,13 +36,13 @@ class ControlRecoveryIntegrationTest {
     void restartPreservesTrialAndKeyAndBlocksUnsafeNewTrial() throws Exception {
         ControlTestDatabase.migrate(POSTGRES);
         UUID key = UUID.randomUUID();
-        JsonNode original;
+        TrialSnapshot original;
         try (var client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build()) {
             try (var application = startControl()) {
-                var created = post(application, client, key);
-                assertThat(created.statusCode()).isEqualTo(202);
-                original = JSON.readTree(created.body());
-                assertThat(original.get("state").asString()).isEqualTo("PREPARING");
+                var repository = application.getBean(TrialRepository.class);
+                var transaction = new TransactionTemplate(application.getBean(PlatformTransactionManager.class));
+                original = transaction.execute(status -> repository.insert(UUID.randomUUID(), List.of("BOLA"), 42, key, null));
+                assertThat(original.state()).isEqualTo("PREPARING");
             }
             try (var application = startControl()) {
                 assertThat(application.getBean(JdbcClient.class).sql("SELECT current_user")
@@ -45,8 +50,8 @@ class ControlRecoveryIntegrationTest {
                 var repeated = post(application, client, key);
                 assertThat(repeated.statusCode()).isEqualTo(200);
                 JsonNode recovered = JSON.readTree(repeated.body());
-                assertThat(recovered.get("trialId")).isEqualTo(original.get("trialId"));
-                assertThat(recovered.get("seed")).isEqualTo(original.get("seed"));
+                assertThat(recovered.get("trialId").asString()).isEqualTo(original.id().toString());
+                assertThat(recovered.get("seed").asInt()).isEqualTo(original.seed());
                 assertThat(recovered.get("state").asString()).isEqualTo("INCONCLUSIVE");
                 assertThat(recovered.get("cleanupSafe").asBoolean()).isFalse();
                 assertThat(post(application, client, UUID.randomUUID()).statusCode()).isEqualTo(409);
@@ -55,7 +60,7 @@ class ControlRecoveryIntegrationTest {
         JdbcClient admin = ControlTestDatabase.admin(POSTGRES);
         assertThat(admin.sql("SELECT count(*) FROM control.trials").query(Long.class).single()).isEqualTo(1);
         assertThat(admin.sql("SELECT trial_id FROM control.execution_slot WHERE id = 1").query(UUID.class).single())
-                .isEqualTo(UUID.fromString(original.get("trialId").asString()));
+                .isEqualTo(original.id());
     }
 
     private static ConfigurableApplicationContext startControl() {

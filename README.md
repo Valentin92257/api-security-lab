@@ -453,15 +453,31 @@ curl --fail-with-body "http://127.0.0.1:${port:-8080}/control/v1/trials" \
   -H "Authorization: Bearer $token"
 ```
 
-Новый trial возвращается с 202, повтор с тем же ключом и параметрами - с 200.
+Новый trial возвращается с 202 и сразу ставится на выполнение. Повтор с тем же ключом и параметрами возвращает 200.
 Другие параметры с прежним ключом или новый ключ при занятом слоте дают 409.
 Правила повторов - в [контракте](contracts/semantics.md#создание-trial).
 Ошибки возвращаются как `application/problem+json`.
 
-Пока можно создать только один trial: он остаётся PREPARING с нулевыми счётчиками и `cleanupSafe=false`.
-Исполнение сценариев, отмена и безопасная финализация ещё не подключены.
-После рестарта trial становится INCONCLUSIVE; ключ и занятый слот сохраняются, новый запуск заблокирован.
-Отмена известного trial возвращает 503, отчёт - 409, неизвестный trial - 404.
+Прогон выполняет обычный пользовательский сценарий в двух режимах и использует оба маршрута
+Gateway, Runtime API Gateway и обоих Shop и доставку их access-логов в Detector.
+`./scripts/start.sh` создаёт служебные токены для Gateway, Shop и Detector в `.env`.
+Прогон запрашивает подготовку Gateway и Shop перед сбросом данных. Состояние и причина ошибки доступны через
+`GET /control/v1/trials/{trialId}`, отмена через `POST /control/v1/trials/{trialId}/cancel`, сохранённый
+результат через `GET /control/v1/trials/{trialId}/report`.
+
+После рестарта незавершённый trial становится INCONCLUSIVE, ключ и занятый слот сохраняются.
+Следующий запуск разрешён после сохранения результата и подтверждения безопасной очистки.
+
+Если trial завершился с `cleanupSafe=false` (Gateway или Shop не подтвердили закрытие прогона, например из-за
+сбоя доставки логов в Detector, или Control перезапустился), слот остаётся занятым и новый trial получает 409.
+Причина видна в поле `error` trial. Чтобы разблокировать стенд, перезапусти Gateway и оба Shop: это сбрасывает их
+прогоны и обрывает запросы в работе. Затем освободи слот; следующий trial заново загрузит фикстуры:
+
+```sh
+docker compose restart lab-gateway shop-vulnerable shop-protected
+docker compose exec -T db sh -c 'psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d lab_control \
+  -c "UPDATE control.execution_slot SET trial_id = NULL WHERE id = 1"'
+```
 
 Для интеграционных тестов нужны Java 25, Maven и Docker:
 

@@ -9,18 +9,23 @@ import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
+import lab.contracts.control.model.TrialReport;
+import lab.contracts.json.ContractJsonCodec;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.databind.json.JsonMapper;
 
 @Repository
 public class TrialRepository {
     private final JdbcClient jdbc;
     private final JsonMapper json;
+    private final ContractJsonCodec codec;
 
-    public TrialRepository(JdbcClient jdbc, JsonMapper json) {
+    public TrialRepository(JdbcClient jdbc, JsonMapper json, ContractJsonCodec codec) {
         this.jdbc = jdbc;
         this.json = json;
+        this.codec = codec;
     }
 
     public Optional<UUID> lockSlot() {
@@ -59,6 +64,54 @@ public class TrialRepository {
 
     public long count() {
         return jdbc.sql("SELECT count(*) FROM control.trials").query(Long.class).single();
+    }
+
+    public void progress(UUID id, TrialState state, long planned, long finished) {
+        jdbc.sql("""
+                UPDATE control.trials
+                SET state = :state, planned_steps = :planned, finished_steps = :finished
+                WHERE trial_id = :id
+                """).param("id", id).param("state", state.name()).param("planned", planned)
+                .param("finished", finished).update();
+    }
+
+    public boolean requestCancellation(UUID id) {
+        return jdbc.sql("""
+                UPDATE control.trials SET cancel_requested = true
+                WHERE trial_id = :id AND state IN ('PREPARING', 'RUNNING', 'FINALIZING')
+                """).param("id", id).update() == 1;
+    }
+
+    public boolean cancellationRequested(UUID id) {
+        return jdbc.sql("SELECT cancel_requested FROM control.trials WHERE trial_id = :id")
+                .param("id", id).query(Boolean.class).single();
+    }
+
+    public Optional<TrialReport> findReport(UUID id) {
+        return jdbc.sql("SELECT report FROM control.trial_reports WHERE trial_id = :id").param("id", id)
+                .query((row, _) -> codec.read(row.getString(1), TrialReport.class)).optional();
+    }
+
+    @Transactional
+    public void finish(TrialReport report, boolean cleanupSafe, String error) {
+        UUID id = report.getTrialId();
+        boolean cancelled = jdbc.sql("""
+                SELECT cancel_requested FROM control.trials WHERE trial_id = :id FOR UPDATE
+                """).param("id", id).query(Boolean.class).single();
+        if (cancelled && report.getState() == TrialReport.StateEnum.COMPLETED) {
+            report.setState(TrialReport.StateEnum.CANCELLED);
+        }
+        jdbc.sql("INSERT INTO control.trial_reports (trial_id, report) VALUES (:id, CAST(:report AS jsonb))")
+                .param("id", id).param("report", codec.writeAsString(report)).update();
+        jdbc.sql("""
+                UPDATE control.trials SET state = :state, cleanup_safe = :cleanupSafe, error = :error
+                WHERE trial_id = :id
+                """).param("id", id).param("state", report.getState().name())
+                .param("cleanupSafe", cleanupSafe).param("error", error, Types.VARCHAR).update();
+        if (cleanupSafe) {
+            jdbc.sql("UPDATE control.execution_slot SET trial_id = NULL WHERE id = 1 AND trial_id = :id")
+                    .param("id", id).update();
+        }
     }
 
     public void markInterrupted(UUID id) {
