@@ -58,7 +58,6 @@ public class TrialService {
 
     @Transactional
     public TrialSnapshot cancel(UUID id) {
-        get(id);
         if (repository.requestCancellation(id)) {
             afterCommit(() -> execution.cancel(id));
         }

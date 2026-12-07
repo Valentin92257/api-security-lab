@@ -1,7 +1,6 @@
 package lab.control.trial;
 
 import java.net.ConnectException;
-import java.net.ProxySelector;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpConnectTimeoutException;
@@ -17,6 +16,7 @@ import lab.contracts.json.ContractJsonCodec;
 import lab.contracts.runtime.model.RunSetup;
 import lab.contracts.runtime.model.RuntimeStatus;
 import lab.control.fixture.ShopTarget;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
@@ -26,11 +26,10 @@ import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClient;
 
 @Component
-class TrialEndpoints implements AutoCloseable {
+class TrialEndpoints {
     private static final String RUN = "/internal/v1/runs/{runId}";
 
     private final ContractJsonCodec codec;
-    private final HttpClient http;
     private final RestClient gateway;
     private final RestClient vulnerableShop;
     private final RestClient protectedShop;
@@ -38,13 +37,14 @@ class TrialEndpoints implements AutoCloseable {
     private final List<String> missingCredentials;
 
     TrialEndpoints(ContractJsonCodec codec,
-                   @Value("${lab.execution.gateway-url:http://lab-gateway:8081}") URI gatewayUrl,
-                   @Value("${lab.execution.vulnerable-shop-url:http://shop-vulnerable:8080}") URI vulnerableShopUrl,
-                   @Value("${lab.execution.protected-shop-url:http://shop-protected:8080}") URI protectedShopUrl,
-                   @Value("${lab.execution.detector-url:http://lab-detector:8080}") URI detectorUrl,
-                   @Value("${lab.execution.gateway-token:}") String gatewayToken,
-                   @Value("${lab.execution.shop-token:}") String shopToken,
-                   @Value("${lab.execution.detector-token:}") String detectorToken) {
+                   @Qualifier("runnerClient") HttpClient http,
+                   @Value("${lab.execution.gateway-url}") URI gatewayUrl,
+                   @Value("${lab.execution.vulnerable-shop-url}") URI vulnerableShopUrl,
+                   @Value("${lab.execution.protected-shop-url}") URI protectedShopUrl,
+                   @Value("${lab.execution.detector-url}") URI detectorUrl,
+                   @Value("${lab.execution.gateway-token}") String gatewayToken,
+                   @Value("${lab.execution.shop-token}") String shopToken,
+                   @Value("${lab.execution.detector-token}") String detectorToken) {
         this.codec = codec;
         var missing = new ArrayList<String>(3);
         if (gatewayToken.isBlank()) {
@@ -57,8 +57,6 @@ class TrialEndpoints implements AutoCloseable {
             missing.add("LAB_DETECTOR_CONTROL_TOKEN");
         }
         missingCredentials = List.copyOf(missing);
-        http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2))
-                .followRedirects(HttpClient.Redirect.NEVER).proxy(ProxySelector.of(null)).build();
         var factory = new JdkClientHttpRequestFactory(http);
         factory.setReadTimeout(Duration.ofSeconds(7));
         gateway = client(gatewayUrl, gatewayToken, factory);
@@ -128,11 +126,6 @@ class TrialEndpoints implements AutoCloseable {
                         || failure.getCause() instanceof HttpConnectTimeoutException);
             throw new CallFailed("Не удалось получить ответ от " + service, !connectionFailed);
         }
-    }
-
-    @Override
-    public void close() {
-        http.close();
     }
 
     final class Runtime {

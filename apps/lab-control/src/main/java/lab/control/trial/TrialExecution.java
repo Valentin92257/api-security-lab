@@ -95,7 +95,6 @@ public class TrialExecution {
             var sessions = sessions(trial.families().size(), fixture);
             long planned = sessions.stream().mapToLong(session -> session.actions().size()).sum() * TARGETS.size();
             long finished = 0;
-            trials.progress(trial.id(), TrialState.PREPARING, planned, finished);
             for (ShopTarget target : TARGETS) {
                 checkCancellation(trial.id());
                 var run = executeRun(trial, target, fixture, sessions, planned, finished);
@@ -142,10 +141,10 @@ public class TrialExecution {
         UUID detectorInstance = null;
         boolean runnerStopped = true;
         try {
+            trials.progress(trial.id(), TrialState.PREPARING, planned, finished);
             gateway.prepare(setup);
             shop.prepare(setup);
             checkCancellation(trial.id());
-            trials.progress(trial.id(), TrialState.PREPARING, planned, finished);
             fixtures.load(target, fixture);
             AnalysisStatus analysis = endpoints.prepareAnalysis(runId);
             if (analysis.getState() != AnalysisStatus.StateEnum.ACCEPTING) {
