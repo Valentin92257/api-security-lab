@@ -1,9 +1,11 @@
 package lab.shop.api;
 
+import jakarta.servlet.http.HttpServletRequest;
 import lab.contracts.shop.api.DefaultApi;
 import lab.contracts.shop.model.*;
 import lab.shop.application.model.CheckoutResult;
 import lab.shop.application.service.*;
+import lab.shop.logging.ClientIpResolver;
 import lombok.RequiredArgsConstructor;
 import org.jspecify.annotations.Nullable;
 import org.springframework.http.HttpStatus;
@@ -22,10 +24,13 @@ public class ShopApiController implements DefaultApi {
     private final ProductService productService;
     private final CartService cartService;
     private final OrderService orderService;
+    private final ClientIpResolver clientIpResolver;
+    private final HttpServletRequest httpServletRequest;
 
     @Override
     public ResponseEntity<LoginResult> loginUser(UUID xRequestId, LoginRequest loginRequest, @Nullable String xForwardedFor) {
-        return ResponseEntity.ok(authService.login(loginRequest));
+        String clientIp = clientIpResolver.resolve(httpServletRequest);
+        return ResponseEntity.ok(authService.login(loginRequest, clientIp, xRequestId));
     }
 
     @Override

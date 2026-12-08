@@ -11,3 +11,24 @@ app:
   jwt:
     issuer: urn:lab:shop:protected
     audience: shop-protected
+  login-limiter:
+    hmac-secret: ${LOGIN_LIMITER_SECRET}
+    policy-version: login-limit-v1
+    max-keys: 10000
+    key-ttl: 10m
+    max-pending-requests: 64
+    pending-acquire-timeout: 50ms
+    ip:
+      capacity: 10
+      refill-tokens: 10
+      refill-period: 1m
+      backoff-failure-threshold: 8
+      backoff-initial-delay: 2s
+      backoff-max-delay: 60s
+    account:
+      capacity: 5
+      refill-tokens: 5
+      refill-period: 1m
+      backoff-failure-threshold: 3
+      backoff-initial-delay: 2s
+      backoff-max-delay: 60s

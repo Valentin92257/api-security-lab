@@ -266,6 +266,7 @@ docker buildx bake -f docker-bake.hcl --load
 | `JWT_SECRET_PROTECTED`            | да          | -                                        | JWT секрет защищенной версии API: подпись в Shop и проверка в Gateway     |
 | `JWT_SECRET_VULNERABLE`           | да          | -                                        | JWT секрет для авторизации уязвимой версии API                            |
 | `IDEMPOTENCY_SECRET`              | да          | -                                        | HMAC-ключ для хеширования `Idempotency-Key` в checkout                    |
+| `LOGIN_LIMITER_SECRET`            | да          | -                                        | HMAC-ключ ключей аккаунтов login limiter protected Shop|
 
 Пароли БД применяются только при создании volume; изменение `.env` позже их не меняет (см. [БД](#бд)).
 
@@ -538,6 +539,18 @@ mvn --batch-mode --no-transfer-progress -pl apps/shop-api -am verify
 
 Интеграционные и e2e-тесты Shop задают свои значения в `src/test/resources/config/application.yaml`.
 
+### Login limiter
+
+| Параметр                             | Где задаётся                                       | Назначение                                                                 |
+|--------------------------------------|----------------------------------------------------|----------------------------------------------------------------------------|
+| LOGIN_LIMITER_SECRET                 | compose: `LOGIN_LIMITER_SECRET` (`shop-protected`) | HMAC-SHA256 ключей аккаунтов, не короче 32 символов                        |
+| app.login-limiter.hmac-secret        | `application-protected.yaml`                       | Секрет HMAC из переменной окружения                                        |
+| app.login-limiter.policy-version     | `application-protected.yaml`                       | Версия политики в составе HMAC-ключа, меняется при смене правил            |
+| app.login-limiter.ip, .account       | `application-protected.yaml`                       | `capacity`, `refill`, порог backoff и задержки `2s..60s` для IP и аккаунта |
+| app.login-limiter.max-keys, .key-ttl | `application-protected.yaml`                       | Бюджет ключей на run и TTL неактивных ключей                               |
+
+Vulnerable Shop не создаёт login limiter и не ведёт теневых счётчиков.
+
 ### Checkout
 
 | Параметр                      | Где задаётся                                        | Назначение                                                         |
@@ -681,7 +694,7 @@ docker compose exec -T shop-vulnerable tail -n 20 /app/logs/decisions.jsonl
 
 Каталог сохраняется при пересоздании контейнера; `docker compose down --volumes` удаляет журналы вместе с данными БД. Ротация: 10 MB/день, архивы до 7 дней и 100 MB. `DECISION_LOG_PATH` задаёт полный путь файла; каталог должен быть доступен на запись пользователю сервиса.
 
-Сейчас журнал охватывает технические проверки request ID, маршрута и размера запроса и проверку JWT в Gateway. Экспериментальные политики Shop подключаются через `DecisionLog.record` по мере реализации. ALLOW относится к одной проверке, а итоговый HTTP-ответ смотрят в access-логе.
+Сейчас журнал охватывает технические проверки request ID, маршрута и размера запроса, проверку JWT в Gateway и ограничение попыток входа в protected Shop (`shop.login-limiter`). Остальные экспериментальные политики Shop подключаются через `DecisionLog.record` по мере реализации. ALLOW относится к одной проверке, а итоговый HTTP-ответ смотрят в access-логе.
 
 ## Логи и маскирование секретов
 
