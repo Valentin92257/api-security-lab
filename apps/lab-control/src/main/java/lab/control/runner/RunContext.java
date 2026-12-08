@@ -12,6 +12,10 @@ import java.util.function.Supplier;
 public final class RunContext {
     static final int MAX_STEPS = 400;
 
+    public static int maxSteps() {
+        return MAX_STEPS;
+    }
+
     private final UUID trialId;
     private final UUID runId;
     private final long deadline;

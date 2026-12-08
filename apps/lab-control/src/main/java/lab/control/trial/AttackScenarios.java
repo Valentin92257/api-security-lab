@@ -1,0 +1,98 @@
+package lab.control.trial;
+
+import java.util.ArrayList;
+import java.util.List;
+
+import lab.control.fixture.model.FixtureManifest;
+import lab.control.fixture.model.FixtureOrder;
+import lab.control.runner.BolaScenario;
+import lab.control.runner.CredentialStuffingScenario;
+import lab.control.runner.GatewayTarget;
+import lab.control.runner.RunContext;
+import org.springframework.stereotype.Component;
+
+/**
+ * Строит планы атакующих сценариев из фикстур по выбранным families trial
+ * и исполняет их внутри прогона через общий StepExecutor/RunContext.
+ */
+@Component
+public class AttackScenarios {
+    private final BolaScenario bolaScenario;
+    private final CredentialStuffingScenario credentialStuffingScenario;
+
+    public AttackScenarios(BolaScenario bolaScenario, CredentialStuffingScenario credentialStuffingScenario) {
+        this.bolaScenario = bolaScenario;
+        this.credentialStuffingScenario = credentialStuffingScenario;
+    }
+
+    public Plan plan(List<String> families, FixtureManifest manifest) {
+        BolaScenario.BolaPlan bola = null;
+        List<CredentialStuffingScenario.LoginAttempt> credentialStuffing = null;
+        List<Integer> csValidAttemptIndexes = List.of();
+        long plannedSteps = 0;
+        for (String family : families) {
+            switch (family) {
+                case "BOLA" -> {
+                    if (bola != null) {
+                        continue;
+                    }
+                    var fixture = manifest.bola();
+                    bola = new BolaScenario.BolaPlan(fixture.attacker().id(), fixture.attacker().login(),
+                            fixture.attacker().password(), fixture.attackerOwnOrder().id(), fixture.missingOrderId(),
+                            fixture.victimOrders().stream().map(FixtureOrder::id).toList());
+                    plannedSteps += 1L + bola.victimOrderIds().size() + 2L;
+                }
+                case "CREDENTIAL_STUFFING" -> {
+                    if (credentialStuffing != null) {
+                        continue;
+                    }
+                    var fixture = manifest.credentialStuffing();
+                    List<CredentialStuffingScenario.LoginAttempt> attempts = new ArrayList<>(fixture.attempts().size());
+                    List<Integer> validIndexes = new ArrayList<>();
+                    for (int i = 0; i < fixture.attempts().size(); i++) {
+                        var attempt = fixture.attempts().get(i);
+                        attempts.add(new CredentialStuffingScenario.LoginAttempt(
+                                attempt.userId(), attempt.login(), attempt.password()));
+                        if (attempt.valid()) {
+                            validIndexes.add(i);
+                        }
+                    }
+                    credentialStuffing = List.copyOf(attempts);
+                    csValidAttemptIndexes = List.copyOf(validIndexes);
+                    plannedSteps += credentialStuffing.size() + csValidAttemptIndexes.size();
+                }
+                default -> {
+                }
+            }
+        }
+        return new Plan(bola, credentialStuffing, csValidAttemptIndexes, plannedSteps);
+    }
+
+    public List<CredentialStuffingScenario.AttemptEvidence> run(RunContext context, GatewayTarget target, Plan plan) {
+        if (plan.bola() != null && !context.isStopped()) {
+            bolaScenario.run(context, target, plan.bola());
+        }
+        if (plan.credentialStuffing() == null || context.isStopped()) {
+            return List.of();
+        }
+        List<CredentialStuffingScenario.AttemptEvidence> executed =
+                credentialStuffingScenario.run(context, target, plan.credentialStuffing());
+        List<CredentialStuffingScenario.AttemptEvidence> valid = new ArrayList<>(plan.csValidAttemptIndexes().size());
+        for (int index : plan.csValidAttemptIndexes()) {
+            if (index < executed.size()) {
+                valid.add(executed.get(index));
+            }
+        }
+        return List.copyOf(valid);
+    }
+
+    public record Plan(BolaScenario.BolaPlan bola,
+                       List<CredentialStuffingScenario.LoginAttempt> credentialStuffing,
+                       List<Integer> csValidAttemptIndexes,
+                       long plannedSteps) {
+        public Plan {
+            credentialStuffing = credentialStuffing == null ? null : List.copyOf(credentialStuffing);
+            csValidAttemptIndexes = List.copyOf(csValidAttemptIndexes);
+        }
+    }
+}
