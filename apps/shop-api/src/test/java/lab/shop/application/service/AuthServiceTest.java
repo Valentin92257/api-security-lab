@@ -6,6 +6,7 @@ import lab.contracts.shop.model.RegisterRequest;
 import lab.contracts.shop.model.User;
 import lab.shop.api.exception.BadRequestException;
 import lab.shop.api.exception.ConflictException;
+import lab.shop.api.exception.RateLimitedException;
 import lab.shop.api.exception.UnauthorizedException;
 import lab.shop.api.security.JwtProperties;
 import lab.shop.api.security.JwtService;
@@ -27,6 +28,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Optional;
+import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -47,6 +49,10 @@ class AuthServiceTest {
     private PasswordEncoder passwordEncoder;
     @Mock
     private JwtService jwtService;
+    @Mock
+    private LoginAttemptLimiter loginAttemptLimiter;
+    @Mock
+    private LoginAttemptLimiter.AttemptPermit attemptPermit;
 
     private AuthService service;
 
@@ -56,8 +62,10 @@ class AuthServiceTest {
                 "test-secret-at-least-32-bytes-long-0123456789",
                 "urn:lab:shop:test", "shop-test", Duration.ofMinutes(10));
         when(passwordEncoder.encode("dummy-password")).thenReturn(DUMMY_HASH);
+        lenient().when(loginAttemptLimiter.acquire(anyString(), anyString(), any(UUID.class)))
+                .thenReturn(attemptPermit);
         service = new AuthService(userRepository, cartRepository, passwordEncoder, jwtService, jwtProperties,
-                new BusinessClock(Clock.systemUTC()));
+                new BusinessClock(Clock.systemUTC()), loginAttemptLimiter);
     }
 
     @Test
@@ -171,11 +179,13 @@ class AuthServiceTest {
         when(passwordEncoder.matches(VALID_PASSWORD, "stored-hash")).thenReturn(true);
         when(jwtService.issue(5L)).thenReturn("token-value");
 
-        LoginResult result = service.login(new LoginRequest("  Bob  ", VALID_PASSWORD));
+        LoginResult result = service.login(new LoginRequest("  Bob  ", VALID_PASSWORD), "127.0.0.1", UUID.randomUUID());
 
         assertThat(result.getAccessToken()).isEqualTo("token-value");
         assertThat(result.getTokenType()).isEqualTo(LoginResult.TokenTypeEnum.BEARER);
         assertThat(result.getExpiresIn()).isEqualTo(600);
+        verify(attemptPermit).recordSuccess();
+        verify(attemptPermit).close();
     }
 
     @Test
@@ -184,9 +194,12 @@ class AuthServiceTest {
         when(userRepository.findCredentialsByLogin("bob")).thenReturn(Optional.of(new UserCredentials(5L, "stored-hash")));
         when(passwordEncoder.matches(VALID_PASSWORD, "stored-hash")).thenReturn(false);
 
-        assertThatThrownBy(() -> service.login(new LoginRequest("bob", VALID_PASSWORD)))
+        assertThatThrownBy(() -> service.login(new LoginRequest("bob", VALID_PASSWORD), "127.0.0.1", UUID.randomUUID()))
                 .isInstanceOf(UnauthorizedException.class);
         verify(jwtService, never()).issue(anyLong());
+        verify(attemptPermit).recordFailure();
+        verify(attemptPermit, never()).recordSuccess();
+        verify(attemptPermit).close();
     }
 
     @Test
@@ -195,17 +208,31 @@ class AuthServiceTest {
         when(userRepository.findCredentialsByLogin("ghost")).thenReturn(Optional.empty());
         when(passwordEncoder.matches(VALID_PASSWORD, DUMMY_HASH)).thenReturn(false);
 
-        assertThatThrownBy(() -> service.login(new LoginRequest("ghost", VALID_PASSWORD)))
+        assertThatThrownBy(() -> service.login(new LoginRequest("ghost", VALID_PASSWORD), "127.0.0.1", UUID.randomUUID()))
                 .isInstanceOf(UnauthorizedException.class);
         verify(passwordEncoder).matches(VALID_PASSWORD, DUMMY_HASH);
         verify(jwtService, never()).issue(anyLong());
+        verify(attemptPermit).recordFailure();
+        verify(attemptPermit).close();
     }
 
     @Test
-    @DisplayName("Пароль с недопустимой длиной отклоняется до обращения к репозиторию")
+    @DisplayName("Пароль с недопустимой длиной отклоняется до обращения к репозиторию и лимитеру")
     void loginRejectsInvalidPasswordLength() {
-        assertThatThrownBy(() -> service.login(new LoginRequest("bob", "short")))
+        assertThatThrownBy(() -> service.login(new LoginRequest("bob", "short"), "127.0.0.1", UUID.randomUUID()))
                 .isInstanceOf(BadRequestException.class);
+        verifyNoInteractions(userRepository, jwtService, loginAttemptLimiter);
+    }
+
+    @Test
+    @DisplayName("Превышение лимита не обращается к репозиторию и не выдаёт токен")
+    void loginRejectsRateLimitedRequestBeforePasswordCheck() {
+        when(loginAttemptLimiter.acquire(anyString(), anyString(), any(UUID.class)))
+                .thenThrow(new RateLimitedException(7));
+
+        assertThatThrownBy(() -> service.login(new LoginRequest("bob", VALID_PASSWORD), "127.0.0.1", UUID.randomUUID()))
+                .isInstanceOf(RateLimitedException.class);
         verifyNoInteractions(userRepository, jwtService);
+        verify(passwordEncoder, never()).matches(anyString(), anyString());
     }
 }

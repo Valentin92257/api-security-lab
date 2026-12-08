@@ -28,6 +28,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -51,6 +52,7 @@ public abstract class OrderFlowIntegrationTest extends PostgreSQLIntegrationTest
     private HttpClient client;
     private long lampId;
     private long draftId;
+    private static final AtomicInteger loginIpCounter = new AtomicInteger();
 
     protected abstract boolean isProtected();
 
@@ -445,7 +447,8 @@ public abstract class OrderFlowIntegrationTest extends PostgreSQLIntegrationTest
         assertThat(reg.statusCode()).as("register: %s", reg.body()).isEqualTo(201);
         long userId = json(reg).get("id").asLong();
 
-        HttpResponse<String> loggedIn = post("/auth/login", Map.of("login", login, "password", PASSWORD), null, null);
+        HttpResponse<String> loggedIn = post("/auth/login", Map.of("login", login, "password", PASSWORD),
+                null, null, nextLoginIp());
         assertThat(loggedIn.statusCode()).as("login: %s", loggedIn.body()).isEqualTo(200);
         return new Account(userId, json(loggedIn).get("accessToken").asString());
     }
@@ -527,6 +530,11 @@ public abstract class OrderFlowIntegrationTest extends PostgreSQLIntegrationTest
     }
 
     private HttpResponse<String> post(String path, Object body, String idempotencyKey, String token) throws Exception {
+        return post(path, body, idempotencyKey, token, null);
+    }
+
+    private HttpResponse<String> post(String path, Object body, String idempotencyKey, String token, String clientIp)
+            throws Exception {
         HttpRequest.Builder builder = request(path)
                 .header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(jsonMapper.writeValueAsString(body)));
@@ -536,7 +544,18 @@ public abstract class OrderFlowIntegrationTest extends PostgreSQLIntegrationTest
         if (token != null) {
             builder.header("Authorization", "Bearer " + token);
         }
+        if (clientIp != null) {
+            builder.header("X-Forwarded-For", clientIp);
+        }
         return client.send(builder.build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    /**
+     * Уникальный доверенный IP на каждый вход: protected Shop ограничивает попытки входа по IP.
+     */
+    private String nextLoginIp() {
+        int index = loginIpCounter.incrementAndGet();
+        return "198.18." + (index / 250) + "." + (index % 250 + 1);
     }
 
     private HttpRequest.Builder request(String path) {
