@@ -22,6 +22,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.regex.Pattern;
 
 @Service
@@ -39,6 +40,7 @@ public class AuthService {
     private final JwtService jwtService;
     private final JwtProperties jwtProperties;
     private final BusinessClock businessClock;
+    private final LoginAttemptLimiter loginAttemptLimiter;
 
     /**
      * Хеш-пустышка: пароль проверяется и для несуществующего логина, чтобы время ответа не выдавало его.
@@ -50,13 +52,15 @@ public class AuthService {
                        PasswordEncoder passwordEncoder,
                        JwtService jwtService,
                        JwtProperties jwtProperties,
-                       BusinessClock businessClock) {
+                       BusinessClock businessClock,
+                       LoginAttemptLimiter loginAttemptLimiter) {
         this.userRepository = userRepository;
         this.cartRepository = cartRepository;
         this.passwordEncoder = passwordEncoder;
         this.jwtService = jwtService;
         this.jwtProperties = jwtProperties;
         this.businessClock = businessClock;
+        this.loginAttemptLimiter = loginAttemptLimiter;
         this.dummyHash = passwordEncoder.encode("dummy-password");
     }
 
@@ -79,22 +83,26 @@ public class AuthService {
         }
     }
 
-    public LoginResult login(LoginRequest request) {
+    public LoginResult login(LoginRequest request, String clientIp, UUID requestId) {
         String login = normalizeLogin(request.getLogin());
         validatePassword(request.getPassword());
 
-        Optional<UserCredentials> credentials = userRepository.findCredentialsByLogin(login);
-        boolean matches = passwordEncoder.matches(
-                request.getPassword(),
-                credentials.map(UserCredentials::passwordHash).orElse(dummyHash));
+        try (LoginAttemptLimiter.AttemptPermit permit = loginAttemptLimiter.acquire(clientIp, login, requestId)) {
+            Optional<UserCredentials> credentials = userRepository.findCredentialsByLogin(login);
+            boolean matches = passwordEncoder.matches(
+                    request.getPassword(),
+                    credentials.map(UserCredentials::passwordHash).orElse(dummyHash));
 
-        if (credentials.isEmpty() || !matches) {
-            throw new UnauthorizedException("Неверный логин или пароль");
+            if (credentials.isEmpty() || !matches) {
+                permit.recordFailure();
+                throw new UnauthorizedException("Неверный логин или пароль");
+            }
+            permit.recordSuccess();
+            return new LoginResult(
+                    jwtService.issue(credentials.get().id()),
+                    LoginResult.TokenTypeEnum.BEARER,
+                    (int) jwtProperties.ttl().toSeconds());
         }
-        return new LoginResult(
-                jwtService.issue(credentials.get().id()),
-                LoginResult.TokenTypeEnum.BEARER,
-                (int) jwtProperties.ttl().toSeconds());
     }
 
     /**
