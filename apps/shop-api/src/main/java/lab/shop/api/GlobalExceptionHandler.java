@@ -4,10 +4,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import lab.contracts.common.model.Problem;
 import lab.contracts.json.ContractPayloadTooLargeException;
-import lab.shop.api.exception.BadRequestException;
-import lab.shop.api.exception.ConflictException;
-import lab.shop.api.exception.NotFoundException;
-import lab.shop.api.exception.UnauthorizedException;
+import lab.shop.api.exception.*;
 import lab.shop.runtime.RuntimeServiceAccessFilter;
 import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
@@ -61,6 +58,24 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
         log.info("404 requestId={}: {}", requestId, ex.getMessage());
 
         return respond(HttpStatus.NOT_FOUND, HttpHeaders.EMPTY, requestId);
+    }
+
+    @ExceptionHandler(RateLimitedException.class)
+    public ResponseEntity<Problem> handleRateLimited(RateLimitedException ex, HttpServletRequest request) {
+        UUID requestId = getRequestId(request);
+        log.info("429 requestId={}: retryAfter={}s", requestId, ex.retryAfterSeconds());
+
+        HttpHeaders headers = new HttpHeaders();
+        headers.set(HttpHeaders.RETRY_AFTER, Long.toString(ex.retryAfterSeconds()));
+        return respond(HttpStatus.TOO_MANY_REQUESTS, headers, requestId);
+    }
+
+    @ExceptionHandler(ServiceUnavailableException.class)
+    public ResponseEntity<Problem> handleServiceUnavailable(ServiceUnavailableException ex, HttpServletRequest request) {
+        UUID requestId = getRequestId(request);
+        log.error("503 requestId={}: {}", requestId, ex.getMessage());
+
+        return respond(HttpStatus.SERVICE_UNAVAILABLE, HttpHeaders.EMPTY, requestId);
     }
 
     @ExceptionHandler(Exception.class)
