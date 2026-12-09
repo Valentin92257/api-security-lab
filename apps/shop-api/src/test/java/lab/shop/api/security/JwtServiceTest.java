@@ -3,6 +3,8 @@ package lab.shop.api.security;
 import com.nimbusds.jose.jwk.source.ImmutableSecret;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.security.oauth2.jose.jws.MacAlgorithm;
 import org.springframework.security.oauth2.jwt.*;
 
@@ -144,6 +146,48 @@ class JwtServiceTest {
                 .getTokenValue();
 
         assertThatThrownBy(() -> decoder.decode(token)).isInstanceOf(JwtException.class);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"1", "9007199254740991"})
+    @DisplayName("Граничные валидные значения sub (1 и 9007199254740991) принимаются")
+    void validBoundarySubjectsAreAccepted(String subject) {
+        String token = encodeWithSubject(subject);
+
+        assertThat(decoder.decode(token).getSubject()).isEqualTo(subject);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"0", "-1", "01", "+1", "abc", "9007199254740992", ""})
+    @DisplayName("Токен с некорректным или выходящим за диапазон Id значением sub отклоняется")
+    void invalidSubjectIsRejected(String subject) {
+        String token = encodeWithSubject(subject);
+
+        assertThatThrownBy(() -> decoder.decode(token)).isInstanceOf(JwtException.class);
+    }
+
+    @Test
+    @DisplayName("Токен без claim sub отклоняется даже при валидной подписи")
+    void tokenWithoutSubjectIsRejected() {
+        String token = encodeWithSubject(null);
+
+        assertThatThrownBy(() -> decoder.decode(token)).isInstanceOf(JwtException.class);
+    }
+
+    private static String encodeWithSubject(String subject) {
+        JwtEncoder encoder = new NimbusJwtEncoder(new ImmutableSecret<>(JwtSupport.key(SECRET)));
+        Instant now = Instant.now();
+        JwtClaimsSet.Builder builder = JwtClaimsSet.builder()
+                .issuer(ISSUER)
+                .audience(java.util.List.of(AUDIENCE))
+                .issuedAt(now)
+                .notBefore(now)
+                .expiresAt(now.plus(TTL));
+        if (subject != null) {
+            builder.subject(subject);
+        }
+        return encoder.encode(JwtEncoderParameters.from(JwsHeader.with(MacAlgorithm.HS256).build(), builder.build()))
+                .getTokenValue();
     }
 
     private static JwtProperties props(String secret, String issuer, String audience) {
