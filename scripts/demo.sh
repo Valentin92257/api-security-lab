@@ -163,6 +163,11 @@ runtime_decision() {
     | sed 's/.*"decision":"\([A-Z]*\)","reason":"\([A-Z_]*\)".*/   gateway.runtime \1 \2/'
 }
 
+shop_decision() {
+  docker compose exec -T shop-protected grep "\"requestId\":\"$1\".*\"$2\"" /app/logs/decisions.jsonl \
+    | sed 's/.*"policyId":"\([a-z.-]*\)".*"decision":"\([A-Z]*\)","reason":"\([A-Z_]*\)".*/   \1 \2 \3/'
+}
+
 step "0. Прогон PROTECTED: Detector, Gateway и Shop через Runtime API"
 open_run PROTECTED
 
@@ -181,6 +186,17 @@ expect 200 "Профиль с выданным токеном"
 profile_rid=$rid
 call GET "$GATEWAY_PROTECTED/products?q=lamp" "" "Bearer $token"
 expect 200 "Каталог"
+call GET "$GATEWAY_PROTECTED/products?q=lamp&limit=10" "" "Bearer $token"
+expect 400 "Неизвестный query-параметр отклонён в protected Shop"
+shop_decision "$rid" "shop.request-validation"
+other_login="other_$(date +%s)"
+call POST "$GATEWAY_PROTECTED/auth/register" \
+  "{\"login\":\"$other_login\",\"password\":\"$password\",\"name\":\"Other\",\"email\":\"$other_login@example.com\"}"
+expect 201 "Регистрация второго пользователя для проверки BO-02"
+other_user_id=$(field id)
+call GET "$GATEWAY_PROTECTED/users/$other_user_id" "" "Bearer $token"
+expect 404 "BO-02: чужой профиль скрыт в protected Shop"
+shop_decision "$rid" "shop.object-owner"
 call GET "$GATEWAY_VULNERABLE/products?q=lamp"
 expect 503 "Listener 8081 закрыт: прогон открыт в режиме PROTECTED"
 runtime_decision "$rid"
@@ -245,6 +261,12 @@ vulnerable_token=$(field accessToken)
 call GET "$GATEWAY_VULNERABLE/users/$vulnerable_user_id" "" "Bearer $vulnerable_token"
 expect 200 "Профиль через 8081"
 vulnerable_rid=$rid
+call POST "$GATEWAY_VULNERABLE/auth/register" \
+  "{\"login\":\"$other_login\",\"password\":\"$password\",\"name\":\"Other\",\"email\":\"$other_login@example.com\"}"
+expect 201 "Регистрация второго пользователя в vulnerable Shop"
+vulnerable_other_id=$(field id)
+call GET "$GATEWAY_VULNERABLE/users/$vulnerable_other_id" "" "Bearer $vulnerable_token"
+expect 200 "BO-02: уязвимый Shop раскрывает чужой профиль"
 call GET "$GATEWAY_VULNERABLE/users/$vulnerable_user_id" "" "Bearer $token"
 expect 401 "Токен protected Shop отклоняет сам vulnerable Shop"
 docker compose exec -T lab-gateway grep "\"requestId\":\"$rid\"" /app/logs/decisions.jsonl \
