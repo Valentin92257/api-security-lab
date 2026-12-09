@@ -1,5 +1,8 @@
 package lab.shop.secured.service;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.AppenderBase;
 import lab.contracts.shop.model.CheckoutRequest;
 import lab.contracts.shop.model.LineItem;
 import lab.contracts.shop.model.Order;
@@ -26,11 +29,16 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.slf4j.LoggerFactory;
 import org.springframework.dao.CannotAcquireLockException;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
+import org.springframework.web.context.request.RequestContextHolder;
+import org.springframework.web.context.request.ServletRequestAttributes;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.time.Clock;
@@ -39,6 +47,8 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
+import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.stream.LongStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -88,6 +98,7 @@ class ProtectedOrderServiceTest {
     @AfterEach
     void tearDown() {
         SecurityContextHolder.clearContext();
+        RequestContextHolder.resetRequestAttributes();
     }
 
     @Test
@@ -361,9 +372,13 @@ class ProtectedOrderServiceTest {
     }
 
     @Test
-    @DisplayName("Некорректный Idempotency-Key или отрицательные поля отклоняются 400 до обращения к БД")
+    @DisplayName("Некорректный Idempotency-Key или поля вне границ контракта отклоняются 400 до обращения к БД")
     void checkoutRejectsInvalidInputsBeforeDb() {
         assertThatThrownBy(() -> service.checkout("short", new CheckoutRequest(1L, 100L)))
+                .isInstanceOf(BadRequestException.class);
+        assertThatThrownBy(() -> service.checkout("a".repeat(15), new CheckoutRequest(1L, 100L)))
+                .isInstanceOf(BadRequestException.class);
+        assertThatThrownBy(() -> service.checkout("a".repeat(129), new CheckoutRequest(1L, 100L)))
                 .isInstanceOf(BadRequestException.class);
         assertThatThrownBy(() -> service.checkout("bad key with spaces!", new CheckoutRequest(1L, 100L)))
                 .isInstanceOf(BadRequestException.class);
@@ -371,7 +386,142 @@ class ProtectedOrderServiceTest {
                 .isInstanceOf(BadRequestException.class);
         assertThatThrownBy(() -> service.checkout(IDEMPOTENCY_KEY, new CheckoutRequest(1L, -1L)))
                 .isInstanceOf(BadRequestException.class);
+        assertThatThrownBy(() -> service.checkout(IDEMPOTENCY_KEY, new CheckoutRequest(ProtectedInputValidator.MAX_REVISION + 1, 100L)))
+                .isInstanceOf(BadRequestException.class);
+        assertThatThrownBy(() -> service.checkout(IDEMPOTENCY_KEY, new CheckoutRequest(1L, ProtectedInputValidator.MAX_MONEY + 1)))
+                .isInstanceOf(BadRequestException.class);
         verifyNoInteractions(orderRepository, cartRepository, couponRepository);
+    }
+
+    @ParameterizedTest
+    @ValueSource(longs = {0L, -1L, 9_007_199_254_740_992L})
+    @DisplayName("getOrder с orderId вне диапазона 1..9007199254740991 отклоняется 400 до обращения к БД")
+    void getOrderRejectsOutOfRangeOrderId(long invalidOrderId) {
+        assertThatThrownBy(() -> service.getOrder(invalidOrderId)).isInstanceOf(BadRequestException.class);
+        verifyNoInteractions(orderRepository);
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {16, 128})
+    @DisplayName("checkout принимает граничные длины Idempotency-Key (16 и 128 символов)")
+    void checkoutAcceptsBoundaryIdempotencyKeyLengths(int length) {
+        String key = "k".repeat(length);
+        CartSnapshot cart = new CartSnapshot(CART_ID, USER_ID, 1L, T0,
+                List.of(new CartItemSnapshot(1L, "Лампа", 1, 1000, true)), null);
+        when(orderRepository.findByIdempotencyKey(eq(USER_ID), any())).thenReturn(Optional.empty());
+        when(cartRepository.lockByUserId(USER_ID)).thenReturn(Optional.of(cart));
+        when(orderRepository.existsForRevision(CART_ID, 1L)).thenReturn(false);
+        when(orderRepository.nextId()).thenReturn(ORDER_ID);
+
+        CheckoutResult result = service.checkout(key, new CheckoutRequest(1L, 1000L));
+
+        assertThat(result.replayed()).isFalse();
+        assertThat(result.order().getId()).isEqualTo(ORDER_ID);
+    }
+
+    @Test
+    @DisplayName("BL-01: истёкший и исчерпанный купоны отклоняются 409 даже при quotedTotal == subtotal")
+    void checkoutRejectsUnavailableCouponEvenAtFullPrice() {
+        Coupon expired = new Coupon(7L, "OLD", 10, T0, 5, 0);
+        Coupon exhausted = new Coupon(8L, "USED", 10, T0.plusSeconds(3600), 1, 1);
+        when(orderRepository.findByIdempotencyKey(eq(USER_ID), any())).thenReturn(Optional.empty());
+        when(orderRepository.existsForRevision(CART_ID, 1L)).thenReturn(false);
+
+        when(cartRepository.lockByUserId(USER_ID)).thenReturn(Optional.of(new CartSnapshot(
+                CART_ID, USER_ID, 1L, T0, List.of(new CartItemSnapshot(1L, "Лампа", 1, 1000, true)), expired)));
+        assertThatThrownBy(() -> service.checkout(IDEMPOTENCY_KEY, new CheckoutRequest(1L, 1000L)))
+                .isInstanceOf(ConflictException.class);
+
+        when(cartRepository.lockByUserId(USER_ID)).thenReturn(Optional.of(new CartSnapshot(
+                CART_ID, USER_ID, 1L, T0, List.of(new CartItemSnapshot(1L, "Лампа", 1, 1000, true)), exhausted)));
+        assertThatThrownBy(() -> service.checkout("idem-key-exhausted-1234", new CheckoutRequest(1L, 1000L)))
+                .isInstanceOf(ConflictException.class);
+        verifyNoInteractions(couponRepository);
+    }
+
+    @Test
+    @DisplayName("BL-04: завышенный quotedTotal отклоняется 409 CONFLICT")
+    void checkoutRejectsInflatedQuotedTotal() {
+        CartSnapshot cart = new CartSnapshot(CART_ID, USER_ID, 1L, T0,
+                List.of(new CartItemSnapshot(1L, "Лампа", 1, 1500, true)), null);
+        when(orderRepository.findByIdempotencyKey(eq(USER_ID), any())).thenReturn(Optional.empty());
+        when(cartRepository.lockByUserId(USER_ID)).thenReturn(Optional.of(cart));
+        when(orderRepository.existsForRevision(CART_ID, 1L)).thenReturn(false);
+
+        assertThatThrownBy(() -> service.checkout(IDEMPOTENCY_KEY, new CheckoutRequest(1L, 1501L)))
+                .isInstanceOf(ConflictException.class);
+        verifyNoInteractions(couponRepository);
+        verify(orderRepository, never()).insert(any());
+    }
+
+    @Test
+    @DisplayName("Превышение максимальной суммы Money (9900000000000) при расчёте заказа даёт 409 CONFLICT")
+    void checkoutRejectsSubtotalOverMaxMoney() {
+        List<CartItemSnapshot> expensiveItems = LongStream.rangeClosed(1, 100)
+                .mapToObj(id -> new CartItemSnapshot(id, "Item " + id, 99, 1_500_000_000, true))
+                .toList();
+        CartSnapshot cart = new CartSnapshot(CART_ID, USER_ID, 1L, T0, expensiveItems, null);
+        when(orderRepository.findByIdempotencyKey(eq(USER_ID), any())).thenReturn(Optional.empty());
+        when(cartRepository.lockByUserId(USER_ID)).thenReturn(Optional.of(cart));
+        when(orderRepository.existsForRevision(CART_ID, 1L)).thenReturn(false);
+
+        assertThatThrownBy(() -> service.checkout(IDEMPOTENCY_KEY, new CheckoutRequest(1L, ProtectedInputValidator.MAX_MONEY)))
+                .isInstanceOf(ConflictException.class);
+        verifyNoInteractions(couponRepository);
+        verify(orderRepository, never()).insert(any());
+    }
+
+    @Test
+    @DisplayName("DecisionLog фиксирует решения shop.object-owner и shop.checkout при активном HTTP-контексте")
+    void recordsOwnerAndCheckoutDecisions() {
+        Logger logger = (Logger) LoggerFactory.getLogger("lab.decision");
+        List<JsonNode> decisions = new CopyOnWriteArrayList<>();
+        AppenderBase<ILoggingEvent> appender = new AppenderBase<>() {
+            @Override
+            protected void append(ILoggingEvent event) {
+                decisions.add(jsonMapper.readTree(event.getFormattedMessage()));
+            }
+        };
+        appender.start();
+        logger.addAppender(appender);
+        String requestId = UUID.randomUUID().toString();
+        try {
+            MockHttpServletRequest request = new MockHttpServletRequest();
+            request.addHeader("X-Request-Id", requestId);
+            RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(request));
+
+            Order ownOrder = sampleOrder(USER_ID);
+            when(orderRepository.findResponse(ORDER_ID))
+                    .thenReturn(Optional.of(new OrderResponse(USER_ID, jsonMapper.writeValueAsString(ownOrder))));
+            when(orderRepository.findResponse(ORDER_ID + 1))
+                    .thenReturn(Optional.of(new OrderResponse(OTHER_USER_ID, jsonMapper.writeValueAsString(sampleOrder(OTHER_USER_ID)))));
+
+            service.getOrder(ORDER_ID);
+            assertThatThrownBy(() -> service.getOrder(ORDER_ID + 1)).isInstanceOf(NotFoundException.class);
+
+            byte[] keyHash = crypto.idempotencyKeyHash(IDEMPOTENCY_KEY);
+            byte[] fp = crypto.requestFingerprint(2L, 1800L);
+            when(orderRepository.findByIdempotencyKey(USER_ID, keyHash))
+                    .thenReturn(Optional.of(new StoredOrder(ORDER_ID, fp, jsonMapper.writeValueAsString(ownOrder))));
+
+            service.checkout(IDEMPOTENCY_KEY, new CheckoutRequest(2L, 1800L));
+            assertThatThrownBy(() -> service.checkout(IDEMPOTENCY_KEY, new CheckoutRequest(2L, 1500L)))
+                    .isInstanceOf(ConflictException.class);
+        } finally {
+            logger.detachAppender(appender);
+            appender.stop();
+        }
+
+        List<JsonNode> own = decisions.stream()
+                .filter(node -> requestId.equals(node.path("requestId").asString()))
+                .toList();
+        assertThat(own).extracting(node -> node.get("policyId").asString() + ":" + node.get("decision").asString() + ":" + node.get("reason").asString())
+                .containsExactly(
+                        "shop.object-owner:ALLOW:OWNER_MATCH",
+                        "shop.object-owner:BLOCK:OWNER_MISMATCH",
+                        "shop.checkout:ALLOW:IDEMPOTENT_REPLAY",
+                        "shop.checkout:BLOCK:IDEMPOTENCY_FINGERPRINT_MISMATCH"
+                );
     }
 
     private static Order sampleOrder(long ownerId) {
