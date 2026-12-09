@@ -8,6 +8,7 @@ import lab.shop.api.exception.*;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.test.context.ActiveProfiles;
 import tools.jackson.databind.JsonNode;
@@ -135,9 +136,29 @@ class AuthEndpointTest extends AbstractShopEndpointTest {
             "{\"login\":\"alice\",\"login\":\"other\",\"password\":\"secret\"}",
             "{\"login\":\"alice\",\"password\":\"secret\"} {}"
     })
+    @EmptySource
     @DisplayName("Некорректный JSON login отклоняется до вызова сервиса в обоих режимах")
     void invalidLoginJsonDoesNotReachService(String body) throws Exception {
         HttpResponse<String> response = send(request("/auth/login", null)
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(body)));
+
+        assertProblem(response, 400, "INVALID_REQUEST");
+        verifyNoInteractions(authService);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "{",
+            "{\"login\":123,\"password\":\"password123\",\"name\":\"Alice\",\"email\":\"alice@example.com\"}",
+            "{\"login\":\"alice\",\"password\":\"password123\",\"name\":\"Alice\",\"email\":\"alice@example.com\",\"role\":\"admin\"}",
+            "{\"login\":\"alice\",\"login\":\"bob\",\"password\":\"password123\",\"name\":\"Alice\",\"email\":\"alice@example.com\"}",
+            "{\"login\":\"alice\",\"password\":\"password123\",\"name\":\"Alice\",\"email\":\"alice@example.com\"} {}"
+    })
+    @EmptySource
+    @DisplayName("Некорректный JSON register отклоняется до вызова сервиса в обоих режимах")
+    void invalidRegisterJsonDoesNotReachService(String body) throws Exception {
+        HttpResponse<String> response = send(request("/auth/register", null)
                 .header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(body)));
 
