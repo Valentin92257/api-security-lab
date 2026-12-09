@@ -47,11 +47,11 @@ public abstract class OrderFlowIntegrationTest extends PostgreSQLIntegrationTest
     protected JdbcClient jdbc;
 
     @Autowired
-    private JsonMapper jsonMapper;
+    protected JsonMapper jsonMapper;
 
-    private HttpClient client;
-    private long lampId;
-    private long draftId;
+    protected HttpClient client;
+    protected long lampId;
+    protected long draftId;
     private static final AtomicInteger loginIpCounter = new AtomicInteger();
 
     protected abstract boolean isProtected();
@@ -168,7 +168,11 @@ public abstract class OrderFlowIntegrationTest extends PostgreSQLIntegrationTest
 
         HttpResponse<String> stolen = get("/orders/" + orderId, attacker.token());
         if (isProtected()) {
+            HttpResponse<String> missing = get("/orders/" + (orderId + 999_999L), attacker.token());
             assertThat(stolen.statusCode()).isEqualTo(404);
+            assertThat(missing.statusCode()).isEqualTo(404);
+            assertThat(json(stolen).get("code").asString()).isEqualTo("NOT_FOUND");
+            assertThat(json(missing).get("code").asString()).isEqualTo("NOT_FOUND");
             assertThat(stolen.body()).doesNotContain("Amber Lamp");
         } else {
             assertThat(stolen.statusCode()).isEqualTo(200);
@@ -402,12 +406,97 @@ public abstract class OrderFlowIntegrationTest extends PostgreSQLIntegrationTest
         }
     }
 
+    @Test
+    @DisplayName("BL-01 (repeated-apply): замена купона не складывает скидки, одноразовый купон нельзя применить повторно")
+    void couponReplacementDoesNotStackAndSingleUseCannotRepeat() throws Exception {
+        insertCoupon("SAVE10", 10, Instant.now().plusSeconds(3600), 5, 0);
+        long onceId = insertCoupon("ONCE20", 20, Instant.now().plusSeconds(3600), 1, 0);
+
+        Account userA = registerAndLogin();
+        assertThat(put("/cart/items/" + lampId, Map.of("quantity", 1), userA.token()).statusCode()).isEqualTo(200);
+
+        HttpResponse<String> firstCoupon = put("/cart/coupon", Map.of("code", "SAVE10"), userA.token());
+        assertThat(firstCoupon.statusCode()).isEqualTo(200);
+        assertThat(json(firstCoupon).get("revision").asLong()).isEqualTo(2L);
+        assertThat(json(firstCoupon).get("discount").asLong()).isEqualTo(150L);
+        assertThat(json(firstCoupon).get("total").asLong()).isEqualTo(1350L);
+
+        HttpResponse<String> replacedCoupon = put("/cart/coupon", Map.of("code", "ONCE20"), userA.token());
+        assertThat(replacedCoupon.statusCode()).isEqualTo(200);
+        assertThat(json(replacedCoupon).get("revision").asLong()).isEqualTo(3L);
+        assertThat(json(replacedCoupon).get("coupon").get("code").asString()).isEqualTo("ONCE20");
+        assertThat(json(replacedCoupon).get("discount").asLong()).isEqualTo(300L);
+        assertThat(json(replacedCoupon).get("total").asLong()).isEqualTo(1200L);
+
+        assertThat(checkout(userA.token(), newKey(), 3L, 1200L).statusCode()).isEqualTo(201);
+        assertThat(couponUsedCount(onceId)).isEqualTo(1L);
+
+        Account userB = registerAndLogin();
+        assertThat(put("/cart/items/" + lampId, Map.of("quantity", 1), userB.token()).statusCode()).isEqualTo(200);
+        HttpResponse<String> exhaustedCart = put("/cart/coupon", Map.of("code", "ONCE20"), userB.token());
+        assertThat(exhaustedCart.statusCode()).isEqualTo(200);
+        assertThat(json(exhaustedCart).get("coupon").get("eligibility").asString()).isEqualTo("EXHAUSTED");
+        assertThat(json(exhaustedCart).get("discount").asLong()).isZero();
+
+        HttpResponse<String> checkoutFullPrice = checkout(userB.token(), newKey(), 2L, 1500L);
+        HttpResponse<String> checkoutDiscounted = checkout(userB.token(), newKey(), 2L, 1200L);
+        if (isProtected()) {
+            assertThat(checkoutFullPrice.statusCode()).isEqualTo(409);
+            assertThat(checkoutDiscounted.statusCode()).isEqualTo(409);
+            assertThat(ordersCountForUser(userB.id())).isZero();
+            assertThat(couponUsedCount(onceId)).isEqualTo(1L);
+        } else {
+            assertThat(checkoutFullPrice.statusCode()).isEqualTo(201);
+            assertThat(checkoutDiscounted.statusCode()).isEqualTo(201);
+            assertThat(couponUsedCount(onceId)).isEqualTo(3L);
+        }
+    }
+
+    @Test
+    @DisplayName("BL-02: граничные quantity 1 и 99 заменяют количество без инкремента, draft-товар даёт 404")
+    void cartQuantityReplacementAndDraftProductRejection() throws Exception {
+        Account user = registerAndLogin();
+
+        HttpResponse<String> minQty = put("/cart/items/" + lampId, Map.of("quantity", 1), user.token());
+        assertThat(minQty.statusCode()).isEqualTo(200);
+        assertThat(json(minQty).get("revision").asLong()).isEqualTo(1L);
+        assertThat(json(minQty).get("items").get(0).get("quantity").asInt()).isEqualTo(1);
+
+        HttpResponse<String> maxQty = put("/cart/items/" + lampId, Map.of("quantity", 99), user.token());
+        assertThat(maxQty.statusCode()).isEqualTo(200);
+        assertThat(json(maxQty).get("revision").asLong()).isEqualTo(2L);
+        assertThat(json(maxQty).get("items").get(0).get("quantity").asInt()).isEqualTo(99);
+        assertThat(json(maxQty).get("subtotal").asLong()).isEqualTo(99L * 1500L);
+
+        HttpResponse<String> draftAttempt = put("/cart/items/" + draftId, Map.of("quantity", 1), user.token());
+        assertThat(draftAttempt.statusCode()).isEqualTo(404);
+        assertThat(json(get("/cart", user.token())).get("revision").asLong()).isEqualTo(2L);
+    }
+
+    @Test
+    @DisplayName("BL-04: завышенный quotedTotal отклоняется в protected и принимается в vulnerable")
+    void inflatedQuotedTotal() throws Exception {
+        Account user = registerAndLogin();
+        assertThat(put("/cart/items/" + lampId, Map.of("quantity", 1), user.token()).statusCode()).isEqualTo(200);
+
+        HttpResponse<String> response = checkout(user.token(), newKey(), 1L, 1501L);
+
+        if (isProtected()) {
+            assertThat(response.statusCode()).isEqualTo(409);
+            assertThat(ordersCountForUser(user.id())).isZero();
+        } else {
+            assertThat(response.statusCode()).isEqualTo(201);
+            assertThat(json(response).get("total").asLong()).isEqualTo(1501L);
+            assertThat(ordersCountForUser(user.id())).isEqualTo(1);
+        }
+    }
+
     @FunctionalInterface
-    private interface IndexedTask<T> {
+    protected interface IndexedTask<T> {
         T run(int index) throws Exception;
     }
 
-    private <T> List<T> runConcurrently(int count, IndexedTask<T> task) throws Exception {
+    protected <T> List<T> runConcurrently(int count, IndexedTask<T> task) throws Exception {
         ExecutorService pool = Executors.newFixedThreadPool(count);
         CountDownLatch ready = new CountDownLatch(count);
         CountDownLatch start = new CountDownLatch(1);
@@ -434,10 +523,10 @@ public abstract class OrderFlowIntegrationTest extends PostgreSQLIntegrationTest
         }
     }
 
-    private record Account(long id, String token) {
+    protected record Account(long id, String token) {
     }
 
-    private Account registerAndLogin() throws Exception {
+    protected Account registerAndLogin() throws Exception {
         String login = "u" + UUID.randomUUID().toString().replace("-", "").substring(0, 16);
         HttpResponse<String> reg = post("/auth/register", Map.of(
                 "login", login,
@@ -453,7 +542,7 @@ public abstract class OrderFlowIntegrationTest extends PostgreSQLIntegrationTest
         return new Account(userId, json(loggedIn).get("accessToken").asString());
     }
 
-    private long insertProduct(String name, String description, long price, boolean published) {
+    protected long insertProduct(String name, String description, long price, boolean published) {
         return jdbc.sql("""
                         INSERT INTO products (name, description, price, published)
                         VALUES (:name, :description, :price, :published)
@@ -467,7 +556,7 @@ public abstract class OrderFlowIntegrationTest extends PostgreSQLIntegrationTest
                 .single();
     }
 
-    private long insertCoupon(String code, int discountPercent, Instant expiresAt, int maxUses, int usedCount) {
+    protected long insertCoupon(String code, int discountPercent, Instant expiresAt, int maxUses, int usedCount) {
         return jdbc.sql("""
                         INSERT INTO coupons (code, discount_percent, expires_at, max_uses, used_count)
                         VALUES (:code, :discountPercent, :expiresAt, :maxUses, :usedCount)
@@ -482,14 +571,14 @@ public abstract class OrderFlowIntegrationTest extends PostgreSQLIntegrationTest
                 .single();
     }
 
-    private long couponUsedCount(long couponId) {
+    protected long couponUsedCount(long couponId) {
         return jdbc.sql("SELECT used_count FROM coupons WHERE id = :id")
                 .param("id", couponId)
                 .query(Long.class)
                 .single();
     }
 
-    private int ordersCountForUser(long userId) {
+    protected int ordersCountForUser(long userId) {
         return jdbc.sql("SELECT count(*) FROM orders WHERE user_id = :userId")
                 .param("userId", userId)
                 .query(Integer.class)
@@ -506,12 +595,12 @@ public abstract class OrderFlowIntegrationTest extends PostgreSQLIntegrationTest
         jdbc.sql("DELETE FROM products").update();
     }
 
-    private HttpResponse<String> checkout(String token, String idempotencyKey, long cartRevision, long quotedTotal)
+    protected HttpResponse<String> checkout(String token, String idempotencyKey, long cartRevision, long quotedTotal)
             throws Exception {
         return post("/orders", Map.of("cartRevision", cartRevision, "quotedTotal", quotedTotal), idempotencyKey, token);
     }
 
-    private HttpResponse<String> get(String path, String token) throws Exception {
+    protected HttpResponse<String> get(String path, String token) throws Exception {
         HttpRequest.Builder builder = request(path).GET();
         if (token != null) {
             builder.header("Authorization", "Bearer " + token);
@@ -519,7 +608,7 @@ public abstract class OrderFlowIntegrationTest extends PostgreSQLIntegrationTest
         return client.send(builder.build(), HttpResponse.BodyHandlers.ofString());
     }
 
-    private HttpResponse<String> put(String path, Object body, String token) throws Exception {
+    protected HttpResponse<String> put(String path, Object body, String token) throws Exception {
         HttpRequest.Builder builder = request(path)
                 .header("Content-Type", "application/json")
                 .PUT(HttpRequest.BodyPublishers.ofString(jsonMapper.writeValueAsString(body)));
@@ -529,15 +618,20 @@ public abstract class OrderFlowIntegrationTest extends PostgreSQLIntegrationTest
         return client.send(builder.build(), HttpResponse.BodyHandlers.ofString());
     }
 
-    private HttpResponse<String> post(String path, Object body, String idempotencyKey, String token) throws Exception {
+    protected HttpResponse<String> post(String path, Object body, String idempotencyKey, String token) throws Exception {
         return post(path, body, idempotencyKey, token, null);
     }
 
-    private HttpResponse<String> post(String path, Object body, String idempotencyKey, String token, String clientIp)
+    protected HttpResponse<String> post(String path, Object body, String idempotencyKey, String token, String clientIp)
+            throws Exception {
+        return postRawJson(path, jsonMapper.writeValueAsString(body), idempotencyKey, token, clientIp);
+    }
+
+    protected HttpResponse<String> postRawJson(String path, String rawJson, String idempotencyKey, String token, String clientIp)
             throws Exception {
         HttpRequest.Builder builder = request(path)
                 .header("Content-Type", "application/json")
-                .POST(HttpRequest.BodyPublishers.ofString(jsonMapper.writeValueAsString(body)));
+                .POST(HttpRequest.BodyPublishers.ofString(rawJson));
         if (idempotencyKey != null) {
             builder.header("Idempotency-Key", idempotencyKey);
         }
@@ -558,21 +652,21 @@ public abstract class OrderFlowIntegrationTest extends PostgreSQLIntegrationTest
         return "198.18." + (index / 250) + "." + (index % 250 + 1);
     }
 
-    private HttpRequest.Builder request(String path) {
+    protected HttpRequest.Builder request(String path) {
         return HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + BASE_PATH + path))
                 .timeout(Duration.ofSeconds(10))
                 .header("X-Request-Id", UUID.randomUUID().toString());
     }
 
-    private JsonNode json(HttpResponse<String> response) {
+    protected JsonNode json(HttpResponse<String> response) {
         return jsonMapper.readTree(response.body());
     }
 
-    private static String newKey() {
+    protected static String newKey() {
         return "idem-" + UUID.randomUUID();
     }
 
-    private static String encode(String value) {
+    protected static String encode(String value) {
         return URLEncoder.encode(value, StandardCharsets.UTF_8);
     }
 }

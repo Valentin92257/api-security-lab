@@ -7,12 +7,14 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.ActiveProfiles;
 
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 @ActiveProfiles("protected")
 public class ProtectedProductRepositoryIntegrationTest extends PostgreSQLIntegrationTest {
@@ -216,5 +218,33 @@ public class ProtectedProductRepositoryIntegrationTest extends PostgreSQLIntegra
         assertThat(productRepository.existsPublished(lampId)).isTrue();
         assertThat(productRepository.existsPublished(draftId)).isFalse();
         assertThat(productRepository.existsPublished(999_999L)).isFalse();
+    }
+
+    @Test
+    @DisplayName("Апостроф ищется буквально в protected и ломает SQL-конкатенацию в vulnerable")
+    void apostropheIsLiteralInProtected() {
+        long bookId = insertProduct("O'Reilly Security Guide", "Book with apostrophe", 1200, true);
+
+        if (shouldRevealDraftWithInjection()) {
+            assertThatThrownBy(() -> productRepository.search("O'Reilly"))
+                    .isInstanceOf(DataAccessException.class);
+        } else {
+            List<CatalogProduct> products = productRepository.search("O'Reilly");
+            assertThat(products)
+                    .extracting(CatalogProduct::id)
+                    .containsExactly(bookId);
+        }
+    }
+
+    @Test
+    @DisplayName("NoSQL/command-подобные строки и кавычки не раскрывают draft")
+    void noSqlAndCommandLikeStringsDoNotRevealDraft() {
+        List<String> payloads = List.of("{\"$ne\":null}", "; ls -la", "$(id)", "a\"b");
+        for (String payload : payloads) {
+            List<CatalogProduct> products = productRepository.search(payload);
+            assertThat(products)
+                    .extracting(CatalogProduct::id)
+                    .doesNotContain(draftId);
+        }
     }
 }

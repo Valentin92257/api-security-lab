@@ -4,6 +4,7 @@ import lab.shop.PostgreSQLIntegrationTest;
 import lab.shop.api.security.AdjustableClockConfig;
 import lab.shop.api.security.AdjustableClockConfig.AdjustableClock;
 import lab.shop.api.security.JwtProperties;
+import lab.shop.application.repository.CartRepository;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -12,6 +13,11 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.annotation.Import;
+import org.springframework.dao.DataAccessResourceFailureException;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -20,11 +26,18 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.doThrow;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @Import(AdjustableClockConfig.class)
@@ -44,6 +57,12 @@ public abstract class AuthFlowIntegrationTest extends PostgreSQLIntegrationTest 
 
     @Autowired
     private JsonMapper jsonMapper;
+
+    @Autowired
+    private JdbcClient jdbc;
+
+    @MockitoSpyBean
+    private CartRepository cartRepository;
 
     private HttpClient client;
     private static final AtomicInteger loginIpCounter = new AtomicInteger();
@@ -154,6 +173,112 @@ public abstract class AuthFlowIntegrationTest extends PostgreSQLIntegrationTest 
 
         assertThat(response.statusCode()).isEqualTo(401);
         assertThat(response.body()).doesNotContain("accessToken");
+    }
+
+    @Test
+    @DisplayName("Регистрация атомарно создаёт пустую корзину с revision = 0")
+    void registerCreatesEmptyCartWithRevisionZero() throws Exception {
+        Account account = registerAndLogin();
+
+        HttpResponse<String> cartResponse = client.send(
+                request("/cart").header("Authorization", "Bearer " + account.token()).GET().build(),
+                HttpResponse.BodyHandlers.ofString());
+
+        assertThat(cartResponse.statusCode()).isEqualTo(200);
+        JsonNode cart = json(cartResponse);
+        assertThat(cart.get("userId").asLong()).isEqualTo(account.id());
+        assertThat(cart.get("revision").asLong()).isZero();
+        assertThat(cart.get("items").isEmpty()).isTrue();
+        assertThat(cart.get("coupon").isNull()).isTrue();
+        assertThat(cart.get("subtotal").asLong()).isZero();
+        assertThat(cart.get("discount").asLong()).isZero();
+        assertThat(cart.get("total").asLong()).isZero();
+    }
+
+    @Test
+    @DisplayName("Конфликт регистрации 409 срабатывает после нормализации login и отдельно по email")
+    void registerConflictAfterNormalizationAndByEmailOnly() throws Exception {
+        String login = uniqueLogin();
+        String email = login + "@example.com";
+        assertThat(register(login, email).statusCode()).isEqualTo(201);
+
+        HttpResponse<String> duplicateLoginAfterNormalize = register(
+                "  " + login.toUpperCase() + "  ", uniqueLogin() + "@example.com");
+        HttpResponse<String> duplicateEmailAfterNormalize = register(
+                uniqueLogin(), "  " + email.toUpperCase() + "  ");
+
+        assertThat(duplicateLoginAfterNormalize.statusCode()).isEqualTo(409);
+        assertThat(duplicateEmailAfterNormalize.statusCode()).isEqualTo(409);
+    }
+
+    @Test
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    @DisplayName("Гонка одинаковых регистраций создаёт ровно одного пользователя и одну корзину")
+    void concurrentIdenticalRegistrationsCreateSingleUserAndCart() throws Exception {
+        String login = uniqueLogin();
+        String email = login + "@example.com";
+        int attempts = 5;
+
+        ExecutorService pool = Executors.newFixedThreadPool(attempts);
+        CountDownLatch ready = new CountDownLatch(attempts);
+        CountDownLatch start = new CountDownLatch(1);
+        List<HttpResponse<String>> responses = new ArrayList<>(attempts);
+        try {
+            List<Future<HttpResponse<String>>> futures = new ArrayList<>(attempts);
+            for (int i = 0; i < attempts; i++) {
+                futures.add(pool.submit(() -> {
+                    ready.countDown();
+                    start.await();
+                    return register(login, email);
+                }));
+            }
+            assertThat(ready.await(5, TimeUnit.SECONDS)).isTrue();
+            start.countDown();
+            for (Future<HttpResponse<String>> future : futures) {
+                responses.add(future.get(10, TimeUnit.SECONDS));
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+
+        long created = responses.stream().filter(r -> r.statusCode() == 201).count();
+        long conflicts = responses.stream().filter(r -> r.statusCode() == 409).count();
+        assertThat(created).isEqualTo(1);
+        assertThat(conflicts).isEqualTo(attempts - 1);
+
+        Integer usersCount = jdbc.sql("SELECT count(*) FROM users WHERE login = :login")
+                .param("login", login)
+                .query(Integer.class)
+                .single();
+        Integer cartsCount = jdbc.sql("""
+                        SELECT count(*)
+                        FROM carts c
+                        JOIN users u ON u.id = c.user_id
+                        WHERE u.login = :login
+                        """)
+                .param("login", login)
+                .query(Integer.class)
+                .single();
+        assertThat(usersCount).isOne();
+        assertThat(cartsCount).isOne();
+    }
+
+    @Test
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    @DisplayName("Ошибка создания корзины при регистрации откатывает вставку пользователя в обоих режимах")
+    void cartCreationFailureRollsBackUserInsert() throws Exception {
+        String login = uniqueLogin();
+        doThrow(new DataAccessResourceFailureException("Сбой создания корзины"))
+                .when(cartRepository).createEmpty(anyLong(), any(Instant.class));
+
+        HttpResponse<String> response = register(login, login + "@example.com");
+
+        assertThat(response.statusCode()).isEqualTo(500);
+        Integer usersCount = jdbc.sql("SELECT count(*) FROM users WHERE login = :login")
+                .param("login", login)
+                .query(Integer.class)
+                .single();
+        assertThat(usersCount).isZero();
     }
 
     private record Account(long id, String login, String token) {
