@@ -694,7 +694,7 @@ docker compose exec -T shop-vulnerable tail -n 20 /app/logs/decisions.jsonl
 
 Каталог сохраняется при пересоздании контейнера; `docker compose down --volumes` удаляет журналы вместе с данными БД. Ротация: 10 MB/день, архивы до 7 дней и 100 MB. `DECISION_LOG_PATH` задаёт полный путь файла; каталог должен быть доступен на запись пользователю сервиса.
 
-Сейчас журнал охватывает технические проверки request ID, маршрута и размера запроса, проверку JWT в Gateway и ограничение попыток входа в protected Shop (`shop.login-limiter`). Остальные экспериментальные политики Shop подключаются через `DecisionLog.record` по мере реализации. ALLOW относится к одной проверке, а итоговый HTTP-ответ смотрят в access-логе.
+Сейчас журнал охватывает технические проверки request ID, маршрута и размера запроса, проверку JWT в Gateway и защитные проверки в protected Shop (`shop.login-limiter`, `shop.request-validation`, `shop.object-owner`, `shop.checkout`). ALLOW относится к одной проверке, а итоговый HTTP-ответ смотрят в access-логе.
 
 ## Логи и маскирование секретов
 
