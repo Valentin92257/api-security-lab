@@ -7,8 +7,10 @@ Control создаёт и читает trial в PostgreSQL; запуск и пр
 
 `AuthEndpointTest`, `GetUserEndpointTest`, `ProductsEndpointTest`, `CartEndpointTest`
 и `OrdersEndpointTest` проверяют HTTP-контракт всех девяти операций, `MediaTypeEndpointTest` -
-406 на неподдерживаемый Accept для всех операций и 415 для операций с телом. Классы
-`Vulnerable*EndpointTest` повторно используют эти же проверки для vulnerable.
+406 на неподдерживаемый Accept для всех операций и 415 для операций с телом, а
+`ProtectedRequestValidationEndpointTest` - отклонение неизвестных/дублирующихся query-параметров и
+непустого тела у `GET` в `protected`. Классы `Vulnerable*EndpointTest` повторно используют общие
+проверки для vulnerable.
 `AbstractShopEndpointTest` задаёт одинаковые Mockito bean overrides для всех пяти
 сервисов: Spring переиспользует один контекст на профиль, а Mockito сбрасывает моки
 между тестами. HTTP-клиент используется в пределах одного тестового класса.
