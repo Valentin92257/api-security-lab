@@ -6,6 +6,7 @@ import lab.shop.api.exception.NotFoundException;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.test.context.ActiveProfiles;
 import tools.jackson.databind.JsonNode;
@@ -100,7 +101,8 @@ class CartEndpointTest extends AbstractShopEndpointTest {
             "{\"quantity\":1,\"quantity\":2}",
             "{\"quantity\":1,\"userId\":99}"
     })
-    @DisplayName("Ошибки типов, повторные и неизвестные поля quantity отклоняются до вызова сервиса")
+    @EmptySource
+    @DisplayName("Ошибки типов, пустое тело, повторные и неизвестные поля quantity отклоняются до вызова сервиса")
     void invalidQuantityJsonDoesNotReachService(String body) throws Exception {
         HttpResponse<String> response = send(request("/cart/items/5", tokenFor(CURRENT_USER_ID))
                 .header("Content-Type", "application/json")
@@ -174,5 +176,24 @@ class CartEndpointTest extends AbstractShopEndpointTest {
         HttpResponse<String> response = put("/cart/coupon", Map.of("code", "NOPE"), tokenFor(CURRENT_USER_ID));
 
         assertProblem(response, 404, "NOT_FOUND");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "{",
+            "{\"code\":123}",
+            "{\"code\":\"SAVE10\",\"extra\":true}",
+            "{\"code\":\"SAVE10\",\"code\":\"SAVE20\"}",
+            "{\"code\":\"SAVE10\"} {}"
+    })
+    @EmptySource
+    @DisplayName("Некорректный JSON купона отклоняется до вызова сервиса в обоих режимах")
+    void invalidCouponJsonDoesNotReachService(String body) throws Exception {
+        HttpResponse<String> response = send(request("/cart/coupon", tokenFor(CURRENT_USER_ID))
+                .header("Content-Type", "application/json")
+                .PUT(HttpRequest.BodyPublishers.ofString(body)));
+
+        assertProblem(response, 400, "INVALID_REQUEST");
+        verifyNoInteractions(cartService);
     }
 }

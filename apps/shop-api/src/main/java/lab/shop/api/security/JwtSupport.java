@@ -12,8 +12,13 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Objects;
+import java.util.regex.Pattern;
 
 final class JwtSupport {
+
+    private static final long MIN_USER_ID = 1L;
+    private static final long MAX_USER_ID = 9_007_199_254_740_991L;
+    private static final Pattern POSITIVE_ID_PATTERN = Pattern.compile("[1-9][0-9]{0,15}");
 
     static SecretKey key(String secret) {
         return new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256");
@@ -32,9 +37,18 @@ final class JwtSupport {
         decoder.setJwtValidator(new DelegatingOAuth2TokenValidator<>(
                 timestamp,
                 new JwtClaimValidator<Instant>(JwtClaimNames.EXP, Objects::nonNull),
+                new JwtClaimValidator<>(JwtClaimNames.SUB, JwtSupport::isValidSubject),
                 new JwtIssuerValidator(props.issuer()),
                 new JwtClaimValidator<List<String>>(JwtClaimNames.AUD,
                         aud -> aud != null && aud.contains(props.audience()))));
         return decoder;
+    }
+
+    private static boolean isValidSubject(String subject) {
+        if (subject == null || !POSITIVE_ID_PATTERN.matcher(subject).matches()) {
+            return false;
+        }
+        long userId = Long.parseLong(subject);
+        return userId >= MIN_USER_ID && userId <= MAX_USER_ID;
     }
 }

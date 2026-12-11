@@ -1,5 +1,8 @@
 package lab.shop.application.service;
 
+import jakarta.validation.Validator;
+import jakarta.validation.constraints.Email;
+import jakarta.validation.constraints.Size;
 import lab.contracts.shop.model.LoginRequest;
 import lab.contracts.shop.model.LoginResult;
 import lab.contracts.shop.model.RegisterRequest;
@@ -29,7 +32,7 @@ import java.util.regex.Pattern;
 public class AuthService {
 
     private static final Pattern LOGIN_PATTERN = Pattern.compile("[a-z0-9_]{3,32}");
-    private static final Pattern EMAIL_PATTERN = Pattern.compile("^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$");
+    private static final int NAME_MAX_LENGTH = 100;
     private static final int EMAIL_MAX_LENGTH = 254;
     private static final int PASSWORD_MIN_BYTES = 8;
     private static final int PASSWORD_MAX_BYTES = 72;
@@ -41,6 +44,7 @@ public class AuthService {
     private final JwtProperties jwtProperties;
     private final BusinessClock businessClock;
     private final LoginAttemptLimiter loginAttemptLimiter;
+    private final Validator validator;
 
     /**
      * Хеш-пустышка: пароль проверяется и для несуществующего логина, чтобы время ответа не выдавало его.
@@ -53,7 +57,8 @@ public class AuthService {
                        JwtService jwtService,
                        JwtProperties jwtProperties,
                        BusinessClock businessClock,
-                       LoginAttemptLimiter loginAttemptLimiter) {
+                       LoginAttemptLimiter loginAttemptLimiter,
+                       Validator validator) {
         this.userRepository = userRepository;
         this.cartRepository = cartRepository;
         this.passwordEncoder = passwordEncoder;
@@ -61,13 +66,14 @@ public class AuthService {
         this.jwtProperties = jwtProperties;
         this.businessClock = businessClock;
         this.loginAttemptLimiter = loginAttemptLimiter;
+        this.validator = validator;
         this.dummyHash = passwordEncoder.encode("dummy-password");
     }
 
     @Transactional
     public User register(RegisterRequest request) {
         String login = normalizeLogin(request.getLogin());
-        String name = requireText(request.getName(), "name");
+        String name = normalizeName(request.getName());
         String email = normalizeEmail(request.getEmail());
         validatePassword(request.getPassword());
 
@@ -129,12 +135,27 @@ public class AuthService {
         }
     }
 
-    private static String normalizeEmail(String raw) {
+    private static String normalizeName(String raw) {
+        String name = requireText(raw, "name");
+        if (name.length() > NAME_MAX_LENGTH) {
+            throw new BadRequestException("name должен быть не длиннее 100 символов");
+        }
+        return name;
+    }
+
+    private String normalizeEmail(String raw) {
         String email = requireText(raw, "email").toLowerCase(Locale.ROOT);
-        if (email.length() > EMAIL_MAX_LENGTH || !EMAIL_PATTERN.matcher(email).matches()) {
+        if (!validator.validateValue(EmailCandidate.class, "value", email).isEmpty()) {
             throw new BadRequestException("Некорректный формат email");
         }
         return email;
+    }
+
+    private record EmailCandidate(
+            @Email(regexp = ".+@.+\\..+")
+            @Size(max = EMAIL_MAX_LENGTH)
+            String value
+    ) {
     }
 
     private static String requireText(String value, String field) {
