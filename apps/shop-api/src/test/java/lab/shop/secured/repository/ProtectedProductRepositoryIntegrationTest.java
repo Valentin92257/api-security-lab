@@ -7,8 +7,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.transaction.AfterTransaction;
 
 import java.util.List;
 
@@ -21,9 +21,6 @@ public class ProtectedProductRepositoryIntegrationTest extends PostgreSQLIntegra
 
     @Autowired
     protected ProductRepository productRepository;
-
-    @Autowired
-    protected JdbcClient jdbc;
 
     protected long lampId;
     protected long notebookId;
@@ -73,13 +70,18 @@ public class ProtectedProductRepositoryIntegrationTest extends PostgreSQLIntegra
         );
     }
 
+    @AfterTransaction
+    void cleanSeededProducts() {
+        adminJdbc.sql("DELETE FROM products").update();
+    }
+
     protected long insertProduct(
             String name,
             String description,
             int price,
             boolean published
     ) {
-        return jdbc.sql("""
+        return adminJdbc.sql("""
                         INSERT INTO products (name, description, price, published)
                         VALUES (:name, :description, :price, :published)
                         RETURNING id

@@ -49,7 +49,7 @@ PREPARE создаёт чистое состояние после заверше
 
 ## Прикладные гарантии
 
-Protected проверяет владельца по authenticated subject; чужой и отсутствующий объект дают одинаковый 404. SQL каталога параметризован, datasource имеет только SELECT products. Schema validation не заменяет object-level authorization или параметризацию.
+Protected проверяет владельца по authenticated subject; чужой и отсутствующий объект дают одинаковый 404. SQL каталога параметризован; используется единый runtime datasource под ролью `shop_app` с правами только `SELECT` на `products` и без DDL/`TRUNCATE` (миграции выполняет `shop_migrator`). Schema validation не заменяет object-level authorization или параметризацию.
 
 Checkout фиксирует cart revision и поля идемпотентности одной транзакцией с заказом, корзиной и купоном. Тот же key/body возвращает прежний Order; другой body прежнего key или использованная cartRevision — 409. Сервер рассчитывает цену/скидку, проверяет quantity, expiry и coupon limit; locks/conditional update/constraints обеспечивают допустимый commit. Access JWT остаётся многократным.
 

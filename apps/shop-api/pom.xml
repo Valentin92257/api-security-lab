@@ -67,6 +67,18 @@
       <artifactId>spring-boot-starter-test</artifactId>
       <scope>test</scope>
     </dependency>
+    <dependency>
+      <groupId>com.tngtech.archunit</groupId>
+      <artifactId>archunit</artifactId>
+      <version>1.5.1</version>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>net.jqwik</groupId>
+      <artifactId>jqwik</artifactId>
+      <version>1.9.3</version>
+      <scope>test</scope>
+    </dependency>
     <!-- TestContainers -->
     <dependency>
       <groupId>org.springframework.boot</groupId>
@@ -92,6 +104,20 @@
           <include>shop-api.openapi.yaml</include>
           <include>schemas/shop.yaml</include>
           <include>schemas/common.yaml</include>
+        </includes>
+      </testResource>
+      <testResource>
+        <directory>${project.basedir}/../../db/init</directory>
+        <targetPath>db/shop-init</targetPath>
+        <includes>
+          <include>bootstrap.sql</include>
+        </includes>
+      </testResource>
+      <testResource>
+        <directory>${project.basedir}/../../db/shop</directory>
+        <targetPath>db/shop-init</targetPath>
+        <includes>
+          <include>roles.sql</include>
         </includes>
       </testResource>
     </testResources>
