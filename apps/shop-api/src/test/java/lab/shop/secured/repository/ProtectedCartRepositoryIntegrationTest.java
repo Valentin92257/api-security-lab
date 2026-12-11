@@ -11,6 +11,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.transaction.AfterTransaction;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -207,9 +208,9 @@ public class ProtectedCartRepositoryIntegrationTest extends PostgreSQLIntegratio
                         .satisfies(e -> assertThat(((SQLException) e).getSQLState()).isEqualTo("55P03"));
             });
         } finally {
-            jdbc.sql("DELETE FROM carts WHERE id = :id").param("id", cartId).update();
-            jdbc.sql("DELETE FROM users WHERE id = :id").param("id", userId).update();
-            jdbc.sql("DELETE FROM products WHERE id IN (:lampId, :notebookId)")
+            adminJdbc.sql("DELETE FROM carts WHERE id = :id").param("id", cartId).update();
+            adminJdbc.sql("DELETE FROM users WHERE id = :id").param("id", userId).update();
+            adminJdbc.sql("DELETE FROM products WHERE id IN (:lampId, :notebookId)")
                     .param("lampId", lampId)
                     .param("notebookId", notebookId)
                     .update();
@@ -222,13 +223,19 @@ public class ProtectedCartRepositoryIntegrationTest extends PostgreSQLIntegratio
         assertThat(cartRepository.lockByUserId(999_999)).isEmpty();
     }
 
+    @AfterTransaction
+    void cleanSeededFixtures() {
+        adminJdbc.sql("DELETE FROM coupons").update();
+        adminJdbc.sql("DELETE FROM products").update();
+    }
+
     protected long insertUser() {
         String login = "u" + UUID.randomUUID().toString().replace("-", "").substring(0, 16);
         return userRepository.insert(login, "Test User", login + "@example.com", "hash");
     }
 
     protected long insertProduct(String name, long price, boolean published) {
-        return jdbc.sql("""
+        return adminJdbc.sql("""
                         INSERT INTO products (name, price, published)
                         VALUES (:name, :price, :published)
                         RETURNING id
@@ -241,7 +248,7 @@ public class ProtectedCartRepositoryIntegrationTest extends PostgreSQLIntegratio
     }
 
     protected long insertCoupon(String code, int discountPercent, Instant expiresAt, long maxUses) {
-        return jdbc.sql("""
+        return adminJdbc.sql("""
                         INSERT INTO coupons (code, discount_percent, expires_at, max_uses)
                         VALUES (:code, :discountPercent, :expiresAt, :maxUses)
                         RETURNING id

@@ -94,6 +94,20 @@
           <include>schemas/common.yaml</include>
         </includes>
       </testResource>
+      <testResource>
+        <directory>${project.basedir}/../../db/init</directory>
+        <targetPath>db/shop-init</targetPath>
+        <includes>
+          <include>bootstrap.sql</include>
+        </includes>
+      </testResource>
+      <testResource>
+        <directory>${project.basedir}/../../db/shop</directory>
+        <targetPath>db/shop-init</targetPath>
+        <includes>
+          <include>roles.sql</include>
+        </includes>
+      </testResource>
     </testResources>
     <plugins>
       <plugin>

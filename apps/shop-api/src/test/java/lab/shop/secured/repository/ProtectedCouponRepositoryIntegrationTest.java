@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.transaction.AfterTransaction;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -165,9 +166,14 @@ public class ProtectedCouponRepositoryIntegrationTest extends PostgreSQLIntegrat
             }
         } finally {
             pool.shutdownNow();
-            jdbc.sql("DELETE FROM coupons WHERE code IN ('SPRING10', 'OLD20', 'EDGE30', 'RACE99')")
+            adminJdbc.sql("DELETE FROM coupons WHERE code IN ('SPRING10', 'OLD20', 'EDGE30', 'RACE99')")
                     .update();
         }
+    }
+
+    @AfterTransaction
+    void cleanSeededCoupons() {
+        adminJdbc.sql("DELETE FROM coupons").update();
     }
 
     private long insertCoupon(String code, int discountPercent, Instant expiresAt, int maxUses) {
@@ -175,7 +181,7 @@ public class ProtectedCouponRepositoryIntegrationTest extends PostgreSQLIntegrat
     }
 
     private long insertCoupon(String code, int discountPercent, Instant expiresAt, int maxUses, int usedCount) {
-        return jdbc.sql("""
+        return adminJdbc.sql("""
                         INSERT INTO coupons (code, discount_percent, expires_at, max_uses, used_count)
                         VALUES (:code, :discountPercent, :expiresAt, :maxUses, :usedCount)
                         RETURNING id
