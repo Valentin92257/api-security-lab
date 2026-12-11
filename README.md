@@ -285,7 +285,7 @@ Java-контейнеры работают без root с read-only файлов
 PostgreSQL 17 хранит `lab_control`, `lab_detector`, `vulnerable` и `protected` в volume `control-data`.
 `docker compose down` сохраняет данные, `docker compose down --volumes` удаляет их.
 
-PostgreSQL создаёт базы данных через скрипты в `/docker-entrypoint-initdb.d/` при первом запуске с пустым volume. При старте Control Flyway применяет миграции из `db/control/migrations`, включённые в JAR, с отдельными административными credentials. Рабочие запросы используют DML-роль `control_app`. Shop также применяет миграции при старте. Отдельного контейнера миграций нет.
+PostgreSQL создаёт базы данных через скрипты в `/docker-entrypoint-initdb.d/` при первом запуске с пустым volume. При старте Control Flyway применяет миграции из `db/control/migrations`, включённые в JAR, с отдельными административными credentials. Рабочие запросы используют DML-роль `control_app`. Shop также применяет миграции при старте (под отдельной ролью `shop_migrator`, см. ниже). Отдельного контейнера миграций нет.
 `POSTGRES_USER` по умолчанию равен `lab_admin` и должен совпадать с администратором существующего volume.
 Изменение `.env` не меняет созданные роли и пароли. Применённые миграции не редактируй; следующие добавляй как V3, V4 и далее.
 
@@ -334,25 +334,24 @@ Init-скрипт роли и миграция Control `V6__restrict_database_ac
 
 Для самого `shop-api` роли также разделены: Flyway применяет миграции `vulnerable`/`protected` от `shop_migrator` (без
 прав `SUPERUSER`/`CREATEDB`/`CREATEROLE`), а рабочие запросы обоих экземпляров Shop идут через единый
-`spring.datasource` под ролью `shop_app` - только минимальный DML и `USAGE` на `users_id_seq`,`carts_id_seq`,
-`orders_id_seq`, без DDL, `TRUNCATE` и без доступа к `flyway_schema_history` и `check_business_invariants(jsonb)`.  
+`spring.datasource` под ролью `shop_app` - только минимальный DML и `USAGE` на `users_id_seq`, `carts_id_seq`,
+`orders_id_seq`, без DDL, `TRUNCATE` и без доступа к `flyway_schema_history` и `check_business_invariants(jsonb)`.
 Пароль администратора `POSTGRES_PASSWORD` в контейнеры Shop не передаётся. На чистом volume роли создаются
 автоматически, а права `shop_app` выдаёт миграция `V5__shop_app_grants.sql`.
 
-Для уже существующего volume (созданного до разделения ролей Shop) добавь `LAB_SHOP_DB_PASSWORD` и
-`LAB_SHOP_MIGRATION_PASSWORD`из `.env.example` (или перезапусти `./scripts/start.sh`, чтобы дописать ключи), затем
+Для уже существующего volume (созданного до разделения ролей Shop) сначала добавь `LAB_SHOP_DB_PASSWORD` и
+`LAB_SHOP_MIGRATION_PASSWORD` в `.env` (например, через `openssl rand -hex 32`), затем обнови контейнер `db`,
 примени init-скрипт ролей и перезапусти Shop:
 
 ```sh
-docker compose up -d db
+docker compose up -d --build db   # для готовых образов GHCR: docker compose pull db && docker compose up -d db
 docker compose exec -T db sh -c 'psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d postgres -f /docker-entrypoint-initdb.d/30-shop-roles.sql'
 docker compose up -d --build shop-vulnerable shop-protected   # без --build, если используются готовые образы
 ```
 
 Скрипт `30-shop-roles.sql` идемпотентен: создаёт отсутствующие роли, переводит схему `public`, существующие таблицы и
 `check_business_invariants(jsonb)` в `vulnerable`/`protected` во владение `shop_migrator` (сохраняя права
-`fixture_admin`),
-а последующий старт Shop применяет `V5__shop_app_grants.sql`.
+`fixture_admin`), а последующий старт Shop применяет `V5__shop_app_grants.sql`.
 
 ## Detector
 
