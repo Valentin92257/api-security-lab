@@ -1,11 +1,20 @@
-import {button, el, field, modes, pagination, placeholder, problem, row, select, table, time, uuid} from "./dom.js";
+import {button, el, field, link, modes, pagination, placeholder, problem, row, select, table, time, trialHref, uuid} from "./dom.js";
+import {fetchRelatedSteps, relatedRequestIds} from "./report-data.js";
 
-export function journal({api, notify, signal}, id) {
+export function journal({api, notify, signal}, id, query) {
+    const requestedMode = query.get("mode");
+    const incident = query.get("incident");
+    const caseId = query.get("case");
+    const relation = incident ? {kind: "incident", id: incident} : caseId ? {kind: "case", id: caseId} : null;
     const mode = select("steps-mode", [["", "Все режимы"], ...modes.map(value => [value, value])]);
     const requestId = el("input", {
         id: "steps-request-id", type: "text", maxlength: "36", autocomplete: "off",
         spellcheck: "false", "aria-describedby": "steps-filter-error",
     });
+    const initialRequestId = query.get("requestId") ?? "";
+    if (uuid.test(initialRequestId)) requestId.value = initialRequestId;
+    mode.value = modes.includes(requestedMode) ? requestedMode : "";
+    mode.disabled = Boolean(relation);
     const size = select("steps-size", [["20", "20"], ["100", "100"]]);
     const filterError = el("p", {id: "steps-filter-error", class: "field-error", role: "alert"});
     const filters = el("form", {class: "filter-row"}, field("Режим", mode),
@@ -19,13 +28,18 @@ export function journal({api, notify, signal}, id) {
         void load();
     });
     const element = el("section", {class: "section", "aria-labelledby": "journal-title"},
-        el("h2", {id: "journal-title"}, "Журнал шагов"), filters, filterError, alert, data, pages.element);
+        el("h2", {id: "journal-title", tabindex: "-1"}, "Журнал шагов"),
+        relation ? el("p", {class: "scope-line"}, relation.kind === "case" ? "Кейс " : "Инцидент ",
+            el("code", null, relation.id), " ", link("Весь журнал", trialHref(id) + "#journal-title")) : null,
+        filters, filterError, alert, data, pages.element);
 
     let offset = 0;
     let total = 0;
     let limit = 20;
-    let selectedMode = "";
-    let selectedRequestId = "";
+    let selectedMode = mode.value;
+    let selectedRequestId = requestId.value.toLowerCase();
+    let relatedIds;
+    let allRelated;
     let current;
     let loadedKey = null;
     pages.update(offset, limit, total);
@@ -69,8 +83,7 @@ export function journal({api, notify, signal}, id) {
         }
 
         try {
-            const page = await api.steps(id, {limit, offset, mode: selectedMode,
-                requestIds: selectedRequestId ? [selectedRequestId] : []}, requestSignal);
+            const page = await loadPage(requestSignal);
             if (requestSignal.aborted) return;
             total = page.total;
             const key = JSON.stringify(page.items);
@@ -104,6 +117,28 @@ export function journal({api, notify, signal}, id) {
             if (current === local) current = null;
             if (!requestSignal.aborted) pages.update(offset, limit, total);
         }
+    }
+
+    async function loadPage(requestSignal) {
+        const params = {limit, offset, mode: selectedMode, requestIds: selectedRequestId ? [selectedRequestId] : []};
+        if (!relation) return api.steps(id, params, requestSignal);
+        if (!selectedMode) throw new Error("У связанного журнала отсутствует режим прогона");
+
+        if (!relatedIds) {
+            const report = await api.report(id, requestSignal);
+            requestSignal.throwIfAborted();
+            relatedIds = relatedRequestIds(report, selectedMode, relation);
+        }
+        params.requestIds = selectedRequestId ? relatedIds.filter(value => value === selectedRequestId) : relatedIds;
+        if (!params.requestIds.length) return {items: [], total: 0};
+        if (params.requestIds.length <= 100) return api.steps(id, params, requestSignal);
+
+        if (!allRelated) {
+            const items = await fetchRelatedSteps(api, id, selectedMode, params.requestIds, requestSignal);
+            requestSignal.throwIfAborted();
+            allRelated = items;
+        }
+        return {items: allRelated.slice(params.offset, params.offset + params.limit), total: allRelated.length};
     }
 
     async function copyId(value, identifier) {

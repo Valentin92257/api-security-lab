@@ -1,6 +1,7 @@
 import {createControlClient} from "./control.js";
 import {el, field, link, placeholder, problem, uuid} from "./dom.js";
 import {showHistory} from "./history.js";
+import {showReport} from "./report.js";
 import {showTrial} from "./trial.js";
 
 const main = document.querySelector("main");
@@ -37,11 +38,16 @@ function render(loginMessage = "", focus = false) {
     }
 
     const view = {api, root: main, signal: screen.signal, notify};
-    const [, id = ""] = location.pathname.match(/^\/trials\/([^/]+)$/) ?? [];
+    const [, id = "", section, incident] = location.pathname.match(
+        /^\/trials\/([^/]+)(?:\/(report|incidents)(?:\/([^/]+))?)?$/,
+    ) ?? [];
+    const query = new URLSearchParams(location.search);
     if (location.pathname === "/" || location.pathname === "/index.html") {
         showHistory(view);
-    } else if (uuid.test(id)) {
-        showTrial(view, id);
+    } else if (uuid.test(id) && !section) {
+        showTrial(view, id, query);
+    } else if (uuid.test(id) && (!incident || (section === "incidents" && uuid.test(incident)))) {
+        showReport(view, id, section, incident, query);
     } else {
         main.append(el("h1", null, "Страница не найдена"), link("Открыть историю", "/"));
     }
