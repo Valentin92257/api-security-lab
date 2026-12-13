@@ -1,15 +1,16 @@
 import {badge, button, el, finalStates, link, modes, placeholder, problem, stateBadge, time, trialName} from "./dom.js";
 import {journal} from "./journal.js";
+import {trialNavigation} from "./trial-navigation.js";
 
-export function showTrial(view, id) {
+export function showTrial(view, id, query) {
     const {api, root, signal} = view;
     const header = el("header", {class: "trial-header"});
     const progress = el("section", {class: "run-grid", "aria-label": "Прогоны"});
     const warning = el("div");
     const cancellation = el("div");
-    const stream = journal(view, id);
+    const stream = journal(view, id, query);
     const cancel = button("Отменить проверку", cancelTrial, "button danger-button");
-    const data = el("div", {hidden: ""}, header, cancellation, progress, stream.element);
+    const data = el("div", {hidden: ""}, header, trialNavigation(view, id, "trial"), cancellation, progress, stream.element);
 
     root.append(el("div", {class: "breadcrumb"}, link("История", "/")), warning, data);
     warning.append(placeholder("Загружаем проверку…", true));
@@ -28,9 +29,15 @@ export function showTrial(view, id) {
         try {
             const next = await api.trial(id, signal);
             if (signal.aborted) return;
-            const changed = !trial || JSON.stringify(trial) !== JSON.stringify(next);
+            const first = !trial;
+            const changed = first || JSON.stringify(trial) !== JSON.stringify(next);
             trial = next;
             if (changed) renderTrial();
+            if (first && location.hash === "#journal-title") {
+                const title = stream.element.querySelector("h2");
+                title.focus({preventScroll: true});
+                title.scrollIntoView();
+            }
             warning.replaceChildren();
             void stream.refresh();
         } catch (error) {

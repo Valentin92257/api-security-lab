@@ -16,9 +16,12 @@ class OperatorUiController {
     private static final String HOME = "/";
     private static final String INDEX = "/index.html";
     private static final String TRIAL = "/trials/{trialId}";
+    private static final String REPORT = TRIAL + "/report";
+    private static final String INCIDENTS = TRIAL + "/incidents";
+    private static final String INCIDENT = INCIDENTS + "/{incidentId}";
     private static final Pattern UI_ASSET = Pattern.compile("/ui/[a-z-]+\\.(css|js)");
     private static final String UUID_SEGMENT = "[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}";
-    private static final Pattern TRIAL_PAGE = Pattern.compile("/trials/" + UUID_SEGMENT);
+    private static final Pattern TRIAL_PAGE = Pattern.compile("/trials/" + UUID_SEGMENT + "(?:/report|/incidents(?:/" + UUID_SEGMENT + ")?)?");
     private static final Resource SHELL = new ClassPathResource("static/index.html");
 
     static boolean isPublicRead(String method, String path) {
@@ -29,7 +32,7 @@ class OperatorUiController {
                 || UI_ASSET.matcher(path).matches();
     }
 
-    @GetMapping(value = {HOME, INDEX, TRIAL}, produces = MediaType.TEXT_HTML_VALUE)
+    @GetMapping(value = {HOME, INDEX, TRIAL, REPORT, INCIDENTS, INCIDENT}, produces = MediaType.TEXT_HTML_VALUE)
     ResponseEntity<Resource> shell() {
         return ResponseEntity.ok()
                 .contentType(MediaType.TEXT_HTML)

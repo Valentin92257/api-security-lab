@@ -48,6 +48,7 @@ export function createControlClient(onExpired) {
         },
         trials: (limit, offset, signal) => request("/trials?" + new URLSearchParams({limit, offset}), {signal}),
         trial: (id, signal) => request(trialPath(id), {signal}),
+        report: (id, signal) => request(trialPath(id) + "/report", {signal}),
         cancel: (id, signal) => request(trialPath(id) + "/cancel", {method: "POST", signal}),
         steps(id, {limit, offset, mode, requestIds = []}, signal) {
             const query = new URLSearchParams({limit, offset});
