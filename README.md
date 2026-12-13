@@ -218,6 +218,9 @@ Container Registry для `linux/amd64` и `linux/arm64` после зелёны
 - `ghcr.io/valentin92257/api-security-lab/lab-control`
 - `ghcr.io/valentin92257/api-security-lab/lab-db`
 
+После публикации `publish.yml` проверяет, что у всех 5 образов в манифесте есть обе платформы, и выполняет чистую
+установку через `install.sh` по тегу `sha-<7>` на раннерах amd64 и arm64 (`install-smoke`).
+
 Правила тегов в GHCR:
 
 - `push` в `main` → `:latest` и `:sha-<7 символов коммита>`;
