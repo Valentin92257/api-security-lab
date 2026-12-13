@@ -1,6 +1,7 @@
 import {createControlClient} from "./control.js";
 import {el, field, link, placeholder, problem, uuid} from "./dom.js";
 import {showHistory} from "./history.js";
+import {showLearning} from "./learn.js";
 import {showReport} from "./report.js";
 import {showTrial} from "./trial.js";
 
@@ -24,9 +25,11 @@ function render(loginMessage = "", focus = false) {
     screen = new AbortController();
     const signedIn = api.hasSession();
     navigation.hidden = !signedIn;
-    const historyLink = navigation.querySelector(".nav-link");
-    if (signedIn && location.pathname === "/") historyLink.setAttribute("aria-current", "page");
-    else historyLink.removeAttribute("aria-current");
+    const currentPath = location.pathname === "/index.html" ? "/" : location.pathname;
+    for (const item of navigation.querySelectorAll(".nav-link")) {
+        if (signedIn && item.pathname === currentPath) item.setAttribute("aria-current", "page");
+        else item.removeAttribute("aria-current");
+    }
     main.classList.toggle("login-page", !signedIn);
     document.title = "API Security Lab";
     main.replaceChildren();
@@ -44,6 +47,8 @@ function render(loginMessage = "", focus = false) {
     const query = new URLSearchParams(location.search);
     if (location.pathname === "/" || location.pathname === "/index.html") {
         showHistory(view);
+    } else if (currentPath === "/learn") {
+        showLearning(view);
     } else if (uuid.test(id) && !section) {
         showTrial(view, id, query);
     } else if (uuid.test(id) && (!incident || (section === "incidents" && uuid.test(incident)))) {

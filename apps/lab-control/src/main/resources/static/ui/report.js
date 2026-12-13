@@ -1,5 +1,6 @@
 import {badge, el, link, modes, placeholder, problem, row, stateBadge, table, trialHref, trialName} from "./dom.js";
 import {attackEffect, pairCases, runMetrics} from "./report-data.js";
+import {reportInsights} from "./report-insights.js";
 import {incidentDetail, incidentList} from "./incidents.js";
 import {stepsHref, trialNavigation} from "./trial-navigation.js";
 
@@ -90,6 +91,7 @@ function comparison(report, id, query) {
                     row("Неполные эпизоды", ...metrics.map(item => item?.incompleteEpisodes ?? "Нет данных"))],
                     "metrics-table"))),
         el("div", {class: "run-notes"}, ...modes.map((mode, i) => runNote(mode, runs[i]))),
+        reportInsights(report.runs, report.families, episode),
         el("section", {class: "section", "aria-labelledby": "cases-title"}, el("h2", {id: "cases-title"}, "Кейсы"),
             episode ? el("p", {class: "scope-line"}, "Эпизод ", el("code", null, episode), " ", link("Все кейсы", trialHref(id) + "/report")) : null,
             pairs.length ? comparisonTable(pairs, id) : placeholder(episode ? "Кейсы этого эпизода отсутствуют." : "В отчёте пока нет кейсов.")));

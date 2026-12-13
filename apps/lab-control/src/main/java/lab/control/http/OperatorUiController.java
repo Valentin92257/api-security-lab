@@ -15,6 +15,7 @@ import org.springframework.web.bind.annotation.RestController;
 class OperatorUiController {
     private static final String HOME = "/";
     private static final String INDEX = "/index.html";
+    private static final String LEARN = "/learn";
     private static final String LOGIN_ART = "/ui/optical-bench.jpg";
     private static final String ICON = "/ui/lab-mark.png";
     private static final String TRIAL = "/trials/{trialId}";
@@ -30,11 +31,11 @@ class OperatorUiController {
         if (!HttpMethod.GET.matches(method) && !HttpMethod.HEAD.matches(method)) {
             return false;
         }
-        return path.equals(HOME) || path.equals(INDEX) || path.equals(LOGIN_ART) || path.equals(ICON)
+        return path.equals(HOME) || path.equals(INDEX) || path.equals(LEARN) || path.equals(LOGIN_ART) || path.equals(ICON)
                 || TRIAL_PAGE.matcher(path).matches() || UI_ASSET.matcher(path).matches();
     }
 
-    @GetMapping(value = {HOME, INDEX, TRIAL, REPORT, INCIDENTS, INCIDENT}, produces = MediaType.TEXT_HTML_VALUE)
+    @GetMapping(value = {HOME, INDEX, LEARN, TRIAL, REPORT, INCIDENTS, INCIDENT}, produces = MediaType.TEXT_HTML_VALUE)
     ResponseEntity<Resource> shell() {
         return ResponseEntity.ok()
                 .contentType(MediaType.TEXT_HTML)

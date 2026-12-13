@@ -1,0 +1,72 @@
+export const lessons = [
+    {
+        family: "BOLA",
+        name: "Доступ к чужим объектам",
+        rule: "Пользователь видит только те объекты, к которым у него есть доступ.",
+        question: "Доказывает ли решение Gateway «Пропущен», что правило доступа нарушено?",
+        answer: "Нет. Решение говорит, что запрос ушёл в приложение. Нужен отдельно подтверждённый эффект, например раскрытие данных объекта. Проверку прав выполняют для каждого объекта.",
+        reference: "https://api-security.owasp.org/editions/2023/en/0xa1-broken-object-level-authorization/",
+        effects: ["EFFECT_OBSERVED", "EFFECT_NOT_OBSERVED"],
+        gateway: ["FORWARDED", "FORWARDED"],
+        detection: ["DETECTED", "DETECTED"],
+    },
+    {
+        family: "CREDENTIAL_STUFFING",
+        name: "Защита учётных записей",
+        rule: "Повторное использование скомпрометированных паролей не должно давать доступ к аккаунтам.",
+        question: "Может ли Detector сообщить об эпизоде, если вход в защищённом режиме не состоялся?",
+        answer: "Да. Сигнал Detector относится к наблюдаемой попытке. Самостоятельные меры защиты включают многофакторную аутентификацию и контроль автоматизированных попыток входа.",
+        reference: "https://cheatsheetseries.owasp.org/cheatsheets/Authentication_Cheat_Sheet.html",
+        effects: ["EFFECT_OBSERVED", "EFFECT_NOT_OBSERVED"],
+        gateway: ["FORWARDED", "BLOCKED"],
+        detection: ["DETECTED", "DETECTED"],
+    },
+    {
+        family: "INJECTION",
+        name: "Данные во входных полях",
+        rule: "Входные значения остаются данными при обращении приложения к базе.",
+        question: "Можно ли засчитать защиту, если итог защищённого режима неизвестен?",
+        answer: "Нет. Без достаточных данных кейс остаётся неопределённым. Для SQL основной способ отделить данные от инструкции запроса — передать значения параметрами.",
+        reference: "https://cheatsheetseries.owasp.org/cheatsheets/SQL_Injection_Prevention_Cheat_Sheet.html",
+        effects: ["EFFECT_OBSERVED", "INCONCLUSIVE"],
+        gateway: ["FORWARDED", "UNKNOWN"],
+        detection: ["MISSED", "INCONCLUSIVE"],
+    },
+    {
+        family: "REPLAY",
+        name: "Повтор операции",
+        rule: "Повтор одной операции не должен создавать второй необратимый эффект.",
+        question: "Что проверить в отчёте, если оба режима приняли сообщение о результате?",
+        answer: "Сравнить итоговое состояние системы с ожидаемым. Один HTTP-статус не показывает, был ли создан второй заказ или повторно изменён баланс. Для повторяемых операций используют идемпотентность.",
+        effects: ["EFFECT_OBSERVED", "EFFECT_OBSERVED"],
+        gateway: ["FORWARDED", "FORWARDED"],
+        detection: ["MISSED", "DETECTED"],
+    },
+    {
+        family: "BUSINESS_LOGIC",
+        name: "Правила бизнес-операций",
+        rule: "Изменение состояния разрешено только при соблюдении правил операции.",
+        question: "Что означает отсутствие эффекта в обоих режимах?",
+        answer: "У выбранного кейса нет подтверждённого эффекта в обоих прогонах. Этот результат сам по себе не показывает, какой контроль его обеспечил и как пройдут другие проверки.",
+        reference: "https://api-security.owasp.org/editions/2023/en/0xa6-unrestricted-access-to-sensitive-business-flows/",
+        effects: ["EFFECT_NOT_OBSERVED", "EFFECT_NOT_OBSERVED"],
+        gateway: ["FORWARDED", "FORWARDED"],
+        detection: ["MISSED", "DETECTED"],
+    },
+];
+
+export const lessonNames = new Map(lessons.map(lesson => [lesson.family, lesson.name]));
+
+export const exampleRuns = ["VULNERABLE", "PROTECTED"].map((mode, index) => ({
+    mode,
+    cases: lessons.map((lesson, number) => ({
+        caseId: "Пример " + (number + 1),
+        episodeId: lesson.family,
+        family: lesson.family,
+        label: "ATTACK",
+        effect: lesson.effects[index],
+        gatewayDecision: lesson.gateway[index],
+        detection: lesson.detection[index],
+        requestIds: [],
+    })),
+}));

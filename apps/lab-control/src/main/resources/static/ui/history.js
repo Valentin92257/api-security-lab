@@ -65,6 +65,7 @@ function emptyHistory() {
     return el("section", {class: "history-empty"},
         el("div", {class: "empty-copy"},
             el("h2", null, "В истории пока нет проверок."),
-            el("p", null, "Здесь появятся сохранённые испытания. Из записи можно открыть журнал, сравнение режимов и инциденты.")),
+            el("p", null, "Здесь появятся сохранённые испытания. Из записи можно открыть журнал, сравнение режимов и инциденты."),
+            link("Открыть учебный разбор", "/learn", "button primary")),
         el("div", {class: "empty-art", "aria-hidden": "true"}, track(), track()));
 }

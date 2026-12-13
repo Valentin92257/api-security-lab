@@ -314,7 +314,7 @@ class ControlApiIntegrationTest {
     void servesPublicOperatorShellWithoutOpeningTheControlApi() throws Exception {
         String origin = "http://localhost:" + port;
         String trial = "/trials/" + UUID.randomUUID();
-        for (String path : List.of("/", trial, trial + "/report", trial + "/incidents",
+        for (String path : List.of("/", "/learn", trial, trial + "/report", trial + "/incidents",
                 trial + "/incidents/" + UUID.randomUUID())) {
             var shell = HTTP.send(HttpRequest.newBuilder(URI.create(origin + path)).GET().build(),
                     HttpResponse.BodyHandlers.ofString());
