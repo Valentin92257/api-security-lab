@@ -20,6 +20,7 @@ API Security Lab - локальный учебный стенд для иссл�
 | `05-scenarios-and-experiments.md` | Угрозы, runner, служебный протокол, состояния, независимый эталон и метрики |
 | `06-implementation-and-testing.md` | Этапы, первая интеграция, тестирование, требования приёмки и демонстрация |
 | `07-demo.md` | Сценарий демонстрации спринта 2: шаги `scripts/demo.sh`, ожидаемый результат и ограничения |
+| [Интерфейс оператора](ui-operator-design.md) | Визуальная система, переходы и поставка интерфейса |
 | [ADR-0001](adr/0001-runner-inside-control.md) | Runner внутри Control: решение, причины и последствия |
 | [ADR-0002](adr/0002-detector-ingestion-and-storage.md) | HTTP-приём логов Detector, схема PostgreSQL и миграции, идемпотентность, finish и права токенов |
 
