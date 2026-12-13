@@ -60,11 +60,11 @@ function showLogin(signal, message) {
         id: "operator-token", type: "password", required: "", autocomplete: "off",
         spellcheck: "false", "aria-describedby": "token-hint",
     });
-    const submit = el("button", {type: "submit", class: "button primary"}, "Войти");
+    const submit = el("button", {type: "submit", class: "button primary login-submit"}, "Войти");
     const response = el("div", {class: "login-feedback"});
     if (message) response.append(placeholder(message, true));
 
-    const form = el("form", {class: "login-form", method: "post"}, el("h2", null, "Вход в Control"),
+    const form = el("form", {class: "login-form", method: "post"}, el("h2", null, "Доступ оператора"),
         field("Токен оператора", token,
             el("p", {id: "token-hint", class: "muted"}, "Значение ", el("code", null, "LAB_OPERATOR_TOKEN"), " из файла .env.")),
         response, submit);
@@ -104,8 +104,12 @@ function showLogin(signal, message) {
 
     main.append(el("section", {class: "login-layout", "aria-labelledby": "login-title"},
         el("div", {class: "login-intro"},
-            el("h1", {id: "login-title"}, "Доступ оператора"),
-            el("p", null, "Локальный стенд проверки защиты API.")), form));
+            el("img", {class: "login-art", src: "/ui/optical-bench.jpg", alt: "",
+                width: 1440, height: 960, fetchpriority: "high"}),
+            el("div", {class: "login-intro-copy"},
+                el("h1", {id: "login-title"}, "Проверка защиты API"),
+                el("p", null, "Сравнение двух режимов, журнал запросов и разбор инцидентов."))),
+        el("div", {class: "login-side"}, form)));
 }
 
 document.querySelector("#signout").addEventListener("click", () => {

@@ -256,6 +256,47 @@ class ControlApiIntegrationTest {
     }
 
     @Test
+    void readsArchivedProgressByRunAndKeepsAnUnstartedModePending() throws Exception {
+        UUID trialId = UUID.randomUUID();
+        UUID runId = UUID.randomUUID();
+        admin.sql("""
+                INSERT INTO control.trials
+                    (trial_id, idempotency_key, families, seed, state, planned_steps, finished_steps, cleanup_safe)
+                VALUES (:id, :key, '["BOLA"]'::jsonb, 42, 'CANCELLED', 8, 2, true)
+                """).param("id", trialId).param("key", UUID.randomUUID()).update();
+        insertStep(trialId.toString(), runId, UUID.randomUUID(),
+                "VULNERABLE", "RESPONSE", 200, "2026-12-01T10:00:00Z");
+        insertStep(trialId.toString(), runId, UUID.randomUUID(),
+                "VULNERABLE", "RESPONSE", 200, "2026-12-01T10:00:01Z");
+        admin.sql("""
+                INSERT INTO control.trial_reports (trial_id, report) VALUES (:id, CAST(:report AS jsonb))
+                """).param("id", trialId).param("report", """
+                {
+                  "trialId": "%s", "seed": 42, "state": "CANCELLED", "families": ["BOLA"],
+                  "runs": [{"runId": "%s", "mode": "VULNERABLE", "state": "CANCELLED",
+                            "cases": [], "incidents": null}]
+                }
+                """.formatted(trialId, runId)).update();
+
+        var response = get("/trials/" + trialId);
+        assertThat(response.statusCode()).isEqualTo(200);
+        JsonNode runs = body(response).get("runs");
+        assertThat(runs.size()).isEqualTo(2);
+        JsonNode first = runs.get(0);
+        assertThat(first.get("runId").asString()).isEqualTo(runId.toString());
+        assertThat(first.get("mode").asString()).isEqualTo("VULNERABLE");
+        assertThat(first.get("state").asString()).isEqualTo("CANCELLED");
+        assertThat(first.get("plannedSteps").asLong()).isEqualTo(4);
+        assertThat(first.get("finishedSteps").asLong()).isEqualTo(2);
+        JsonNode second = runs.get(1);
+        assertThat(second.get("runId").isNull()).isTrue();
+        assertThat(second.get("mode").asString()).isEqualTo("PROTECTED");
+        assertThat(second.get("state").asString()).isEqualTo("PENDING");
+        assertThat(second.get("plannedSteps").asLong()).isEqualTo(4);
+        assertThat(second.get("finishedSteps").asLong()).isZero();
+    }
+
+    @Test
     void requiresOperatorBearerAndKeepsHealthPublic() throws Exception {
         for (String token : new String[]{null, "shop-token"}) {
             var response = send("GET", "/trials", null, token, null);
@@ -280,13 +321,17 @@ class ControlApiIntegrationTest {
             assertThat(shell.statusCode()).isEqualTo(200);
             assertThat(shell.headers().firstValue("content-type").orElseThrow()).startsWith("text/html");
             assertThat(shell.headers().firstValue("content-security-policy").orElseThrow())
-                    .contains("frame-ancestors 'none'", "connect-src 'self'");
+                    .contains("frame-ancestors 'none'", "connect-src 'self'", "img-src 'self'");
             assertThat(shell.body()).contains("/ui/app.js");
         }
         var script = HTTP.send(HttpRequest.newBuilder(URI.create(origin + "/ui/app.js")).GET().build(),
                 HttpResponse.BodyHandlers.ofString());
         assertThat(script.statusCode()).isEqualTo(200);
         assertThat(script.headers().firstValue("content-type").orElseThrow()).contains("javascript");
+        var image = HTTP.send(HttpRequest.newBuilder(URI.create(origin + "/ui/optical-bench.jpg")).GET().build(),
+                HttpResponse.BodyHandlers.discarding());
+        assertThat(image.statusCode()).isEqualTo(200);
+        assertThat(image.headers().firstValue("content-type").orElseThrow()).startsWith("image/jpeg");
         assertThat(send("GET", "/scenarios", null, null, null).statusCode()).isEqualTo(401);
         assertThat(send("GET", "/trials/" + UUID.randomUUID(), null, null, null).statusCode()).isEqualTo(401);
     }

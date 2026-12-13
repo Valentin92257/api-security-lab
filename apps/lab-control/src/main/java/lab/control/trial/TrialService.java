@@ -1,11 +1,14 @@
 package lab.control.trial;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
 
+import lab.contracts.control.model.RunProgress;
+import lab.contracts.control.model.RunReport;
 import lab.contracts.control.model.TrialReport;
 import lab.control.result.StepResultRepository;
 import lab.control.runner.GatewayTarget;
@@ -58,6 +61,36 @@ public class TrialService {
     }
 
     @Transactional(readOnly = true)
+    public TrialDetail detail(UUID id) {
+        TrialSnapshot trial = get(id);
+        List<RunProgress> runs = switch (TrialState.valueOf(trial.state())) {
+            case PREPARING, RUNNING, FINALIZING -> List.of();
+            case COMPLETED, CANCELLED, FAILED, INCONCLUSIVE -> repository.findReport(id)
+                    .map(report -> reportProgress(trial, report))
+                    .orElseGet(List::of);
+        };
+        return new TrialDetail(trial, runs);
+    }
+
+    private List<RunProgress> reportProgress(TrialSnapshot trial, TrialReport report) {
+        Map<UUID, Long> finishedByRun = steps.countByRun(trial.id());
+        // The ordinary plan is identical for both modes. Archived trials store its combined size.
+        long plannedPerMode = trial.plannedSteps() % 2 == 0 ? trial.plannedSteps() / 2 : 0;
+        return List.of(RunProgress.ModeEnum.VULNERABLE, RunProgress.ModeEnum.PROTECTED).stream()
+                .map(mode -> {
+                    var run = report.getRuns().stream().filter(item -> item.getMode().name().equals(mode.name()))
+                            .findFirst().orElse(null);
+                    if (run == null) {
+                        return new RunProgress(null, mode, RunProgress.StateEnum.PENDING, plannedPerMode, 0L);
+                    }
+                    long finished = finishedByRun.getOrDefault(run.getRunId(), 0L);
+                    long planned = run.getState() == RunReport.StateEnum.COMPLETED ? finished : plannedPerMode;
+                    return new RunProgress(run.getRunId(), mode, RunProgress.StateEnum.valueOf(run.getState().name()),
+                            planned, finished);
+                }).toList();
+    }
+
+    @Transactional(readOnly = true)
     public TrialList list(int limit, int offset) {
         return new TrialList(repository.list(limit, offset), repository.count());
     }
@@ -101,6 +134,9 @@ public class TrialService {
     }
 
     public record StepList(List<StepResult> items, long total) {
+    }
+
+    public record TrialDetail(TrialSnapshot trial, List<RunProgress> runs) {
     }
 
     public record TrialList(List<TrialSnapshot> items, long total) {
