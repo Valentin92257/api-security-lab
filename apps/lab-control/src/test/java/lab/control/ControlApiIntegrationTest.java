@@ -269,6 +269,26 @@ class ControlApiIntegrationTest {
         assertThat(health.body()).contains("\"status\":\"UP\"");
     }
 
+    @Test
+    void servesPublicOperatorShellWithoutOpeningTheControlApi() throws Exception {
+        String origin = "http://localhost:" + port;
+        for (String path : List.of("/", "/trials/" + UUID.randomUUID())) {
+            var shell = HTTP.send(HttpRequest.newBuilder(URI.create(origin + path)).GET().build(),
+                    HttpResponse.BodyHandlers.ofString());
+            assertThat(shell.statusCode()).isEqualTo(200);
+            assertThat(shell.headers().firstValue("content-type").orElseThrow()).startsWith("text/html");
+            assertThat(shell.headers().firstValue("content-security-policy").orElseThrow())
+                    .contains("frame-ancestors 'none'", "connect-src 'self'");
+            assertThat(shell.body()).contains("/ui/app.js");
+        }
+        var script = HTTP.send(HttpRequest.newBuilder(URI.create(origin + "/ui/app.js")).GET().build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertThat(script.statusCode()).isEqualTo(200);
+        assertThat(script.headers().firstValue("content-type").orElseThrow()).contains("javascript");
+        assertThat(send("GET", "/scenarios", null, null, null).statusCode()).isEqualTo(401);
+        assertThat(send("GET", "/trials/" + UUID.randomUUID(), null, null, null).statusCode()).isEqualTo(401);
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"bearer", "bEaReR"})
     void acceptsBearerSchemeWithoutChangingTokenCase(String scheme) throws Exception {

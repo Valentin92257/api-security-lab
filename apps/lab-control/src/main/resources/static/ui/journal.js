@@ -1,0 +1,125 @@
+import {button, el, field, modes, pagination, placeholder, problem, row, select, table, time, uuid} from "./dom.js";
+
+export function journal({api, notify, signal}, id) {
+    const mode = select("steps-mode", [["", "Все режимы"], ...modes.map(value => [value, value])]);
+    const requestId = el("input", {
+        id: "steps-request-id", type: "text", maxlength: "36", autocomplete: "off",
+        spellcheck: "false", "aria-describedby": "steps-filter-error",
+    });
+    const size = select("steps-size", [["20", "20"], ["100", "100"]]);
+    const filterError = el("p", {id: "steps-filter-error", class: "field-error", role: "alert"});
+    const filters = el("form", {class: "filter-row"}, field("Режим", mode),
+        field("Request ID", requestId),
+        el("button", {class: "button", type: "submit"}, "Найти"),
+        field("Строк на странице", size));
+    const alert = el("div", null);
+    const data = el("div", null, placeholder("Загружаем журнал…", true));
+    const pages = pagination("Страницы журнала", newOffset => {
+        offset = newOffset;
+        void load();
+    });
+    const element = el("section", {class: "section", "aria-labelledby": "journal-title"},
+        el("h2", {id: "journal-title"}, "Журнал шагов"), filters, filterError, alert, data, pages.element);
+
+    let offset = 0;
+    let total = 0;
+    let limit = 20;
+    let selectedMode = "";
+    let selectedRequestId = "";
+    let current;
+    let loadedKey = null;
+    pages.update(offset, limit, total);
+
+    filters.addEventListener("submit", event => {
+        event.preventDefault();
+        const value = requestId.value.trim();
+        if (value && !uuid.test(value)) {
+            filterError.textContent = "Укажите Request ID в формате UUID.";
+            requestId.setAttribute("aria-invalid", "true");
+            requestId.focus();
+            return;
+        }
+        filterError.textContent = "";
+        requestId.removeAttribute("aria-invalid");
+        selectedRequestId = value.toLowerCase();
+        selectedMode = mode.value;
+        offset = 0;
+        void load();
+    });
+
+    mode.addEventListener("change", () => filters.requestSubmit());
+    size.addEventListener("change", () => {
+        limit = Number(size.value);
+        offset = 0;
+        void load();
+    });
+
+    async function load(passive = false) {
+        if (passive && current) return;
+        current?.abort();
+        const local = new AbortController();
+        current = local;
+        const requestSignal = AbortSignal.any([signal, local.signal]);
+
+        if (!passive) {
+            loadedKey = null;
+            alert.replaceChildren();
+            data.replaceChildren(placeholder("Загружаем журнал…", true));
+            pages.update(offset, limit, total, true);
+        }
+
+        try {
+            const page = await api.steps(id, {limit, offset, mode: selectedMode,
+                requestIds: selectedRequestId ? [selectedRequestId] : []}, requestSignal);
+            if (requestSignal.aborted) return;
+            total = page.total;
+            const key = JSON.stringify(page.items);
+            if (key !== loadedKey) {
+                const focusedRequest = data.contains(document.activeElement) ? document.activeElement.dataset.copyId : null;
+                const rows = page.items.map(step => {
+                    const identifier = el("code", null, step.requestId);
+                    const copy = button("Копировать", () => copyId(step.requestId, identifier), "copy-button");
+                    copy.dataset.copyId = step.requestId;
+                    copy.setAttribute("aria-label", "Копировать Request ID " + step.requestId);
+                    return row(time(step.startedAt), step.mode,
+                        el("code", {class: "http-route"}, el("strong", null, step.method), " ", step.route),
+                        el("code", null, step.status ?? ""), el("code", null, step.outcome),
+                        el("span", {class: "numbers"}, step.durationMillis + " мс"),
+                        el("span", {class: "request-id"}, identifier, copy));
+                });
+                data.replaceChildren(rows.length
+                    ? table("Журнал шагов", ["Начало", "Режим", "Запрос", "HTTP", "Итог", "Длительность", "Request ID"], rows, "steps-table")
+                    : placeholder(offset ? "На этой странице шагов нет." : "Нет шагов для выбранного фильтра."));
+                if (focusedRequest) {
+                    data.querySelector('[data-copy-id="' + CSS.escape(focusedRequest) + '"]')?.focus({preventScroll: true});
+                }
+                loadedKey = key;
+            }
+            alert.replaceChildren();
+        } catch (error) {
+            if (requestSignal.aborted) return;
+            if (loadedKey === null) data.replaceChildren();
+            alert.replaceChildren(problem(error, () => load(loadedKey !== null)));
+        } finally {
+            if (current === local) current = null;
+            if (!requestSignal.aborted) pages.update(offset, limit, total);
+        }
+    }
+
+    async function copyId(value, identifier) {
+        try {
+            await navigator.clipboard.writeText(value);
+            if (!signal.aborted) notify("Request ID скопирован");
+        } catch {
+            if (signal.aborted) return;
+            const selection = window.getSelection();
+            const range = document.createRange();
+            range.selectNodeContents(identifier);
+            selection?.removeAllRanges();
+            selection?.addRange(range);
+            notify("Request ID выделен для копирования");
+        }
+    }
+
+    return {element, refresh: () => load(true)};
+}
