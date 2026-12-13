@@ -66,6 +66,7 @@
             <generateApiDocumentation>false</generateApiDocumentation>
             <generateModelDocumentation>false</generateModelDocumentation>
             <cleanupOutput>true</cleanupOutput>
+            <skipIfSpecIsUnchanged>true</skipIfSpecIsUnchanged>
             <generateSupportingFiles>false</generateSupportingFiles>
             <configOptions>
               <interfaceOnly>true</interfaceOnly>
