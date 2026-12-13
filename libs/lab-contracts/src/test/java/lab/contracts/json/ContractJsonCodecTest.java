@@ -5,6 +5,7 @@ import lab.contracts.control.model.IncidentAssessment;
 import lab.contracts.common.model.Problem;
 import lab.contracts.control.model.RunReport;
 import lab.contracts.control.model.Trial;
+import lab.contracts.control.model.StepPage;
 import lab.contracts.control.model.TrialReport;
 import lab.contracts.detector.model.AccessLog;
 import lab.contracts.detector.model.AnalysisStatus;
@@ -44,6 +45,8 @@ class ContractJsonCodecTest {
         CreateTrialRequest startTrial = codec.read(startTrialJson, CreateTrialRequest.class);
         assertThat(startTrial.getFamilies()).hasSize(2);
         assertThat(startTrial.getSeed()).isEqualTo(42);
+        assertThat(startTrial.getName()).isEqualTo("Проверка перед релизом");
+        assertThat(startTrial.getBusinessTimeBase()).isNotNull();
         assertThat(codec.read(codec.writeAsString(startTrial), CreateTrialRequest.class)).isEqualTo(startTrial);
 
         String reportJson = Files.readString(dir.resolve("report.json"));
@@ -51,6 +54,16 @@ class ContractJsonCodecTest {
         assertThat(report.getTrialId()).isEqualTo(UUID.fromString("00000000-0000-4000-8000-000000000030"));
         assertThat(report.getRuns()).hasSize(2);
         assertThat(codec.read(codec.writeAsString(report), TrialReport.class)).isEqualTo(report);
+
+        Trial trial = codec.read(Files.readString(dir.resolve("trial.json")), Trial.class);
+        assertThat(trial.getRuns()).hasSize(2);
+        assertThat(trial.getRuns().get(1).getFinishedSteps()).isEqualTo(6);
+        assertThat(codec.read(codec.writeAsString(trial), Trial.class)).isEqualTo(trial);
+
+        StepPage steps = codec.read(Files.readString(dir.resolve("steps-page.json")), StepPage.class);
+        assertThat(steps.getItems()).hasSize(2);
+        assertThat(steps.getItems().get(1).getStatus()).isNull();
+        assertThat(codec.read(codec.writeAsString(steps), StepPage.class)).isEqualTo(steps);
 
         String incidentJson = Files.readString(dir.resolve("incident.json"));
         Incident incident = codec.read(incidentJson, Incident.class);

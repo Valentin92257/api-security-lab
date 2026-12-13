@@ -108,6 +108,55 @@ class ControlApiIntegrationTest {
     }
 
     @Test
+    void listsTrialStepsWithFilters() throws Exception {
+        String id = body(post(UUID.randomUUID(), BODY)).get("trialId").asString();
+        UUID vulnerableRun = UUID.randomUUID();
+        UUID protectedRun = UUID.randomUUID();
+        UUID[] requests = {UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID()};
+        insertStep(id, vulnerableRun, requests[0], "VULNERABLE", "RESPONSE", 200, "2026-01-01T10:00:00Z");
+        insertStep(id, vulnerableRun, requests[1], "VULNERABLE", "TIMEOUT", null, "2026-01-01T10:00:01Z");
+        insertStep(id, protectedRun, requests[2], "PROTECTED", "RESPONSE", 403, "2026-01-01T10:00:02Z");
+
+        JsonNode all = body(get("/trials/" + id + "/steps"));
+        assertThat(all.get("total").asLong()).isEqualTo(3);
+        assertThat(all.get("items").size()).isEqualTo(3);
+        JsonNode first = all.get("items").get(0);
+        assertThat(first.get("requestId").asString()).isEqualTo(requests[0].toString());
+        assertThat(first.get("runId").asString()).isEqualTo(vulnerableRun.toString());
+        assertThat(first.get("mode").asString()).isEqualTo("VULNERABLE");
+        assertThat(first.get("status").asInt()).isEqualTo(200);
+        assertThat(first.get("outcome").asString()).isEqualTo("RESPONSE");
+        assertThat(first.propertyNames()).containsExactlyInAnyOrder("requestId", "runId", "mode", "startedAt",
+                "method", "route", "status", "outcome", "durationMillis");
+        assertThat(all.get("items").get(1).get("status").isNull()).isTrue();
+
+        JsonNode paged = body(get("/trials/" + id + "/steps?limit=1&offset=1"));
+        assertThat(paged.get("total").asLong()).isEqualTo(3);
+        assertThat(paged.get("items").size()).isEqualTo(1);
+        assertThat(paged.get("items").get(0).get("requestId").asString()).isEqualTo(requests[1].toString());
+
+        JsonNode protectedOnly = body(get("/trials/" + id + "/steps?mode=PROTECTED"));
+        assertThat(protectedOnly.get("total").asLong()).isEqualTo(1);
+        assertThat(protectedOnly.get("items").get(0).get("requestId").asString()).isEqualTo(requests[2].toString());
+
+        JsonNode byRequest = body(get("/trials/" + id + "/steps?requestId=" + requests[0] + "&requestId=" + requests[2]));
+        assertThat(byRequest.get("total").asLong()).isEqualTo(2);
+
+        JsonNode both = body(get("/trials/" + id + "/steps?mode=VULNERABLE&requestId=" + requests[2]));
+        assertThat(both.get("total").asLong()).isZero();
+        assertThat(both.get("items").size()).isZero();
+    }
+
+    @Test
+    void rejectsBadStepsRequests() throws Exception {
+        String id = body(post(UUID.randomUUID(), BODY)).get("trialId").asString();
+        assertProblem(get("/trials/" + id + "/steps?mode=BOTH"), 400, "INVALID_REQUEST");
+        assertProblem(get("/trials/" + id + "/steps?limit=0"), 400, "INVALID_REQUEST");
+        assertProblem(get("/trials/" + UUID.randomUUID() + "/steps"), 404, "NOT_FOUND");
+        assertThat(send("GET", "/trials/" + id + "/steps", null, null, null).statusCode()).isEqualTo(401);
+    }
+
+    @Test
     void replayPrecedesBusySlotAndKeepsTheChosenSeed() throws Exception {
         UUID key = UUID.randomUUID();
         String original = "{\"families\":[\"REPLAY\",\"BOLA\"]}";
@@ -324,6 +373,18 @@ class ControlApiIntegrationTest {
 
     private HttpResponse<String> post(UUID key, String body) throws Exception {
         return send("POST", "/trials", key.toString(), "integration-token", body);
+    }
+
+    private static void insertStep(String trialId, UUID runId, UUID requestId, String target, String outcome,
+                                   Integer status, String startedAt) {
+        admin.sql("""
+                INSERT INTO control.step_results (request_id, trial_id, run_id, target, method, route, status,
+                                                  outcome, started_at, duration_millis)
+                VALUES (:requestId, :trialId, :runId, :target, 'GET', '/api/v1/products', :status, :outcome,
+                        CAST(:startedAt AS timestamptz), 12)
+                """).param("requestId", requestId).param("trialId", UUID.fromString(trialId)).param("runId", runId)
+                .param("target", target).param("status", status, java.sql.Types.INTEGER).param("outcome", outcome)
+                .param("startedAt", startedAt).update();
     }
 
     private HttpResponse<String> get(String path) throws Exception {

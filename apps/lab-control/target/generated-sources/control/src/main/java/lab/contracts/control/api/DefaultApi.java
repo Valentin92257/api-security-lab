@@ -8,6 +8,7 @@ package lab.contracts.control.api;
 import lab.contracts.control.model.CreateTrialRequest;
 import org.springframework.lang.Nullable;
 import java.util.Set;
+import lab.contracts.control.model.StepPage;
 import lab.contracts.control.model.Trial;
 import lab.contracts.control.model.TrialPage;
 import lab.contracts.control.model.TrialReport;
@@ -104,6 +105,33 @@ public interface DefaultApi {
     );
 
 
+    String PATH_LIST_TRIAL_STEPS = "/trials/{trialId}/steps";
+    /**
+     * GET /trials/{trialId}/steps
+     * Полный журнал шагов испытания по страницам, от старых к новым (startedAt, requestId). Доступен и во время выполнения. Фильтры mode и requestId сочетаются по И.
+     *
+     * @param trialId  (required)
+     * @param limit  (optional, default to 20)
+     * @param offset  (optional, default to 0)
+     * @param mode  (optional)
+     * @param requestId Только шаги с этими X-Request-Id; нужен карточке инцидента. (optional)
+     * @return OK (status code 200)
+     *         or Ошибка (status code 200)
+     */
+    @RequestMapping(
+        method = RequestMethod.GET,
+        value = DefaultApi.PATH_LIST_TRIAL_STEPS,
+        produces = { "application/json", "application/problem+json" }
+    )
+    ResponseEntity<StepPage> listTrialSteps(
+         @PathVariable("trialId") UUID trialId,
+        @Min(value = 1) @Max(value = 100)  @Valid @RequestParam(value = "limit", required = false, defaultValue = "20") Integer limit,
+        @Min(value = 0) @Max(value = 100000)  @Valid @RequestParam(value = "offset", required = false, defaultValue = "0") Integer offset,
+         @Valid @RequestParam(value = "mode", required = false) @Nullable String mode,
+        @Size(min = 1, max = 100)  @RequestParam(value = "requestId", required = false) @Nullable Set<UUID> requestId
+    );
+
+
     String PATH_LIST_TRIALS = "/trials";
     /**
      * GET /trials
@@ -127,7 +155,7 @@ public interface DefaultApi {
     String PATH_START_TRIAL = "/trials";
     /**
      * POST /trials
-     * Создать и сразу запустить VULNERABLE, затем PROTECTED. Без seed Control выбирает его и возвращает в trial. Повтор ключа/тела - тот же trial; другой body или занятый слот - 409.
+     * Создать и сразу запустить VULNERABLE, затем PROTECTED. Без seed Control выбирает его и возвращает в trial. Повтор проверки - новый запрос с families, seed и businessTimeBase из исходного trial. Повтор ключа/тела - тот же trial; другой body или занятый слот - 409.
      *
      * @param idempotencyKey  (required)
      * @param createTrialRequest  (required)
