@@ -284,6 +284,7 @@ class ControlApiIntegrationTest {
         var script = HTTP.send(HttpRequest.newBuilder(URI.create(origin + "/ui/app.js")).GET().build(),
                 HttpResponse.BodyHandlers.ofString());
         assertThat(script.statusCode()).isEqualTo(200);
+        assertThat(script.headers().firstValue("content-type").orElseThrow()).contains("javascript");
         assertThat(send("GET", "/scenarios", null, null, null).statusCode()).isEqualTo(401);
         assertThat(send("GET", "/trials/" + UUID.randomUUID(), null, null, null).statusCode()).isEqualTo(401);
     }

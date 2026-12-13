@@ -65,8 +65,8 @@ export function showTrial(view, id) {
             el("div", {class: "total-progress"}, progressValue(trial, "Общий прогресс"),
                 badge(trial.cleanupSafe ? "Очистка подтверждена" : "Очистка не подтверждена",
                     trial.cleanupSafe ? "okay" : "neutral")),
-            trial.error ? problem(new Error(trial.error)) : null,
         );
+        if (trial.error) header.append(problem(new Error(trial.error)));
         if (restoreFocus && !cancel.hidden && !cancel.disabled) cancel.focus({preventScroll: true});
         progress.replaceChildren(...modes.map(mode => {
             const run = trial.runs?.find(item => item.mode === mode);
