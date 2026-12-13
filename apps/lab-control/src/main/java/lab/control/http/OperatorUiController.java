@@ -15,6 +15,8 @@ import org.springframework.web.bind.annotation.RestController;
 class OperatorUiController {
     private static final String HOME = "/";
     private static final String INDEX = "/index.html";
+    private static final String LOGIN_ART = "/ui/optical-bench.jpg";
+    private static final String ICON = "/ui/lab-mark.png";
     private static final String TRIAL = "/trials/{trialId}";
     private static final String REPORT = TRIAL + "/report";
     private static final String INCIDENTS = TRIAL + "/incidents";
@@ -28,8 +30,8 @@ class OperatorUiController {
         if (!HttpMethod.GET.matches(method) && !HttpMethod.HEAD.matches(method)) {
             return false;
         }
-        return path.equals(HOME) || path.equals(INDEX) || TRIAL_PAGE.matcher(path).matches()
-                || UI_ASSET.matcher(path).matches();
+        return path.equals(HOME) || path.equals(INDEX) || path.equals(LOGIN_ART) || path.equals(ICON)
+                || TRIAL_PAGE.matcher(path).matches() || UI_ASSET.matcher(path).matches();
     }
 
     @GetMapping(value = {HOME, INDEX, TRIAL, REPORT, INCIDENTS, INCIDENT}, produces = MediaType.TEXT_HTML_VALUE)
@@ -38,7 +40,7 @@ class OperatorUiController {
                 .contentType(MediaType.TEXT_HTML)
                 .cacheControl(CacheControl.noStore())
                 .header("Content-Security-Policy",
-                        "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
+                        "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; "
                                 + "frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
                 .header("Referrer-Policy", "no-referrer")
                 .body(SHELL);

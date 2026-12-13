@@ -58,7 +58,12 @@ public class TrialController implements DefaultApi {
 
     @Override
     public ResponseEntity<Trial> getTrial(UUID trialId) {
-        return ResponseEntity.ok().contentType(MediaType.APPLICATION_JSON).body(toResponse(trials.get(trialId)));
+        var detail = trials.detail(trialId);
+        Trial response = toResponse(detail.trial());
+        if (!detail.runs().isEmpty()) {
+            response.setRuns(detail.runs());
+        }
+        return ResponseEntity.ok().contentType(MediaType.APPLICATION_JSON).body(response);
     }
 
     @Override
