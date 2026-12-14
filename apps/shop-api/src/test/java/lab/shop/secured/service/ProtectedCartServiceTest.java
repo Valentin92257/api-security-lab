@@ -1,5 +1,8 @@
 package lab.shop.secured.service;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.AppenderBase;
 import lab.contracts.shop.model.*;
 import lab.shop.api.exception.BadRequestException;
 import lab.shop.api.exception.NotFoundException;
@@ -19,15 +22,23 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.slf4j.LoggerFactory;
+import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
+import org.springframework.web.context.request.RequestContextHolder;
+import org.springframework.web.context.request.ServletRequestAttributes;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
 
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
+import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.stream.LongStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -61,6 +72,7 @@ class ProtectedCartServiceTest {
     @AfterEach
     void tearDown() {
         SecurityContextHolder.clearContext();
+        RequestContextHolder.resetRequestAttributes();
     }
 
     @Test
@@ -301,7 +313,76 @@ class ProtectedCartServiceTest {
                 .isInstanceOf(BadRequestException.class);
         assertThatThrownBy(() -> service.selectCoupon(new SelectCouponRequest("BAD CODE!")))
                 .isInstanceOf(BadRequestException.class);
+        assertThatThrownBy(() -> service.selectCoupon(new SelectCouponRequest("A".repeat(33))))
+                .isInstanceOf(BadRequestException.class);
         verifyNoInteractions(cartRepository);
+    }
+
+    @ParameterizedTest
+    @ValueSource(longs = {0L, -1L, 9_007_199_254_740_992L})
+    @DisplayName("setCartQuantity с productId вне 1..9007199254740991 отклоняется 400 до обращения к БД")
+    void setCartQuantityRejectsOutOfRangeProductId(long invalidProductId) {
+        assertThatThrownBy(() -> service.setCartQuantity(invalidProductId, new SetQuantityRequest(1)))
+                .isInstanceOf(BadRequestException.class);
+        verifyNoInteractions(productRepository, cartRepository);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"A", "ABCDEFGHIJKLMNOPQRSTUVWXYZ012345"})
+    @DisplayName("selectCoupon принимает граничные длины кода купона (1 и 32 символа)")
+    void selectCouponAcceptsBoundaryCodeLengths(String code) {
+        Coupon coupon = new Coupon(12L, code, 15, T0.plusSeconds(3600), 5, 0);
+        CartSnapshot before = new CartSnapshot(CART_ID, USER_ID, 1L, T0, List.of(), null);
+        CartSnapshot after = new CartSnapshot(CART_ID, USER_ID, 2L, T0, List.of(), coupon);
+        when(couponRepository.findByCode(code)).thenReturn(Optional.of(coupon));
+        when(cartRepository.lockByUserId(USER_ID)).thenReturn(Optional.of(before));
+        when(cartRepository.findByUserId(USER_ID)).thenReturn(Optional.of(after));
+
+        Cart result = service.selectCoupon(new SelectCouponRequest(code));
+
+        assertThat(result.getCoupon().getCode()).isEqualTo(code);
+    }
+
+    @Test
+    @DisplayName("Защитные отказы корзины фиксируются в DecisionLog")
+    void cartValidationRejectionsRecordDecisions() {
+        Logger logger = (Logger) LoggerFactory.getLogger("lab.decision");
+        JsonMapper mapper = JsonMapper.builder().build();
+        List<JsonNode> decisions = new CopyOnWriteArrayList<>();
+        AppenderBase<ILoggingEvent> appender = new AppenderBase<>() {
+            @Override
+            protected void append(ILoggingEvent event) {
+                decisions.add(mapper.readTree(event.getFormattedMessage()));
+            }
+        };
+        appender.start();
+        logger.addAppender(appender);
+        String requestId = UUID.randomUUID().toString();
+        try {
+            MockHttpServletRequest request = new MockHttpServletRequest();
+            request.addHeader("X-Request-Id", requestId);
+            RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(request));
+
+            assertThatThrownBy(() -> service.setCartQuantity(0L, new SetQuantityRequest(1)))
+                    .isInstanceOf(BadRequestException.class);
+            assertThatThrownBy(() -> service.setCartQuantity(5L, new SetQuantityRequest(0)))
+                    .isInstanceOf(BadRequestException.class);
+            assertThatThrownBy(() -> service.selectCoupon(new SelectCouponRequest("BAD!")))
+                    .isInstanceOf(BadRequestException.class);
+        } finally {
+            logger.detachAppender(appender);
+            appender.stop();
+        }
+
+        List<JsonNode> own = decisions.stream()
+                .filter(node -> requestId.equals(node.path("requestId").asString()))
+                .toList();
+        assertThat(own).extracting(node -> node.get("policyId").asString() + ":" + node.get("decision").asString() + ":" + node.get("reason").asString())
+                .containsExactly(
+                        "shop.request-validation:BLOCK:INVALID_ID_RANGE",
+                        "shop.request-validation:BLOCK:INVALID_QUANTITY",
+                        "shop.request-validation:BLOCK:INVALID_COUPON_CODE"
+                );
     }
 
     private static void authenticate(long userId) {
