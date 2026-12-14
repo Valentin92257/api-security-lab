@@ -9,9 +9,13 @@ import lab.shop.api.exception.NotFoundException;
 import lab.shop.application.model.CheckoutResult;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EmptySource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.test.context.ActiveProfiles;
 import tools.jackson.databind.JsonNode;
 
+import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -144,6 +148,28 @@ class OrdersEndpointTest extends AbstractShopEndpointTest {
                 IDEMPOTENCY_KEY, tokenFor(CURRENT_USER_ID));
 
         assertProblem(response, 409, "CONFLICT");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "{",
+            "{\"cartRevision\":\"1\",\"quotedTotal\":1500}",
+            "{\"cartRevision\":1.5,\"quotedTotal\":1500}",
+            "{\"cartRevision\":1,\"quotedTotal\":\"1500\"}",
+            "{\"cartRevision\":1,\"quotedTotal\":1500,\"userId\":2}",
+            "{\"cartRevision\":1,\"cartRevision\":2,\"quotedTotal\":1500}",
+            "{\"cartRevision\":1,\"quotedTotal\":1500} {}"
+    })
+    @EmptySource
+    @DisplayName("Некорректный JSON checkout отклоняется до вызова сервиса в обоих режимах")
+    void invalidCheckoutJsonDoesNotReachService(String body) throws Exception {
+        HttpResponse<String> response = send(request("/orders", tokenFor(CURRENT_USER_ID))
+                .header("Content-Type", "application/json")
+                .header("Idempotency-Key", IDEMPOTENCY_KEY)
+                .POST(HttpRequest.BodyPublishers.ofString(body)));
+
+        assertProblem(response, 400, "INVALID_REQUEST");
+        verifyNoInteractions(orderService);
     }
 
     @Test

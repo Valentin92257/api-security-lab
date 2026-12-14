@@ -91,7 +91,9 @@ class CredentialStuffingScenarioTest {
         when(steps.execute(any(), any())).thenAnswer(call -> {
             StepRequest request = call.getArgument(1);
             if (request.method().equals("GET")) {
-                return response(call, 200, StepOutcome.RESPONSE, null);
+                long userId = Long.parseLong(request.route().substring(request.route().lastIndexOf('/') + 1));
+                return response(call, 200, StepOutcome.RESPONSE,
+                        json.jsonMapper().createObjectNode().put("id", userId));
             }
             JsonNode body = json.jsonMapper().readTree(request.body());
             var victim = victims.stream().filter(candidate -> candidate.login().equals(body.get("login").asString()))
@@ -104,13 +106,23 @@ class CredentialStuffingScenarioTest {
             return response(call, 200, StepOutcome.RESPONSE, token);
         });
 
-        var results = run(runId, GatewayTarget.PROTECTED, toAttempts(manifest));
+        var run = new RunContext(trialId, runId, Duration.ofMinutes(1));
+        var evidence = scenario.run(run, GatewayTarget.PROTECTED, toAttempts(manifest));
+        var results = run.finish().steps();
 
         var requests = requests(203);
         assertThat(results).hasSize(203);
         assertThat(requests.stream().filter(request -> request.method().equals("POST"))).hasSize(200);
         var profiles = requests.stream().filter(request -> request.method().equals("GET")).toList();
         assertThat(profiles).hasSize(3);
+        var confirmed = evidence.stream().filter(attempt -> attempt.loginStatus() != null
+                && attempt.loginStatus() == 200).toList();
+        assertThat(confirmed).hasSize(3);
+        assertThat(confirmed).allSatisfy(attempt -> {
+            assertThat(attempt.profileStatus()).isEqualTo(200);
+            assertThat(attempt.profileUserId()).isEqualTo(attempt.userId());
+            assertThat(attempt.victimProfileConfirmed()).isTrue();
+        });
         for (FixtureUser victim : victims) {
             assertThat(profiles).contains(new StepRequest(GatewayTarget.PROTECTED, "GET",
                     "/api/v1/users/" + victim.id(),
