@@ -1,6 +1,5 @@
 package lab.control.http;
 
-import java.util.Arrays;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
@@ -68,9 +67,7 @@ public class TrialController implements DefaultApi {
 
     @Override
     public ResponseEntity<Set<String>> listScenarios() {
-        Set<String> families = Arrays.stream(CreateTrialRequest.FamiliesEnum.values())
-                .map(Enum::name).collect(Collectors.toCollection(LinkedHashSet::new));
-        return ResponseEntity.ok().contentType(MediaType.APPLICATION_JSON).body(families);
+        return ResponseEntity.ok().contentType(MediaType.APPLICATION_JSON).body(trials.scenarios());
     }
 
     @Override

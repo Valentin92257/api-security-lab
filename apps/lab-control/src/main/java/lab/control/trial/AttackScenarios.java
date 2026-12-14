@@ -2,6 +2,7 @@ package lab.control.trial;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 
 import lab.control.fixture.model.FixtureManifest;
 import lab.control.fixture.model.FixtureOrder;
@@ -17,6 +18,7 @@ import org.springframework.stereotype.Component;
  */
 @Component
 public class AttackScenarios {
+    private static final Set<String> SUPPORTED_FAMILIES = Set.of("BOLA", "CREDENTIAL_STUFFING");
     private final BolaScenario bolaScenario;
     private final CredentialStuffingScenario credentialStuffingScenario;
 
@@ -61,8 +63,7 @@ public class AttackScenarios {
                     csValidAttemptIndexes = List.copyOf(validIndexes);
                     plannedSteps += credentialStuffing.size() + csValidAttemptIndexes.size();
                 }
-                default -> {
-                }
+                default -> throw new IllegalArgumentException("Неподдерживаемое семейство атак: " + family);
             }
         }
         return new Plan(bola, credentialStuffing, csValidAttemptIndexes, plannedSteps);
@@ -84,7 +85,7 @@ public class AttackScenarios {
                 valid.add(executed.get(index));
             }
         }
-        return new CredentialStuffingRun(executed, valid, planned.plannedVictims());
+        return new CredentialStuffingRun(executed, valid, planned.plannedVictims(), planned.plannedAttempts());
     }
 
     /**
@@ -93,13 +94,17 @@ public class AttackScenarios {
      */
     public static CredentialStuffingRun planned(Plan plan) {
         if (plan.credentialStuffing() == null) {
-            return new CredentialStuffingRun(List.of(), List.of(), List.of());
+            return new CredentialStuffingRun(List.of(), List.of(), List.of(), 0);
         }
         List<Long> victims = new ArrayList<>(plan.csValidAttemptIndexes().size());
         for (int index : plan.csValidAttemptIndexes()) {
             victims.add(plan.credentialStuffing().get(index).userId());
         }
-        return new CredentialStuffingRun(List.of(), List.of(), victims);
+        return new CredentialStuffingRun(List.of(), List.of(), victims, plan.credentialStuffing().size());
+    }
+
+    public Set<String> supportedFamilies() {
+        return SUPPORTED_FAMILIES;
     }
 
     /**
@@ -109,7 +114,7 @@ public class AttackScenarios {
      */
     public record CredentialStuffingRun(List<CredentialStuffingScenario.AttemptEvidence> attempts,
                                         List<CredentialStuffingScenario.AttemptEvidence> validAttempts,
-                                        List<Long> plannedVictims) {
+                                        List<Long> plannedVictims, int plannedAttempts) {
         public CredentialStuffingRun {
             attempts = List.copyOf(attempts);
             validAttempts = List.copyOf(validAttempts);

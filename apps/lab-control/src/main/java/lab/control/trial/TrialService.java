@@ -2,6 +2,7 @@ package lab.control.trial;
 
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
 
@@ -20,11 +21,14 @@ import org.springframework.web.server.ResponseStatusException;
 public class TrialService {
     private final TrialRepository repository;
     private final TrialExecution execution;
+    private final AttackScenarios attacks;
     private final StepResultRepository steps;
 
-    public TrialService(TrialRepository repository, TrialExecution execution, StepResultRepository steps) {
+    public TrialService(TrialRepository repository, TrialExecution execution, AttackScenarios attacks,
+                        StepResultRepository steps) {
         this.repository = repository;
         this.execution = execution;
+        this.attacks = attacks;
         this.steps = steps;
     }
 
@@ -40,6 +44,9 @@ public class TrialService {
                 throw new ResponseStatusException(HttpStatus.CONFLICT, "Idempotency-Key уже использован с другим запросом");
             }
             return new StartResult(request, true);
+        }
+        if (!attacks.supportedFamilies().containsAll(normalizedFamilies)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Выбрано неподдерживаемое семейство атак");
         }
         if (active.isPresent()) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Слот предыдущего эксперимента ещё занят");
@@ -59,6 +66,10 @@ public class TrialService {
     @Transactional(readOnly = true)
     public TrialList list(int limit, int offset) {
         return new TrialList(repository.list(limit, offset), repository.count());
+    }
+
+    public Set<String> scenarios() {
+        return attacks.supportedFamilies();
     }
 
     @Transactional

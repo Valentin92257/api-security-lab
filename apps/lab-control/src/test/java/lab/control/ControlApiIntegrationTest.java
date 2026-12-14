@@ -48,12 +48,13 @@ import tools.jackson.databind.json.JsonMapper;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
         properties = "lab.control.operator-token=integration-token")
 @Testcontainers
 class ControlApiIntegrationTest {
-    private static final String BODY = "{\"families\":[\"BOLA\",\"REPLAY\"],\"seed\":42}";
+    private static final String BODY = "{\"families\":[\"BOLA\",\"CREDENTIAL_STUFFING\"],\"seed\":42}";
 
     @Container
     private static final PostgreSQLContainer POSTGRES = ControlTestDatabase.container();
@@ -117,7 +118,8 @@ class ControlApiIntegrationTest {
         assertThat(page.get("total").asLong()).isEqualTo(1);
         assertThat(page.get("items").size()).isEqualTo(1);
         assertThat(body(get("/trials?offset=1")).get("items").size()).isZero();
-        assertThat(body(get("/scenarios")).size()).isEqualTo(5);
+        assertThat(JSON.readValue(get("/scenarios").body(), String[].class))
+                .containsExactlyInAnyOrder("BOLA", "CREDENTIAL_STUFFING");
         assertThat(get("/trials/" + id + "/report").statusCode()).isEqualTo(409);
         assertThat(send("POST", "/trials/" + id + "/cancel", null, "integration-token", "").statusCode())
                 .isEqualTo(202);
@@ -141,7 +143,7 @@ class ControlApiIntegrationTest {
                         List.of(), List.of()),
                 new RunReport(protectedRun, RunReport.ModeEnum.PROTECTED, RunReport.StateEnum.COMPLETED,
                         List.of(), List.of())),
-                Set.of(TrialReport.FamiliesEnum.BOLA, TrialReport.FamiliesEnum.REPLAY));
+                Set.of(TrialReport.FamiliesEnum.BOLA, TrialReport.FamiliesEnum.CREDENTIAL_STUFFING));
         trials.finish(report, true, null);
         UUID otherTrial = UUID.fromString(body(post(UUID.randomUUID(), BODY)).get("trialId").asString());
         steps.save(new StepResult(otherTrial, UUID.randomUUID(), UUID.randomUUID(), GatewayTarget.VULNERABLE,
@@ -197,7 +199,7 @@ class ControlApiIntegrationTest {
                         "Нет ответа", CaseResult.DetectionEnum.INCONCLUSIVE)), null)
                 .error("Detector не завершил анализ");
         trials.finish(new TrialReport(trialId, 42, TrialReport.StateEnum.INCONCLUSIVE, List.of(run),
-                Set.of(TrialReport.FamiliesEnum.BOLA, TrialReport.FamiliesEnum.REPLAY)), true, run.getError());
+                Set.of(TrialReport.FamiliesEnum.BOLA, TrialReport.FamiliesEnum.CREDENTIAL_STUFFING)), true, run.getError());
 
         var response = get("/trials/" + trialId + "/report");
         assertThat(response.statusCode()).isEqualTo(200);
@@ -231,17 +233,29 @@ class ControlApiIntegrationTest {
     @Test
     void replayPrecedesBusySlotAndKeepsTheChosenSeed() throws Exception {
         UUID key = UUID.randomUUID();
-        String original = "{\"families\":[\"REPLAY\",\"BOLA\"]}";
+        String original = "{\"families\":[\"CREDENTIAL_STUFFING\",\"BOLA\"]}";
         JsonNode first = body(post(key, original));
-        var repeated = post(key, "{\"families\":[\"BOLA\",\"REPLAY\"]}");
+        var repeated = post(key, "{\"families\":[\"BOLA\",\"CREDENTIAL_STUFFING\"]}");
         assertThat(repeated.statusCode()).isEqualTo(200);
         assertThat(body(repeated)).isEqualTo(first);
         assertThat(first.get("seed").asInt()).isNotNegative();
-        assertThat(post(key, "{\"families\":[\"BOLA\",\"REPLAY\"],\"seed\":" + first.get("seed").asInt() + "}")
+        assertThat(post(key, "{\"families\":[\"BOLA\",\"CREDENTIAL_STUFFING\"],\"seed\":" + first.get("seed").asInt() + "}")
                 .statusCode()).isEqualTo(409);
         assertThat(post(UUID.randomUUID(), original).statusCode()).isEqualTo(409);
         assertThat(admin.sql("SELECT count(*) FROM control.trials").query(Long.class).single()).isEqualTo(1);
         verify(execution).start(any());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"REPLAY", "INJECTION", "BUSINESS_LOGIC"})
+    void rejectsUnsupportedFamiliesWithoutCreatingATrial(String family) throws Exception {
+        assertProblem(post(UUID.randomUUID(), "{\"families\":[\"" + family + "\"]}"), 400, "INVALID_REQUEST");
+        assertProblem(post(UUID.randomUUID(), "{\"families\":[\"BOLA\",\"" + family + "\"]}"),
+                400, "INVALID_REQUEST");
+
+        assertThat(admin.sql("SELECT count(*) FROM control.trials").query(Long.class).single()).isZero();
+        assertThat(admin.sql("SELECT trial_id IS NULL FROM control.execution_slot").query(Boolean.class).single()).isTrue();
+        verifyNoInteractions(execution);
     }
 
     @Test

@@ -1,6 +1,7 @@
 package lab.control.trial;
 
 import java.time.OffsetDateTime;
+import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
@@ -20,6 +21,8 @@ import lab.control.runner.GatewayTarget;
 import lab.control.runner.StepOutcome;
 import lab.control.runner.StepResult;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -358,6 +361,62 @@ class BenignTrialReportTest {
         });
     }
 
+    @ParameterizedTest
+    @EnumSource(ShopTarget.class)
+    void doesNotMarkAnUnfinishedCampaignAsMissedAfterAllVictimsWereAssessed(ShopTarget target) {
+        List<StepResult> steps = new ArrayList<>();
+        List<AttemptEvidence> attempts = new ArrayList<>();
+        List<CsAssessment> assessed = new ArrayList<>();
+        List<Long> victims = List.of(101L, 102L, 103L);
+        for (long victim : victims) {
+            UUID login = UUID.randomUUID();
+            UUID profile = UUID.randomUUID();
+            steps.add(new StepResult(trialId, runId, login, GatewayTarget.valueOf(target.name()), "POST",
+                    "/api/v1/auth/login", 200, StepOutcome.RESPONSE, NOW, 1, null));
+            steps.add(new StepResult(trialId, runId, profile, GatewayTarget.valueOf(target.name()), "GET",
+                    "/api/v1/users/" + victim, 200, StepOutcome.RESPONSE, NOW, 1, null));
+            attempts.add(new AttemptEvidence(victim, login, 200, profile, 200, victim));
+            assessed.add(observed(victim, login, profile));
+        }
+        var snapshot = new TrialSnapshot(trialId, List.of("CREDENTIAL_STUFFING"), 42, 42,
+                "RUNNING", NOW, 0, 0, false, null);
+        var finished = new TrialExecution.FinishedRun(runId, target, TrialState.CANCELLED,
+                List.of(), List.of(), null, steps.size(), true, List.of(), assessed, steps,
+                new AttackScenarios.CredentialStuffingRun(attempts, attempts, victims, 200));
+
+        var report = BenignTrialReport.trial(snapshot, TrialState.CANCELLED, List.of(finished));
+
+        assertThat(report.getRuns().getFirst().getCases()).hasSize(3).allSatisfy(result -> {
+            assertThat(result.getEffect()).isEqualTo(CaseResult.EffectEnum.EFFECT_OBSERVED);
+            assertThat(result.getDetection()).isEqualTo(CaseResult.DetectionEnum.INCONCLUSIVE);
+        });
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = Incident.FamilyEnum.class, names = {"BOLA", "CREDENTIAL_STUFFING"})
+    void explainsWrongClassificationWithoutChangingConfirmedDetection(Incident.FamilyEnum family) {
+        UUID login = UUID.randomUUID();
+        UUID profile = UUID.randomUUID();
+        var attempt = new AttemptEvidence(101L, login, 200, profile, 200, 101L);
+        var incident = incident(login).family(family);
+
+        var report = report(List.of("CREDENTIAL_STUFFING"), List.of(), List.of(), List.of(attempt),
+                List.of(observed(101L, login, profile)),
+                List.of(step(login, "POST", "/api/v1/auth/login", 200),
+                        step(profile, "GET", "/api/v1/users/101", 200)), List.of(incident));
+
+        assertThat(report.getCases()).singleElement().satisfies(result ->
+                assertThat(result.getDetection()).isEqualTo(CaseResult.DetectionEnum.DETECTED));
+        assertThat(report.getIncidents()).singleElement().satisfies(result -> {
+            assertThat(result.getVerdict()).isEqualTo(IncidentAssessment.VerdictEnum.TRUE_POSITIVE);
+            if (family == Incident.FamilyEnum.BOLA) {
+                assertThat(result.getReason()).contains("Ошибка классификации", "BOLA", "CREDENTIAL_STUFFING");
+            } else {
+                assertThat(result.getReason()).doesNotContain("Ошибка классификации");
+            }
+        });
+    }
+
     private RunReport report(List<String> families,
                              List<BenignUserScenario.SessionEvidence> sessions,
                              List<BolaAssessment> bola,
@@ -395,7 +454,7 @@ class BenignTrialReportTest {
         var trial = new TrialSnapshot(trialId, families, 42, null, "RUNNING", NOW, 0, 0, true, null);
         var finished = new TrialExecution.FinishedRun(runId, ShopTarget.VULNERABLE, state,
                 sessions, runIncidents, error, steps.size(), true, bola, assessments, steps,
-                new AttackScenarios.CredentialStuffingRun(attempts, attempts, plannedVictims));
+                new AttackScenarios.CredentialStuffingRun(attempts, attempts, plannedVictims, attempts.size()));
         TrialReport report = BenignTrialReport.trial(trial, state, List.of(finished));
         return report.getRuns().getFirst();
     }
@@ -431,6 +490,6 @@ class BenignTrialReportTest {
         return new TrialExecution.FinishedRun(runId, target, state, List.of(session),
                 analysisIncomplete ? null : List.of(), analysisIncomplete ? "Detector не завершил анализ" : null,
                 1, true, List.of(), List.of(), List.of(step),
-                new AttackScenarios.CredentialStuffingRun(List.of(), List.of(), List.of()));
+                new AttackScenarios.CredentialStuffingRun(List.of(), List.of(), List.of(), 0));
     }
 }
