@@ -13,6 +13,7 @@ import lab.contracts.detector.model.AnalysisStatus;
 import lab.contracts.detector.model.FinishAnalysisRequest;
 import lab.contracts.detector.model.IncidentPage;
 import lab.contracts.json.ContractJsonCodec;
+import lab.contracts.runtime.model.GatewayDecisionPage;
 import lab.contracts.runtime.model.RunSetup;
 import lab.contracts.runtime.model.RuntimeStatus;
 import lab.control.fixture.ShopTarget;
@@ -73,6 +74,11 @@ class TrialEndpoints {
 
     Runtime gateway(UUID runId) {
         return new Runtime(gateway, "Gateway", runId);
+    }
+
+    GatewayDecisionPage gatewayDecisions(UUID runId, int offset) {
+        return send(gateway, "Gateway", HttpMethod.GET, RUN + "/decisions?limit=100&offset={offset}",
+                new Object[]{runId, offset}, null, GatewayDecisionPage.class);
     }
 
     Runtime shop(ShopTarget target, UUID runId) {

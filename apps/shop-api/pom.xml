@@ -134,6 +134,7 @@
               <output>${project.build.directory}/generated-sources/runtime</output>
               <apiPackage>lab.contracts.runtime.api</apiPackage>
               <modelPackage>lab.contracts.runtime.model</modelPackage>
+              <apisToGenerate>Default</apisToGenerate>
               <generateModels>false</generateModels>
             </configuration>
           </execution>

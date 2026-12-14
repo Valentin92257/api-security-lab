@@ -470,6 +470,33 @@ Gateway, Runtime API Gateway и обоих Shop и доставку их access-
 `GET /control/v1/trials/{trialId}`, отмена через `POST /control/v1/trials/{trialId}/cancel`, сохранённый
 результат через `GET /control/v1/trials/{trialId}/report`.
 
+### Как читать отчёт испытания
+
+Control сохраняет [TrialReport](contracts/examples/report.json) в `control.trial_reports.report` (JSONB).
+В каждом прогоне можно независимо проверить три результата.
+
+| Данные | Как интерпретировать |
+|---|---|
+| `cases[].effect`, `reason` | Фактический исход проверки и его обоснование по данным Control |
+| `cases[].gatewayDecision` | Итог по запросам проверки. `FORWARDED` подтверждён ответом Shop, `BLOCKED` означает остановку на Gateway. Для смешанных или неполных данных возвращается `UNKNOWN` |
+| `gatewayDecisions[]` | Один итог на `requestId` в прогоне. Для `FORWARDED` указан `shopStatus`, для `BLOCKED` — причина и тип блокировки |
+| `incidents[]`, `cases[].detection` | Итоговые инциденты Detector с оценкой Control и общий вывод для проверок одного `episodeId` |
+
+В защищённом режиме из примера Shop вернул HTTP 404. Gateway сохранил один итог
+`FORWARDED` с `shopStatus=404`. Control подтвердил отсутствие эффекта
+(`EFFECT_NOT_OBSERVED`) и обнаружение попытки (`DETECTED`).
+Промежуточные проверки остаются в [журнале решений](#журнал-решений).
+Пример иллюстрирует контракт для BOLA. Автоматический запуск через `POST /trials`
+пока выполняет обычные сессии.
+
+`gatewayDecisionsComplete=true` означает, что Control получил по одному итогу на все
+отправки. В полном снимке возможен `UNKNOWN`, например при тайм-ауте до ответа Shop.
+При `false` список содержит доступную часть данных или `null`, если их нет. Оба поля обязательны.
+При недоступности итоговых инцидентов Control сохраняет `incidents=null` и `detection=INCONCLUSIVE`.
+Уже установленные результаты других источников сохраняются. [Правила оценки](contracts/semantics.md#результаты).
+
+### Восстановление после прерывания
+
 После рестарта незавершённый trial становится INCONCLUSIVE, ключ и занятый слот сохраняются.
 Следующий запуск разрешён после сохранения результата и подтверждения безопасной очистки.
 
@@ -588,7 +615,8 @@ docker run --rm -v "$PWD:/workspace" -w /workspace \
 
 Пакеты `lab.contracts.<контракт>.api` содержат интерфейсы API с HTTP-аннотациями, `lab.contracts.<контракт>.model` - DTO и enum.
 
-Общий `Problem` находится в `lab.contracts.common.model`, общий `Incident` — в `lab.contracts.detector.model`.
+Общий `Problem` находится в `lab.contracts.common.model`, `Incident` в `lab.contracts.detector.model`,
+`GatewayDecision` в `lab.contracts.runtime.model`.
 Работа с JSON вне контроллеров и область автоматической MVC-валидации описаны в [lab-contracts](libs/lab-contracts/README.md).
 
 У Shop API отключена генерация Bean Validation: ограничения спецификации применяются реализацией с учётом режима. Protected отклоняет нарушения, vulnerable допускает учебные quantity/quotedTotal. Runtime и остальные API сохраняют Bean Validation.
@@ -631,6 +659,7 @@ Gateway реализует [Runtime API](contracts/runtime-api.openapi.yaml): `P
 | `POST /runs/{runId}/open` | `PREPARED -> OPEN`, повтор - 200; закрытый прогон не открывается - 409 |
 | `POST /runs/{runId}/close` | Сразу прекращает приём новых запросов и ждёт уже принятые до `GATEWAY_CLOSE_WAIT_TIMEOUT`: 200 `CLOSED` или 202 `CLOSING`, затем Control опрашивает `GET` |
 | `GET /runs/{runId}` | Текущее состояние; неизвестный runId - 404 |
+| `GET /runs/{runId}/decisions?limit=100&offset=0` | Только Gateway. Снимок доступен в `CLOSED` или в `ERROR` после завершения всех принятых запросов. До готовности возвращается 409, для неизвестного или вытесненного прогона 404 |
 
 Одновременно активен один прогон. Бизнес-запрос принимается только в `OPEN` и только на listener режима прогона: `VULNERABLE` - 8081, `PROTECTED` - 8082. Иначе Gateway отвечает 503/UNAVAILABLE, не обращаясь к Shop. Решение пишется в журнал как `gateway.runtime`: `RUN_OPEN`, `RUN_NOT_OPEN` или `ROUTE_NOT_IN_RUN`. `instanceId` меняется при перезапуске процесса, по нему Control обнаруживает рестарт. `lastSequence` - номер последней записи AccessLog Gateway в прогоне; `CLOSED` наступает, только когда принятые запросы завершены и Detector подтвердил все записи 1..lastSequence.
 

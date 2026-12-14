@@ -3,8 +3,6 @@ package lab.gateway.http;
 import lab.gateway.jwt.JwtRejection;
 import lab.gateway.jwt.JwtVerifier;
 import lab.gateway.logging.DecisionLog;
-import lab.gateway.logging.DecisionLog.Decision;
-import lab.gateway.logging.DecisionLog.Kind;
 
 import java.io.IOException;
 import java.net.SocketTimeoutException;
@@ -30,6 +28,11 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestMethod;
 import org.springframework.web.bind.annotation.RestController;
 
+import static lab.contracts.runtime.model.GatewayDecision.KindEnum.SECURITY;
+import static lab.contracts.runtime.model.GatewayDecision.KindEnum.TECHNICAL;
+import static lab.gateway.logging.DecisionLog.Decision.ALLOW;
+import static lab.gateway.logging.DecisionLog.Decision.BLOCK;
+
 @RestController
 class ShopProxyController {
     private final GatewayProxyProperties properties;
@@ -49,14 +52,15 @@ class ShopProxyController {
     void proxy(HttpServletRequest incoming, HttpServletResponse outgoing) throws IOException {
         String requestId = (String) incoming.getAttribute(RequestLoggingFilter.REQUEST_ID);
         ShopRoute route = (ShopRoute) incoming.getAttribute(RequestLoggingFilter.ROUTE);
-        DecisionLog.record(requestId, "gateway.route", Kind.TECHNICAL, Decision.ALLOW, route.name() + "_ROUTE");
-        if (route == ShopRoute.PROTECTED && !verifyToken(incoming, outgoing, requestId)) {
+        DecisionLog decisions = (DecisionLog) incoming.getAttribute(RequestLoggingFilter.DECISIONS);
+        decisions.record("gateway.route", TECHNICAL, ALLOW, route.name() + "_ROUTE");
+        if (route == ShopRoute.PROTECTED && !verifyToken(incoming, outgoing, requestId, decisions)) {
             return;
         }
         byte[] body = incoming.getInputStream().readNBytes(properties.maxBodyBytes() + 1);
         boolean bodyAllowed = body.length <= properties.maxBodyBytes();
-        DecisionLog.record(requestId, "gateway.request-size", Kind.TECHNICAL,
-                bodyAllowed ? Decision.ALLOW : Decision.BLOCK,
+        decisions.record("gateway.request-size", TECHNICAL,
+                bodyAllowed ? ALLOW : BLOCK,
                 bodyAllowed ? "WITHIN_REQUEST_LIMIT" : "REQUEST_LIMIT_EXCEEDED");
         if (!bodyAllowed) {
             ProblemResponseWriter.write(outgoing, requestId, 413, "INVALID_REQUEST", "Request body exceeds transport limit");
@@ -65,7 +69,7 @@ class ShopProxyController {
         incoming.setAttribute(RequestLoggingFilter.REQ_HASH, requestHash(incoming, body));
         ProxyResponse result;
         try {
-            result = exchange(createRequest(incoming, route, requestId, body));
+            result = exchange(createRequest(incoming, route, requestId, body), decisions);
         } catch (SocketTimeoutException timeout) {
             ProblemResponseWriter.write(outgoing, requestId, 504, "UNAVAILABLE", "Upstream timed out");
             return;
@@ -81,13 +85,13 @@ class ShopProxyController {
         proxy(incoming, outgoing);
     }
 
-    private boolean verifyToken(HttpServletRequest incoming, HttpServletResponse outgoing, String requestId)
-            throws IOException {
+    private boolean verifyToken(HttpServletRequest incoming, HttpServletResponse outgoing, String requestId,
+                                DecisionLog decisions) throws IOException {
         boolean tokenRequired = jwt.requiresToken(incoming.getRequestURI());
         Optional<JwtRejection> rejection = tokenRequired
                 ? jwt.verify(Collections.list(incoming.getHeaders("Authorization"))) : Optional.empty();
-        DecisionLog.record(requestId, "gateway.jwt", Kind.SECURITY,
-                rejection.isPresent() ? Decision.BLOCK : Decision.ALLOW,
+        decisions.record("gateway.jwt", SECURITY,
+                rejection.isPresent() ? BLOCK : ALLOW,
                 rejection.map(JwtRejection::name).orElse(tokenRequired ? "VALID_TOKEN" : "PUBLIC_ROUTE"));
         if (rejection.isPresent()) {
             outgoing.setHeader("WWW-Authenticate", "Bearer");
@@ -123,7 +127,7 @@ class ShopProxyController {
         return request;
     }
 
-    private ProxyResponse exchange(HttpUriRequestBase request) throws IOException {
+    private ProxyResponse exchange(HttpUriRequestBase request, DecisionLog decisions) throws IOException {
         var expired = new AtomicBoolean();
         var deadline = deadlines.schedule(() -> {
             expired.set(true);
@@ -131,6 +135,7 @@ class ShopProxyController {
         }, properties.timeout().toMillis(), TimeUnit.MILLISECONDS);
         try {
             var result = client.execute(request, response -> {
+                decisions.shopResponded(response.getCode());
                 byte[] body = response.getEntity() == null ? new byte[0]
                         : response.getEntity().getContent().readNBytes(properties.maxBodyBytes() + 1);
                 if (body.length > properties.maxBodyBytes()) {

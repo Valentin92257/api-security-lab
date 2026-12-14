@@ -2,18 +2,22 @@ package lab.gateway.runtime;
 
 import java.time.Instant;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.function.IntConsumer;
 
+import lab.contracts.runtime.model.GatewayDecision;
+import lab.contracts.runtime.model.GatewayDecisionPage;
 import lab.gateway.http.ShopRoute;
 import org.springframework.stereotype.Service;
 
 @Service
 public class RuntimeStateManager {
     public static final int MAX_SEQUENCE = 100_000;
+    private static final int MAX_DECISIONS = 10_000;
     private static final int MAX_ERROR_LENGTH = 500;
 
     private final UUID instanceId = UUID.randomUUID();
@@ -21,6 +25,9 @@ public class RuntimeStateManager {
     private final Object lock = new Object();
     private final Map<UUID, RunSession> sessions = new HashMap<>();
     private RunSession active;
+    // Only the latest run retains its snapshot. The next prepare follows report collection.
+    private final Map<UUID, GatewayDecision> decisions = new LinkedHashMap<>();
+    private boolean decisionsComplete;
     private int inFlightWithoutRun;
 
     public RuntimeStateManager(GatewayRuntimeProperties properties) {
@@ -51,6 +58,8 @@ public class RuntimeStateManager {
             RunSession created = new RunSession(runId, context);
             sessions.put(runId, created);
             active = created;
+            decisions.clear();
+            decisionsComplete = true;
             return new PrepareResult(created.snapshot(instanceId), true);
         }
     }
@@ -81,7 +90,7 @@ public class RuntimeStateManager {
                 session.state = State.CLOSING;
                 finishClosingIfDone(session);
             }
-            while (session.state == State.CLOSING) {
+            while (session.state == State.CLOSING || (session.state == State.ERROR && session.inFlight > 0)) {
                 long remaining = deadline - System.nanoTime();
                 if (remaining <= 0) {
                     break;
@@ -117,7 +126,21 @@ public class RuntimeStateManager {
         }
     }
 
-    public void finish(Admission admission, IntConsumer publisher) {
+    public GatewayDecisionPage decisions(UUID runId, int limit, int offset) {
+        synchronized (lock) {
+            RunSession session = require(runId);
+            if (session != active) {
+                throw new RunNotFoundException();
+            }
+            if (session.state != State.CLOSED && !(session.state == State.ERROR && session.inFlight == 0)) {
+                throw new RuntimeConflictException("Gateway decisions are not final");
+            }
+            return new GatewayDecisionPage(instanceId, offset, decisions.size(), decisionsComplete,
+                    decisions.values().stream().skip(offset).limit(limit).toList());
+        }
+    }
+
+    public void finish(Admission admission, GatewayDecision decision, IntConsumer publisher) {
         if (admission.decision() == AdmissionDecision.WITHOUT_RUN) {
             synchronized (lock) {
                 inFlightWithoutRun = Math.max(0, inFlightWithoutRun - 1);
@@ -129,7 +152,7 @@ public class RuntimeStateManager {
             return;
         }
         try {
-            int sequence = publisher == null ? 0 : nextSequence(session);
+            int sequence = recordRequest(session, decision);
             if (sequence > 0) {
                 publisher.accept(sequence);
             }
@@ -165,8 +188,18 @@ public class RuntimeStateManager {
         }
     }
 
-    private int nextSequence(RunSession session) {
+    private int recordRequest(RunSession session, GatewayDecision decision) {
         synchronized (lock) {
+            // A failed log delivery must not discard decisions of already admitted requests.
+            UUID id = decision.getRequestId();
+            if (decisions.containsKey(id)) {
+                decisions.put(id, new GatewayDecision(id, GatewayDecision.DecisionEnum.UNKNOWN));
+                decisionsComplete = false;
+            } else if (decisions.size() == MAX_DECISIONS) {
+                decisionsComplete = false;
+            } else {
+                decisions.put(id, decision);
+            }
             if (session.state == State.ERROR) {
                 return 0;
             }
@@ -179,6 +212,10 @@ public class RuntimeStateManager {
     }
 
     private void finishClosingIfDone(RunSession session) {
+        if (session.state == State.ERROR && session.inFlight == 0) {
+            lock.notifyAll();
+            return;
+        }
         if (session.state == State.CLOSING && session.inFlight == 0 && session.delivered >= session.lastSequence) {
             session.state = State.CLOSED;
             lock.notifyAll();

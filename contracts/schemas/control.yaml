@@ -61,6 +61,10 @@ $defs:
         maxItems: 10000
         uniqueItems: true
       reason: {type: string}
+      gatewayDecision:
+        type: string
+        enum: [FORWARDED, BLOCKED, UNKNOWN]
+        description: 'Решение Gateway по запросам проверки: FORWARDED - дошли до Shop, BLOCKED - Gateway ответил сам (есть запись Gateway без записи Shop), UNKNOWN - записей недостаточно. Не зависит от effect и detection.'
       detection:
         type: string
         enum: [DETECTED, MISSED, CLEAN, FALSE_POSITIVE, INCONCLUSIVE]
@@ -101,8 +105,16 @@ $defs:
         items: {$ref: '#/$defs/IncidentAssessment'}
         minItems: 0
         maxItems: 10000
+      gatewayDecisions:
+        type: [array, 'null']
+        description: Один итог Gateway на requestId. null при недоступности, пустой массив для полного снимка без запросов.
+        maxItems: 10000
+        items: {$ref: ./runtime.yaml#/$defs/GatewayDecision}
+      gatewayDecisionsComplete:
+        type: boolean
+        description: Все решения получены и сопоставлены с запросами.
       error: {type: [string, 'null'], maxLength: 500}
-    required: [runId, mode, state, cases, incidents]
+    required: [runId, mode, state, cases, incidents, gatewayDecisions, gatewayDecisionsComplete]
     additionalProperties: false
   TrialReport:
     title: TrialReport

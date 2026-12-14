@@ -4,8 +4,6 @@ import lab.contracts.detector.model.AccessLog;
 import lab.gateway.detector.AccessLogFactory;
 import lab.gateway.detector.DetectorLogShipper;
 import lab.gateway.logging.DecisionLog;
-import lab.gateway.logging.DecisionLog.Decision;
-import lab.gateway.logging.DecisionLog.Kind;
 import lab.gateway.runtime.RuntimeStateManager;
 import lab.gateway.runtime.RuntimeStateManager.Admission;
 
@@ -26,10 +24,15 @@ import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 
+import static lab.contracts.runtime.model.GatewayDecision.KindEnum.TECHNICAL;
+import static lab.gateway.logging.DecisionLog.Decision.ALLOW;
+import static lab.gateway.logging.DecisionLog.Decision.BLOCK;
+
 @Component
 @Order(Ordered.HIGHEST_PRECEDENCE)
 public class RequestLoggingFilter extends OncePerRequestFilter {
     static final String REQUEST_ID = RequestLoggingFilter.class.getName() + ".requestId";
+    static final String DECISIONS = RequestLoggingFilter.class.getName() + ".decisions";
     static final String ROUTE = RequestLoggingFilter.class.getName() + ".route";
     static final String REQ_HASH = RequestLoggingFilter.class.getName() + ".reqHash";
     private static final Logger ACCESS = LoggerFactory.getLogger("lab.access");
@@ -73,6 +76,8 @@ public class RequestLoggingFilter extends OncePerRequestFilter {
         boolean valid = validId(supplied);
         String requestId = valid ? supplied : UUID.randomUUID().toString();
         request.setAttribute(REQUEST_ID, requestId);
+        var decisionLog = new DecisionLog(requestId);
+        request.setAttribute(DECISIONS, decisionLog);
         response.setHeader("X-Request-Id", requestId);
         String previous = MDC.get("trace_id");
         MDC.put("trace_id", requestId);
@@ -86,16 +91,16 @@ public class RequestLoggingFilter extends OncePerRequestFilter {
             response = counting;
         }
         try {
-            DecisionLog.record(requestId, "gateway.runtime", Kind.TECHNICAL,
-                    admission.accepted() ? Decision.ALLOW : Decision.BLOCK, reason(admission));
+            decisionLog.record("gateway.runtime", TECHNICAL,
+                    admission.accepted() ? ALLOW : BLOCK, reason(admission));
             if (!admission.accepted()) {
                 ProblemResponseWriter.write(response, requestId, 503, "UNAVAILABLE",
                         admission.decision() == RuntimeStateManager.AdmissionDecision.ROUTE_NOT_IN_RUN
                                 ? "Route is not open in the current run" : "Run is not open");
                 return;
             }
-            DecisionLog.record(requestId, "http.request-id", Kind.TECHNICAL,
-                    valid ? Decision.ALLOW : Decision.BLOCK,
+            decisionLog.record("http.request-id", TECHNICAL,
+                    valid ? ALLOW : BLOCK,
                     valid ? "VALID_REQUEST_ID" : "INVALID_REQUEST_ID");
             if (!valid) {
                 ProblemResponseWriter.write(response, requestId, 400, "INVALID_REQUEST", "X-Request-Id must be one UUID");
@@ -111,8 +116,8 @@ public class RequestLoggingFilter extends OncePerRequestFilter {
         } finally {
             long duration = System.nanoTime() - started;
             HttpServletResponse finalResponse = response;
-            runtime.finish(admission, counting == null ? null : sequence -> publish(admission, sequence, requestId,
-                    request, finalResponse.getStatus(), counting.bytes(), duration));
+            runtime.finish(admission, decisionLog.result(), counting == null ? null : sequence ->
+                    publish(admission, sequence, requestId, request, finalResponse.getStatus(), counting.bytes(), duration));
             ACCESS.atInfo()
                     .addKeyValue("service", "lab-gateway")
                     .addKeyValue("method", request.getMethod())

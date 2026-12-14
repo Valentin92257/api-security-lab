@@ -1,5 +1,39 @@
 $schema: https://json-schema.org/draft/2020-12/schema
 $defs:
+  GatewayDecision:
+    title: GatewayDecision
+    description: Один итог на принятый запрос. При блокировке указывается остановившая запрос политика, при ответе Shop — его HTTP-статус.
+    type: object
+    properties:
+      requestId: {type: string, format: uuid}
+      decision: {type: string, enum: [FORWARDED, BLOCKED, UNKNOWN]}
+      shopStatus: {type: integer, minimum: 100, maximum: 599}
+      policyId: {type: string, pattern: '^[a-z][a-z0-9._-]{0,95}$'}
+      kind: {type: string, enum: [TECHNICAL, SECURITY]}
+      reason: {type: string, pattern: '^[A-Z][A-Z0-9_]{0,95}$'}
+    required: [requestId, decision]
+    allOf:
+    - if: {properties: {decision: {const: FORWARDED}}}
+      then: {required: [shopStatus]}
+      else: {properties: {shopStatus: false}}
+    - if: {properties: {decision: {const: BLOCKED}}}
+      then: {required: [policyId, kind, reason]}
+      else: {properties: {policyId: false, kind: false, reason: false}}
+    additionalProperties: false
+  GatewayDecisionPage:
+    title: GatewayDecisionPage
+    type: object
+    properties:
+      instanceId: {type: string, format: uuid}
+      offset: {type: integer, minimum: 0, maximum: 10000}
+      total: {type: integer, minimum: 0, maximum: 10000}
+      complete: {type: boolean, description: Gateway сохранил все решения прогона без потерь.}
+      items:
+        type: array
+        maxItems: 100
+        items: {$ref: '#/$defs/GatewayDecision'}
+    required: [instanceId, offset, total, complete, items]
+    additionalProperties: false
   RunSetup:
     title: RunSetup
     type: object
