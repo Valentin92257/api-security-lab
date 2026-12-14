@@ -26,6 +26,8 @@ import lab.contracts.runtime.model.RunSetup;
 import lab.contracts.runtime.model.RuntimeStatus;
 import lab.control.evaluation.BolaAssessment;
 import lab.control.evaluation.BolaEvaluator;
+import lab.control.evaluation.CsAssessment;
+import lab.control.evaluation.CredentialStuffingEvaluator;
 import lab.control.fixture.PreparedFixture;
 import lab.control.fixture.ShopFixtureManager;
 import lab.control.fixture.ShopTarget;
@@ -34,7 +36,6 @@ import lab.control.fixture.model.FixtureUserRole;
 import lab.control.result.StepResultRepository;
 import lab.control.runner.BenignSession;
 import lab.control.runner.BenignUserScenario;
-import lab.control.runner.CredentialStuffingScenario;
 import lab.control.runner.GatewayTarget;
 import lab.control.runner.RunContext;
 import lab.control.runner.RunHandle;
@@ -60,6 +61,7 @@ public class TrialExecution {
     private final BenignUserScenario scenario;
     private final AttackScenarios attacks;
     private final BolaEvaluator bolaEvaluator;
+    private final CredentialStuffingEvaluator csEvaluator;
     private final TrialEndpoints endpoints;
     private final Duration runTimeout;
     private final ExecutorService executor = Executors.newSingleThreadExecutor(
@@ -68,7 +70,8 @@ public class TrialExecution {
 
     TrialExecution(TrialRepository trials, StepResultRepository steps, ShopFixtureManager fixtures,
                    ScenarioRunner runner, BenignUserScenario scenario, AttackScenarios attacks,
-                   BolaEvaluator bolaEvaluator, TrialEndpoints endpoints,
+                   BolaEvaluator bolaEvaluator, CredentialStuffingEvaluator csEvaluator,
+                   TrialEndpoints endpoints,
                    @Value("${lab.runner.run-timeout:PT5M}") Duration runTimeout) {
         this.trials = trials;
         this.steps = steps;
@@ -77,6 +80,7 @@ public class TrialExecution {
         this.scenario = scenario;
         this.attacks = attacks;
         this.bolaEvaluator = bolaEvaluator;
+        this.csEvaluator = csEvaluator;
         this.endpoints = endpoints;
         this.runTimeout = runTimeout;
     }
@@ -151,7 +155,8 @@ public class TrialExecution {
         var setup = new RunSetup(RunSetup.ModeEnum.valueOf(target.name()),
                 utc(fixture.manifest().businessTimeBase()), utc(Instant.now().plus(runTimeout).plus(FINALIZATION_TIMEOUT)));
         var evidence = new AtomicReference<List<BenignUserScenario.SessionEvidence>>(List.of());
-        var attackEvidence = new AtomicReference<List<CredentialStuffingScenario.AttemptEvidence>>(List.of());
+        var attackEvidence = new AtomicReference<AttackScenarios.CredentialStuffingRun>(
+                new AttackScenarios.CredentialStuffingRun(List.of(), List.of()));
         TrialState state = TrialState.COMPLETED;
         String error = null;
         UUID detectorInstance = null;
@@ -249,14 +254,25 @@ public class TrialExecution {
             }
         }
 
+        List<CsAssessment> cs = List.of();
+        if (attackPlan.credentialStuffing() != null && state != TrialState.CANCELLED) {
+            try {
+                cs = csEvaluator.assess(attackEvidence.get().validAttempts());
+            } catch (RuntimeException failure) {
+                LOG.error("Не удалось оценить CS-кейсы прогона {}", runId, failure);
+                state = TrialState.INCONCLUSIVE;
+                error = error == null ? "Не удалось оценить CS-кейсы" : error;
+            }
+        }
+
         return new FinishedRun(runId, target, state, evidence.get(), incidents, error, saved.size(), cleanupSafe,
-                bola, attackEvidence.get());
+                bola, cs, saved, attackEvidence.get());
     }
 
     private RunResult run(UUID trialId, UUID runId, GatewayTarget target, List<BenignSession> sessions,
                           AttackScenarios.Plan attackPlan,
                           AtomicReference<List<BenignUserScenario.SessionEvidence>> evidence,
-                          AtomicReference<List<CredentialStuffingScenario.AttemptEvidence>> attackEvidence) {
+                          AtomicReference<AttackScenarios.CredentialStuffingRun> attackEvidence) {
         checkCancellation(trialId);
         var handle = runner.start(trialId, runId, context -> {
             evidence.set(scenario.run(context, target, sessions));
@@ -439,7 +455,8 @@ public class TrialExecution {
     record FinishedRun(UUID id, ShopTarget target, TrialState state,
                        List<BenignUserScenario.SessionEvidence> sessions, List<Incident> incidents,
                        String error, int finished, boolean cleanupSafe,
-                       List<BolaAssessment> bola, List<CredentialStuffingScenario.AttemptEvidence> csAttempts) {
+                       List<BolaAssessment> bola, List<CsAssessment> cs,
+                       List<StepResult> steps, AttackScenarios.CredentialStuffingRun csAttempts) {
     }
 
     private static final class TrialCancelled extends RuntimeException {

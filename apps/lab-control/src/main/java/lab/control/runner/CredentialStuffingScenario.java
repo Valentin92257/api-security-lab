@@ -60,6 +60,7 @@ public class CredentialStuffingScenario {
             var login = steps.execute(run, request);
             UUID profileRequestId = null;
             Integer profileStatus = null;
+            Long profileUserId = null;
             if (login.result().outcome() != StepOutcome.INTERRUPTED
                     && !run.isStopped()) {
                 if (login.result().outcome() == StepOutcome.RESPONSE
@@ -72,20 +73,28 @@ public class CredentialStuffingScenario {
                         profileRequestId = profile.result().requestId();
                         profileStatus = profile.result().outcome() == StepOutcome.RESPONSE
                                 ? profile.result().status() : null;
+                        if (profileStatus != null && profileStatus == 200 && profile.body() != null) {
+                            var id = profile.body().get("id");
+                            profileUserId = id == null || id.isNull() ? null : id.asLong();
+                        }
                     }
                 }
                 evidence.add(new AttemptEvidence(attempt.userId(), login.result().requestId(),
                         login.result().outcome() == StepOutcome.RESPONSE ? login.result().status() : null,
-                        profileRequestId, profileStatus));
+                        profileRequestId, profileStatus, profileUserId));
             }
         }
         return List.copyOf(evidence);
     }
 
     public record AttemptEvidence(long userId, UUID loginRequestId, Integer loginStatus,
-                                  UUID profileRequestId, Integer profileStatus) {
+                                  UUID profileRequestId, Integer profileStatus, Long profileUserId) {
         public AttemptEvidence {
             Objects.requireNonNull(loginRequestId);
+        }
+
+        public boolean victimProfileConfirmed() {
+            return profileUserId != null && profileUserId == userId;
         }
     }
 

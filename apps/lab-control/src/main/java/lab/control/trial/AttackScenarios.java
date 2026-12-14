@@ -68,12 +68,12 @@ public class AttackScenarios {
         return new Plan(bola, credentialStuffing, csValidAttemptIndexes, plannedSteps);
     }
 
-    public List<CredentialStuffingScenario.AttemptEvidence> run(RunContext context, GatewayTarget target, Plan plan) {
+    public CredentialStuffingRun run(RunContext context, GatewayTarget target, Plan plan) {
         if (plan.bola() != null && !context.isStopped()) {
             bolaScenario.run(context, target, plan.bola());
         }
         if (plan.credentialStuffing() == null || context.isStopped()) {
-            return List.of();
+            return new CredentialStuffingRun(List.of(), List.of());
         }
         List<CredentialStuffingScenario.AttemptEvidence> executed =
                 credentialStuffingScenario.run(context, target, plan.credentialStuffing());
@@ -83,7 +83,19 @@ public class AttackScenarios {
                 valid.add(executed.get(index));
             }
         }
-        return List.copyOf(valid);
+        return new CredentialStuffingRun(executed, valid);
+    }
+
+    /**
+     * Все исполненные попытки CS-эпизода (валидные и неверные пары) и среди них -
+     * попытки с корректными паролями, образующие case достижения доступа.
+     */
+    public record CredentialStuffingRun(List<CredentialStuffingScenario.AttemptEvidence> attempts,
+                                        List<CredentialStuffingScenario.AttemptEvidence> validAttempts) {
+        public CredentialStuffingRun {
+            attempts = List.copyOf(attempts);
+            validAttempts = List.copyOf(validAttempts);
+        }
     }
 
     public record Plan(BolaScenario.BolaPlan bola,
