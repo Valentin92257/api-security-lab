@@ -16,8 +16,11 @@ import lab.control.runner.CredentialStuffingScenario.AttemptEvidence;
 import lab.control.runner.GatewayTarget;
 import lab.control.runner.RunContext;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -44,6 +47,7 @@ class AttackScenariosTest {
         AttackScenarios.CredentialStuffingRun result = scenarios.run(run, GatewayTarget.VULNERABLE, plan);
 
         assertThat(result.attempts()).containsExactlyElementsOf(executed);
+        assertThat(result.plannedAttempts()).isEqualTo(attempts.size());
         List<AttemptEvidence> expectedAccess = new ArrayList<>();
         for (int index = 0; index < attempts.size(); index++) {
             if (attempts.get(index).valid()) {
@@ -68,12 +72,23 @@ class AttackScenariosTest {
 
             assertThat(result.attempts()).isEmpty();
             assertThat(result.validAttempts()).isEmpty();
+            assertThat(result.plannedAttempts()).isEqualTo(manifest.credentialStuffing().attempts().size());
             assertThat(result.plannedVictims()).containsExactlyElementsOf(manifest.credentialStuffing().attempts()
                     .stream().filter(CredentialPair::valid).map(CredentialPair::userId).toList());
             verify(credentialStuffing, never()).run(any(), any(), any());
         } finally {
             Thread.interrupted();
         }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"REPLAY", "INJECTION", "BUSINESS_LOGIC"})
+    void rejectsUnsupportedPlans(String family) {
+        assertThatThrownBy(() -> scenarios.plan(List.of("BOLA", family), manifest))
+                .isInstanceOf(IllegalArgumentException.class);
+
+        verify(bola, never()).run(any(), any(), any());
+        verify(credentialStuffing, never()).run(any(), any(), any());
     }
 
     private List<AttemptEvidence> evidence(List<CredentialPair> attempts) {

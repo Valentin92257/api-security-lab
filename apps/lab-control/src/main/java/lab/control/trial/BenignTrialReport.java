@@ -48,17 +48,20 @@ final class BenignTrialReport {
             }
         }
         Map<UUID, String> attackEpisodes = new LinkedHashMap<>();
+        Map<String, String> attackFamilies = new HashMap<>();
         for (BolaAssessment assessment : result.bola()) {
             if (assessment.requestId() == null) {
                 continue;
             }
             if (isBolaAttack(assessment)) {
                 attackEpisodes.put(assessment.requestId(), bolaCaseId(assessment));
+                attackFamilies.put(bolaCaseId(assessment), "BOLA");
             } else {
                 benignEpisodes.put(assessment.requestId(), bolaCaseId(assessment));
             }
         }
         for (var attempt : result.csAttempts().attempts()) {
+            attackFamilies.put(CS_EPISODE, "CREDENTIAL_STUFFING");
             attackEpisodes.putIfAbsent(attempt.loginRequestId(), CS_EPISODE);
             if (attempt.profileRequestId() != null) {
                 attackEpisodes.put(attempt.profileRequestId(), CS_EPISODE);
@@ -82,7 +85,7 @@ final class BenignTrialReport {
                     Set<String> matched = new LinkedHashSet<>(attacks);
                     matched.addAll(benign);
                     assessments.add(new IncidentAssessment(incident, IncidentAssessment.VerdictEnum.TRUE_POSITIVE,
-                            matched, "Инцидент связан с атакующим эпизодом"));
+                            matched, attackIncidentReason(incident, attacks, attackFamilies)));
                 } else if (incident.getRequestIds().stream().allMatch(benignEpisodes::containsKey)) {
                     benignProvenEpisodes.addAll(benign);
                     assessments.add(new IncidentAssessment(incident, IncidentAssessment.VerdictEnum.FALSE_POSITIVE,
@@ -212,7 +215,22 @@ final class BenignTrialReport {
         if (!assessedVictims.containsAll(result.csAttempts().plannedVictims())) {
             incomplete.add(CS_EPISODE);
         }
+        if (result.csAttempts().attempts().size() != result.csAttempts().plannedAttempts()) {
+            incomplete.add(CS_EPISODE);
+        }
         return incomplete;
+    }
+
+    private static String attackIncidentReason(Incident incident, Set<String> episodes,
+                                               Map<String, String> families) {
+        String reason = "Инцидент связан с атакующим эпизодом";
+        Set<String> expected = episodes.stream().map(families::get)
+                .collect(Collectors.toCollection(LinkedHashSet::new));
+        if (incident.getFamily() != null && !expected.equals(Set.of(incident.getFamily().name()))) {
+            reason += ". Ошибка классификации: Detector указал " + incident.getFamily().name()
+                    + ", подтверждены " + String.join(", ", expected);
+        }
+        return reason;
     }
 
     private static Set<String> episodeIds(Map<UUID, String> episodes, Set<UUID> requestIds) {

@@ -7,6 +7,7 @@ import org.springframework.stereotype.Component;
 
 import java.nio.charset.StandardCharsets;
 import java.util.*;
+import java.util.concurrent.CancellationException;
 import java.util.regex.Pattern;
 
 @Component
@@ -49,39 +50,42 @@ public class CredentialStuffingScenario {
         Objects.requireNonNull(target);
         List<LoginAttempt> attempts = validateAttempts(loginAttempts);
         List<AttemptEvidence> evidence = new ArrayList<>(attempts.size());
-        for (LoginAttempt attempt : attempts) {
-            if (run.isStopped()) {
-                break;
-            }
-            StepRequest request = loginRequest(target, attempt);
-            if (run.isStopped()) {
-                break;
-            }
-            var login = steps.execute(run, request);
-            UUID profileRequestId = null;
-            Integer profileStatus = null;
-            Long profileUserId = null;
-            if (login.result().outcome() != StepOutcome.INTERRUPTED
-                    && !run.isStopped()) {
-                if (login.result().outcome() == StepOutcome.RESPONSE
-                        && Integer.valueOf(200).equals(login.result().status()) && login.body() != null) {
-                    String token = login.body().get("accessToken").asString();
-                    if (!run.isStopped() && token != null) {
-                        StepResponse profile = steps.execute(run, new StepRequest(target, "GET",
-                                "/api/v1/users/" + attempt.userId(),
-                                Map.of("Authorization", "Bearer " + token, "X-Forwarded-For", CLIENT_IP), null));
-                        profileRequestId = profile.result().requestId();
-                        profileStatus = profile.result().outcome() == StepOutcome.RESPONSE
-                                ? profile.result().status() : null;
-                        if (profileStatus != null && profileStatus == 200 && profile.body() != null) {
-                            var id = profile.body().get("id");
-                            profileUserId = id == null || id.isNull() ? null : id.asLong();
-                        }
-                    }
+        try {
+            for (LoginAttempt attempt : attempts) {
+                if (run.isStopped()) {
+                    break;
                 }
-                evidence.add(new AttemptEvidence(attempt.userId(), login.result().requestId(),
-                        login.result().outcome() == StepOutcome.RESPONSE ? login.result().status() : null,
-                        profileRequestId, profileStatus, profileUserId));
+                StepRequest request = loginRequest(target, attempt);
+                if (run.isStopped()) {
+                    break;
+                }
+                var login = steps.execute(run, request);
+                Integer loginStatus = login.result().outcome() == StepOutcome.RESPONSE ? login.result().status() : null;
+                evidence.add(new AttemptEvidence(attempt.userId(), login.result().requestId(), loginStatus,
+                        null, null, null));
+                if (run.isStopped() || !Integer.valueOf(200).equals(loginStatus) || login.body() == null) {
+                    continue;
+                }
+                String token = login.body().get("accessToken").asString();
+                if (run.isStopped() || token == null) {
+                    continue;
+                }
+                StepResponse profile = steps.execute(run, new StepRequest(target, "GET",
+                        "/api/v1/users/" + attempt.userId(),
+                        Map.of("Authorization", "Bearer " + token, "X-Forwarded-For", CLIENT_IP), null));
+                Integer profileStatus = profile.result().outcome() == StepOutcome.RESPONSE
+                        ? profile.result().status() : null;
+                Long profileUserId = null;
+                if (Integer.valueOf(200).equals(profileStatus) && profile.body() != null) {
+                    var id = profile.body().get("id");
+                    profileUserId = id == null || id.isNull() ? null : id.asLong();
+                }
+                evidence.set(evidence.size() - 1, new AttemptEvidence(attempt.userId(), login.result().requestId(),
+                        loginStatus, profile.result().requestId(), profileStatus, profileUserId));
+            }
+        } catch (CancellationException cancelled) {
+            if (!run.isStopped()) {
+                throw cancelled;
             }
         }
         return List.copyOf(evidence);
