@@ -41,6 +41,7 @@ import java.util.concurrent.ConcurrentHashMap;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.when;
 
 @ActiveProfiles("protected")
@@ -186,7 +187,7 @@ class DetectorLogDeliveryTest {
         prepareAndOpen(runId);
 
         // 1. Неаутентифицированный login -> 401; пароль не должен попасть в запись, req_hash считается по телу.
-        when(authService.login(any(LoginRequest.class)))
+        when(authService.login(any(LoginRequest.class), anyString(), any()))
                 .thenThrow(new UnauthorizedException("Неверный логин или пароль"));
         UUID loginRequestId = UUID.randomUUID();
         String loginBody = "{\"login\":\"alice\",\"password\":\"super-secret-password\"}";

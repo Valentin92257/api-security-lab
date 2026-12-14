@@ -22,6 +22,7 @@ import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -45,6 +46,7 @@ public abstract class AuthFlowIntegrationTest extends PostgreSQLIntegrationTest 
     private JsonMapper jsonMapper;
 
     private HttpClient client;
+    private static final AtomicInteger loginIpCounter = new AtomicInteger();
 
     protected abstract boolean isProtected();
 
@@ -177,7 +179,21 @@ public abstract class AuthFlowIntegrationTest extends PostgreSQLIntegrationTest 
     }
 
     private HttpResponse<String> login(String login, String password) throws Exception {
-        return post("/auth/login", Map.of("login", login, "password", password));
+        HttpRequest request = request("/auth/login")
+                .header("Content-Type", "application/json")
+                .header("X-Forwarded-For", nextLoginIp())
+                .POST(HttpRequest.BodyPublishers.ofString(
+                        jsonMapper.writeValueAsString(Map.of("login", login, "password", password))))
+                .build();
+        return client.send(request, HttpResponse.BodyHandlers.ofString());
+    }
+
+    /**
+     * Уникальный доверенный IP на каждый вход: protected Shop ограничивает попытки входа по IP.
+     */
+    private String nextLoginIp() {
+        int index = loginIpCounter.incrementAndGet();
+        return "198.19." + (index / 250) + "." + (index % 250 + 1);
     }
 
     private HttpResponse<String> getProfile(long id, String token) throws Exception {

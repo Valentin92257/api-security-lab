@@ -52,10 +52,11 @@ Gateway и оба Shop пишут отдельный operational-журнал `d
 | `gateway.route` | Gateway | `VULNERABLE_ROUTE` (8081) или `PROTECTED_ROUTE` (8082) / - |
 | `gateway.request-size` | Gateway | `WITHIN_REQUEST_LIMIT` / `REQUEST_LIMIT_EXCEEDED` |
 | `gateway.jwt` (SECURITY) | Gateway, listener 8082 | `VALID_TOKEN` или `PUBLIC_ROUTE` / причина из README, например `TOKEN_EXPIRED`, `INVALID_SIGNATURE` |
+| `shop.login-limiter` (SECURITY / TECHNICAL) | Protected Shop (`POST /auth/login`) | `WITHIN_LIMIT` / `IP_BACKOFF`, `IP_RATE_LIMITED`, `ACCOUNT_BACKOFF`, `ACCOUNT_RATE_LIMITED` (SECURITY); `IN_FLIGHT_LIMIT_EXCEEDED`, `KEY_BUDGET_EXHAUSTED` (TECHNICAL) |
 
 Проверка пишет решение до продолжения цепочки или возврата отказа. Невыполненные проверки не создают записей. Один запрос может иметь несколько ALLOW, затем BLOCK. ALLOW означает прохождение только указанной проверки: итоговый HTTP-статус остаётся в access-логе. Ошибки приложения, недоступность upstream, timeout и переданный ответ Shop сами по себе не превращаются в BLOCK. TECHNICAL-отказы не учитываются как предотвращение атаки.
 
-Для новой политики Shop вызывает `lab.shop.logging.DecisionLog.record(requestId, policyId, Kind.SECURITY, decision, reason)` в точке принятия решения, используя исходный ID. Сам журнал ничего не блокирует: политика по-прежнему отвечает за прекращение операции. Бизнес-политики пока не реализованы; журнал не создаёт фиктивных решений за JWT, owner-check или login limiter. В vulnerable пропущенная защита не записывается как ALLOW.
+Для новой политики Shop вызывает `lab.shop.logging.DecisionLog.record(requestId, policyId, Kind.SECURITY, decision, reason)` в точке принятия решения, используя исходный ID. Сам журнал ничего не блокирует: политика по-прежнему отвечает за прекращение операции. Остальные бизнес-политики подключаются по мере реализации; журнал не создаёт фиктивных решений за неподключённые проверки. В vulnerable пропущенная защита не записывается как ALLOW.
 
 `policyId` ограничен 96 символами `[a-z][a-z0-9._-]*`, `reason` — 96 символами `[A-Z][A-Z0-9_]*`. Это константы кода, не тексты исключений или значения запроса. Журнал не сохраняет тела, заголовки, URL, JWT, пароли и произвольный MDC. Неверные параметры вызова отклоняются как ошибка программирования.
 
