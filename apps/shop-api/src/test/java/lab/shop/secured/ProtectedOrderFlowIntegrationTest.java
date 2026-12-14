@@ -226,7 +226,7 @@ class ProtectedOrderFlowIntegrationTest extends OrderFlowIntegrationTest {
         assertThat(raceResponses.stream().filter(r -> r.statusCode() == 409).count()).isEqualTo(3);
 
         // 4. Независимый SQL-оракул check_business_invariants должен вернуть 0 нарушений
-        List<String> violations = jdbc.sql("""
+        List<String> violations = adminJdbc.sql("""
                         SELECT invariant_id || ':' || entity || ':' || entity_id || ':' || details::text
                         FROM check_business_invariants(CAST(:baseline AS jsonb))
                         """)
