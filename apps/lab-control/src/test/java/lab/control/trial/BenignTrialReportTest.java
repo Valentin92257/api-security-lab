@@ -108,7 +108,7 @@ class BenignTrialReportTest {
     }
 
     @Test
-    void marksCasesInconclusiveWhenTheIncidentEvidenceIsOnlyPartlyMatched() {
+    void keepsConfirmedDetectionWhenAnIncidentAlsoContainsAnUnknownRequest() {
         UUID okLogin = UUID.randomUUID();
         UUID okProfile = UUID.randomUUID();
         List<StepResult> steps = List.of(
@@ -121,11 +121,36 @@ class BenignTrialReportTest {
                 attempts, assessments, steps, List.of(incident(okLogin, UUID.randomUUID())));
 
         assertThat(report.getCases()).singleElement().satisfies(caseResult ->
-                assertThat(caseResult.getDetection()).isEqualTo(CaseResult.DetectionEnum.INCONCLUSIVE));
+                assertThat(caseResult.getDetection()).isEqualTo(CaseResult.DetectionEnum.DETECTED));
         assertThat(report.getIncidents()).singleElement().satisfies(incident -> {
-            assertThat(incident.getVerdict()).isEqualTo(IncidentAssessment.VerdictEnum.UNASSESSED);
+            assertThat(incident.getVerdict()).isEqualTo(IncidentAssessment.VerdictEnum.TRUE_POSITIVE);
             assertThat(incident.getMatchedEpisodeIds()).containsExactly("cs-01");
         });
+    }
+
+    @Test
+    void leavesPartlyMatchedBenignIncidentUnassessed() {
+        StepResult saved = step(UUID.randomUUID(), "GET", "/api/v1/cart", 200);
+        List<StepResult> steps = List.of(saved);
+        RunReport report = report(List.of("BOLA"), List.of(session(steps)), List.of(),
+                List.of(), List.of(), steps, List.of(incident(saved.requestId(), UUID.randomUUID())));
+
+        assertThat(report.getIncidents()).singleElement().satisfies(incident ->
+                assertThat(incident.getVerdict()).isEqualTo(IncidentAssessment.VerdictEnum.UNASSESSED));
+        assertThat(report.getCases()).singleElement().satisfies(result ->
+                assertThat(result.getDetection()).isEqualTo(CaseResult.DetectionEnum.INCONCLUSIVE));
+    }
+
+    @Test
+    void assessesFinishedEpisodesAfterCancellationWhenDetectorFinished() {
+        StepResult completed = step(UUID.randomUUID(), "GET", "/api/v1/cart", 200);
+        StepResult interrupted = step(UUID.randomUUID(), "GET", "/api/v1/cart", null, StepOutcome.INTERRUPTED);
+        var sessions = List.of(session(List.of(completed)), session(List.of(interrupted)));
+        RunReport report = report(List.of("BOLA", "REPLAY"), sessions, List.of(), List.of(),
+                List.of(), List.of(), List.of(completed, interrupted), List.of(), TrialState.CANCELLED, null);
+
+        assertThat(report.getCases()).extracting(CaseResult::getDetection)
+                .containsExactly(CaseResult.DetectionEnum.CLEAN, CaseResult.DetectionEnum.INCONCLUSIVE);
     }
 
     @Test
