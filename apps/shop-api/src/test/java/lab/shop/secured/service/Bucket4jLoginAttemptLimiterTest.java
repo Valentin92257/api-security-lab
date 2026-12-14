@@ -303,6 +303,41 @@ class Bucket4jLoginAttemptLimiterTest {
     }
 
     @Test
+    @DisplayName("Ключ с активным AttemptPermit не удаляется по TTL до закрытия permit, и recordFailure включает backoff")
+    void activePermitPreventsTtlCleanupUntilClosed() {
+        MutableClock clock = new MutableClock(T0);
+        LoginLimiterProperties properties = new LoginLimiterProperties(
+                SECRET, "login-limit-v1", 2, Duration.ofMinutes(10), 64, Duration.ofMillis(50),
+                bucket(10, 10, Duration.ofMinutes(1), 8),
+                bucket(5, 5, Duration.ofMinutes(1), 1, Duration.ofSeconds(30), Duration.ofSeconds(60)));
+        Bucket4jLoginAttemptLimiter limiter = limiter(properties, clock);
+
+        try (LoginAttemptLimiter.AttemptPermit slowAttempt =
+                     limiter.acquire("198.51.100.1", "alice", UUID.randomUUID())) {
+            // Вход длится дольше keyTtl (10 мин), bucket уже полностью восстановился, но permit ещё активен.
+            clock.advance(Duration.ofMinutes(11));
+
+            // Попытка занять новые ключи запускает cleanup(), но ключи активного permit не вытесняются -> 503.
+            assertThatThrownBy(() -> limiter.acquire("198.51.100.2", "bob", UUID.randomUUID()))
+                    .isInstanceOf(ServiceUnavailableException.class);
+
+            slowAttempt.recordFailure();
+        }
+
+        // recordFailure не потерян: backoff аккаунта alice включился.
+        assertThatThrownBy(() -> limiter.acquire("198.51.100.1", "alice", UUID.randomUUID()))
+                .isInstanceOfSatisfying(RateLimitedException.class,
+                        ex -> assertThat(ex.retryAfterSeconds()).isEqualTo(30L));
+
+        // После закрытия permit, истечения backoff и простоя >= keyTtl ключи успешно очищаются.
+        clock.advance(Duration.ofMinutes(11));
+        try (LoginAttemptLimiter.AttemptPermit permit =
+                     limiter.acquire("198.51.100.2", "bob", UUID.randomUUID())) {
+            assertThat(permit).isNotNull();
+        }
+    }
+
+    @Test
     @DisplayName("Просроченный по TTL счётчик ошибок сбрасывается без запуска cleanup")
     void expiredTtlResetsStaleFailureCountWithoutCleanup() {
         MutableClock clock = new MutableClock(T0);

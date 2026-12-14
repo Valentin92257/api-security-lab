@@ -90,6 +90,8 @@ public class Bucket4jLoginAttemptLimiter implements LoginAttemptLimiter, RunLife
 
         acquireInFlightSlot(runState, requestId);
 
+        Entry ipEntry = null;
+        Entry accountEntry = null;
         boolean handedOff = false;
         try {
             // Сначала проверяем активный backoff уже существующих ключей, чтобы не тратить keyBudget
@@ -107,18 +109,22 @@ public class Bucket4jLoginAttemptLimiter implements LoginAttemptLimiter, RunLife
             if (!ip.allowed()) {
                 handleBlocked(requestId, runState, ip);
             }
+            ipEntry = ip.entry();
 
             AttemptResult account = attempt(runState, accountKey, properties.account());
             if (!account.allowed()) {
                 compensate(runState, ipKey);
                 handleBlocked(requestId, runState, account);
             }
+            accountEntry = account.entry();
 
             DecisionLog.record(requestId.toString(), POLICY_ID, Kind.SECURITY, Decision.ALLOW, "WITHIN_LIMIT");
             handedOff = true;
-            return new Permit(runState, ipKey, accountKey);
+            return new Permit(runState, ipKey, ipEntry, accountKey, accountEntry);
         } finally {
             if (!handedOff) {
+                releaseActivePermit(ipEntry);
+                releaseActivePermit(accountEntry);
                 runState.inFlight.release();
             }
         }
@@ -188,7 +194,8 @@ public class Bucket4jLoginAttemptLimiter implements LoginAttemptLimiter, RunLife
                     return AttemptResult.blocked(prefix(key) + "RATE_LIMITED",
                             nanosToSeconds(probe.getNanosToWaitForRefill()));
                 }
-                return AttemptResult.allow();
+                ++entry.activePermits;
+                return AttemptResult.allow(entry);
             }
         }
     }
@@ -266,9 +273,16 @@ public class Bucket4jLoginAttemptLimiter implements LoginAttemptLimiter, RunLife
     }
 
     private boolean isInactive(Entry entry, Instant now) {
-        return !entry.lastActivityAt.plus(properties.keyTtl()).isAfter(now)
+        return entry.activePermits == 0
+                && !entry.lastActivityAt.plus(properties.keyTtl()).isAfter(now)
                 && (entry.backoffUntil == null || !entry.backoffUntil.isAfter(now))
                 && entry.bucket.getAvailableTokens() >= entry.policy.capacity();
+    }
+
+    private static void releaseActivePermit(@Nullable Entry entry) {
+        if (entry != null) {
+            entry.releaseActivePermit();
+        }
     }
 
     private Bucket bucket(LoginLimiterProperties.BucketPolicy policy) {
@@ -351,6 +365,7 @@ public class Bucket4jLoginAttemptLimiter implements LoginAttemptLimiter, RunLife
 
         private final LoginLimiterProperties.BucketPolicy policy;
         private final Bucket bucket;
+        private int activePermits;
         private int failureCount;
         private @Nullable Instant backoffUntil;
         private Instant lastActivityAt;
@@ -360,23 +375,34 @@ public class Bucket4jLoginAttemptLimiter implements LoginAttemptLimiter, RunLife
             this.bucket = bucket;
             this.lastActivityAt = lastActivityAt;
         }
+
+        private synchronized void releaseActivePermit() {
+            if (activePermits > 0) {
+                activePermits--;
+            }
+        }
     }
 
     private record AttemptResult(boolean allowed,
                                  boolean serviceUnavailable,
                                  @Nullable String reason,
-                                 long retryAfterSeconds) {
+                                 long retryAfterSeconds,
+                                 @Nullable Entry entry) {
 
         private static AttemptResult allow() {
-            return new AttemptResult(true, false, null, 0L);
+            return new AttemptResult(true, false, null, 0L, null);
+        }
+
+        private static AttemptResult allow(Entry entry) {
+            return new AttemptResult(true, false, null, 0L, entry);
         }
 
         private static AttemptResult blocked(String reason, long retryAfterSeconds) {
-            return new AttemptResult(false, false, reason, retryAfterSeconds);
+            return new AttemptResult(false, false, reason, retryAfterSeconds, null);
         }
 
         private static AttemptResult keyBudgetExhausted() {
-            return new AttemptResult(false, true, "KEY_BUDGET_EXHAUSTED", 0L);
+            return new AttemptResult(false, true, "KEY_BUDGET_EXHAUSTED", 0L, null);
         }
     }
 
@@ -384,14 +410,18 @@ public class Bucket4jLoginAttemptLimiter implements LoginAttemptLimiter, RunLife
 
         private final RunState runState;
         private final LimiterKey ipKey;
+        private final Entry ipEntry;
         private final LimiterKey accountKey;
+        private final Entry accountEntry;
         private boolean recorded;
         private boolean closed;
 
-        private Permit(RunState runState, LimiterKey ipKey, LimiterKey accountKey) {
+        private Permit(RunState runState, LimiterKey ipKey, Entry ipEntry, LimiterKey accountKey, Entry accountEntry) {
             this.runState = runState;
             this.ipKey = ipKey;
+            this.ipEntry = ipEntry;
             this.accountKey = accountKey;
+            this.accountEntry = accountEntry;
         }
 
         @Override
@@ -419,6 +449,8 @@ public class Bucket4jLoginAttemptLimiter implements LoginAttemptLimiter, RunLife
                 return;
             }
             closed = true;
+            releaseActivePermit(ipEntry);
+            releaseActivePermit(accountEntry);
             runState.inFlight.release();
         }
     }
