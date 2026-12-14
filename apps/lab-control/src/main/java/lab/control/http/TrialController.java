@@ -12,6 +12,9 @@ import lab.contracts.control.model.CreateTrialRequest;
 import lab.contracts.control.model.Trial;
 import lab.contracts.control.model.TrialPage;
 import lab.contracts.control.model.TrialReport;
+import lab.contracts.control.model.TrialStep;
+import lab.contracts.control.model.TrialStepPage;
+import lab.control.runner.StepResult;
 import lab.control.trial.TrialService;
 import lab.control.trial.TrialSnapshot;
 import org.springframework.http.HttpStatus;
@@ -79,6 +82,19 @@ public class TrialController implements DefaultApi {
     @Override
     public ResponseEntity<TrialReport> getTrialReport(UUID trialId) {
         return ResponseEntity.ok().contentType(MediaType.APPLICATION_JSON).body(trials.report(trialId));
+    }
+
+    @Override
+    public ResponseEntity<TrialStepPage> listTrialSteps(UUID trialId, Integer limit, Integer offset) {
+        var page = trials.steps(trialId, limit, offset);
+        return ResponseEntity.ok().contentType(MediaType.APPLICATION_JSON)
+                .body(new TrialStepPage(page.items().stream().map(TrialController::toResponse).toList(), page.total()));
+    }
+
+    private static TrialStep toResponse(StepResult step) {
+        return new TrialStep(step.requestId(), step.runId(), TrialStep.ModeEnum.valueOf(step.target().name()),
+                step.method(), step.route(), step.status(), TrialStep.OutcomeEnum.valueOf(step.outcome().name()),
+                step.startedAt(), step.durationMillis());
     }
 
     private static Trial toResponse(TrialSnapshot trial) {

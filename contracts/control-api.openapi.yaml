@@ -66,8 +66,27 @@ paths:
         '200': {$ref: '#/components/responses/TrialReport'}
         '409': {$ref: '#/components/responses/Error'}
         default: {$ref: '#/components/responses/Error'}
+  /trials/{trialId}/steps:
+    parameters:
+    - {$ref: '#/components/parameters/trialId'}
+    get:
+      operationId: listTrialSteps
+      description: Сохранённые шаги обоих режимов в порядке startedAt, requestId. Доступны во время выполнения
+        и после завершения, отмены или ошибки. Тела запросов, ответов и секреты не выдаются.
+      parameters:
+      - {$ref: '#/components/parameters/limit'}
+      - {$ref: '#/components/parameters/offset'}
+      responses:
+        '200': {$ref: '#/components/responses/TrialStepPage'}
+        '404': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
 components:
   responses:
+    TrialStepPage:
+      content:
+        application/json:
+          schema: {$ref: ./schemas/control.yaml#/$defs/TrialStepPage}
+      description: OK
     listScenarios:
       content:
         application/json:

@@ -5,11 +5,16 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.UUID;
 
 import lab.control.trial.TrialRepository;
 import lab.control.trial.TrialSnapshot;
+import lab.control.result.StepResultRepository;
+import lab.control.runner.GatewayTarget;
+import lab.control.runner.StepOutcome;
+import lab.control.runner.StepResult;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.context.ConfigurableApplicationContext;
@@ -36,6 +41,7 @@ class ControlRecoveryIntegrationTest {
     void restartPreservesTrialAndKeyAndBlocksUnsafeNewTrial() throws Exception {
         ControlTestDatabase.migrate(POSTGRES);
         UUID key = UUID.randomUUID();
+        UUID requestId = UUID.randomUUID();
         TrialSnapshot original;
         try (var client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build()) {
             try (var application = startControl()) {
@@ -43,6 +49,9 @@ class ControlRecoveryIntegrationTest {
                 var transaction = new TransactionTemplate(application.getBean(PlatformTransactionManager.class));
                 original = transaction.execute(status -> repository.insert(UUID.randomUUID(), List.of("BOLA"), 42, key, null));
                 assertThat(original.state()).isEqualTo("PREPARING");
+                application.getBean(StepResultRepository.class).save(new StepResult(original.id(), UUID.randomUUID(),
+                        requestId, GatewayTarget.VULNERABLE, "GET", "/api/v1/products", 200,
+                        StepOutcome.RESPONSE, OffsetDateTime.now(), 1, null));
             }
             try (var application = startControl()) {
                 assertThat(application.getBean(JdbcClient.class).sql("SELECT current_user")
@@ -54,6 +63,16 @@ class ControlRecoveryIntegrationTest {
                 assertThat(recovered.get("seed").asInt()).isEqualTo(original.seed());
                 assertThat(recovered.get("state").asString()).isEqualTo("INCONCLUSIVE");
                 assertThat(recovered.get("cleanupSafe").asBoolean()).isFalse();
+                int port = application.getEnvironment().getRequiredProperty("local.server.port", Integer.class);
+                var journalRequest = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port
+                        + "/control/v1/trials/" + original.id() + "/steps"))
+                        .timeout(Duration.ofSeconds(10)).header("Authorization", "Bearer recovery-token")
+                        .GET().build();
+                var journal = client.send(journalRequest, HttpResponse.BodyHandlers.ofString());
+                assertThat(journal.statusCode()).isEqualTo(200);
+                JsonNode page = JSON.readTree(journal.body());
+                assertThat(page.get("total").asLong()).isEqualTo(1);
+                assertThat(page.get("items").get(0).get("requestId").asString()).isEqualTo(requestId.toString());
                 assertThat(post(application, client, UUID.randomUUID()).statusCode()).isEqualTo(409);
             }
         }

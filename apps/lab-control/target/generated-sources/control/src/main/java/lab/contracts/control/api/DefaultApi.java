@@ -11,6 +11,7 @@ import java.util.Set;
 import lab.contracts.control.model.Trial;
 import lab.contracts.control.model.TrialPage;
 import lab.contracts.control.model.TrialReport;
+import lab.contracts.control.model.TrialStepPage;
 import java.util.UUID;
 import org.springframework.http.ResponseEntity;
 import org.springframework.validation.annotation.Validated;
@@ -101,6 +102,30 @@ public interface DefaultApi {
     )
     ResponseEntity<Set<String>> listScenarios(
         
+    );
+
+
+    String PATH_LIST_TRIAL_STEPS = "/trials/{trialId}/steps";
+    /**
+     * GET /trials/{trialId}/steps
+     * Сохранённые шаги обоих режимов в порядке startedAt, requestId. Доступны во время выполнения и после завершения, отмены или ошибки. Тела запросов, ответов и секреты не выдаются.
+     *
+     * @param trialId  (required)
+     * @param limit  (optional, default to 20)
+     * @param offset  (optional, default to 0)
+     * @return OK (status code 200)
+     *         or Ошибка (status code 404)
+     *         or Ошибка (status code 200)
+     */
+    @RequestMapping(
+        method = RequestMethod.GET,
+        value = DefaultApi.PATH_LIST_TRIAL_STEPS,
+        produces = { "application/json", "application/problem+json" }
+    )
+    ResponseEntity<TrialStepPage> listTrialSteps(
+         @PathVariable("trialId") UUID trialId,
+        @Min(value = 1) @Max(value = 100)  @Valid @RequestParam(value = "limit", required = false, defaultValue = "20") Integer limit,
+        @Min(value = 0) @Max(value = 100000)  @Valid @RequestParam(value = "offset", required = false, defaultValue = "0") Integer offset
     );
 
 

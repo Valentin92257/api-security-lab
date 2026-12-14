@@ -6,9 +6,12 @@ import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
 
 import lab.contracts.control.model.TrialReport;
+import lab.control.result.StepResultRepository;
+import lab.control.runner.StepResult;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.server.ResponseStatusException;
@@ -17,10 +20,12 @@ import org.springframework.web.server.ResponseStatusException;
 public class TrialService {
     private final TrialRepository repository;
     private final TrialExecution execution;
+    private final StepResultRepository steps;
 
-    public TrialService(TrialRepository repository, TrialExecution execution) {
+    public TrialService(TrialRepository repository, TrialExecution execution, StepResultRepository steps) {
         this.repository = repository;
         this.execution = execution;
+        this.steps = steps;
     }
 
     @Transactional
@@ -71,6 +76,12 @@ public class TrialService {
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.CONFLICT, "Отчёт ещё не сформирован"));
     }
 
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public StepPage steps(UUID id, int limit, int offset) {
+        get(id);
+        return new StepPage(steps.findByTrial(id, limit, offset), steps.countByTrial(id));
+    }
+
     private static void afterCommit(Runnable action) {
         TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
             @Override
@@ -89,5 +100,8 @@ public class TrialService {
     }
 
     public record TrialList(List<TrialSnapshot> items, long total) {
+    }
+
+    public record StepPage(List<StepResult> items, long total) {
     }
 }
