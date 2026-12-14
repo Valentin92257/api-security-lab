@@ -2,10 +2,14 @@ package lab.control.trial;
 
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
 
 import lab.contracts.control.model.TrialReport;
+import lab.control.result.StepResultRepository;
+import lab.control.runner.GatewayTarget;
+import lab.control.runner.StepResult;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -17,10 +21,12 @@ import org.springframework.web.server.ResponseStatusException;
 public class TrialService {
     private final TrialRepository repository;
     private final TrialExecution execution;
+    private final StepResultRepository steps;
 
-    public TrialService(TrialRepository repository, TrialExecution execution) {
+    public TrialService(TrialRepository repository, TrialExecution execution, StepResultRepository steps) {
         this.repository = repository;
         this.execution = execution;
+        this.steps = steps;
     }
 
     @Transactional
@@ -56,6 +62,12 @@ public class TrialService {
         return new TrialList(repository.list(limit, offset), repository.count());
     }
 
+    @Transactional(readOnly = true)
+    public StepList steps(UUID id, GatewayTarget target, Set<UUID> requestIds, int limit, int offset) {
+        get(id);
+        return new StepList(steps.page(id, target, requestIds, limit, offset), steps.count(id, target, requestIds));
+    }
+
     @Transactional
     public TrialSnapshot cancel(UUID id) {
         if (repository.requestCancellation(id)) {
@@ -86,6 +98,9 @@ public class TrialService {
     }
 
     public record StartResult(TrialSnapshot trial, boolean replayed) {
+    }
+
+    public record StepList(List<StepResult> items, long total) {
     }
 
     public record TrialList(List<TrialSnapshot> items, long total) {

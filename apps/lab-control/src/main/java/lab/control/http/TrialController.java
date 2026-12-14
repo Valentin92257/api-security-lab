@@ -9,15 +9,20 @@ import java.util.stream.Collectors;
 
 import lab.contracts.control.api.DefaultApi;
 import lab.contracts.control.model.CreateTrialRequest;
+import lab.contracts.control.model.Step;
+import lab.contracts.control.model.StepPage;
 import lab.contracts.control.model.Trial;
 import lab.contracts.control.model.TrialPage;
 import lab.contracts.control.model.TrialReport;
+import lab.control.runner.GatewayTarget;
+import lab.control.runner.StepResult;
 import lab.control.trial.TrialService;
 import lab.control.trial.TrialSnapshot;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.HttpMediaTypeNotAcceptableException;
+import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.accept.HeaderContentNegotiationStrategy;
 import org.springframework.web.bind.annotation.ModelAttribute;
 import org.springframework.web.bind.annotation.RestController;
@@ -77,8 +82,30 @@ public class TrialController implements DefaultApi {
     }
 
     @Override
+    public ResponseEntity<StepPage> listTrialSteps(UUID trialId, Integer limit, Integer offset, String mode,
+                                                   Set<UUID> requestId) {
+        GatewayTarget target = null;
+        if (mode != null) {
+            try {
+                target = GatewayTarget.valueOf(mode);
+            } catch (IllegalArgumentException error) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Некорректные параметры запроса");
+            }
+        }
+        var page = trials.steps(trialId, target, requestId == null ? Set.of() : requestId, limit, offset);
+        return ResponseEntity.ok().contentType(MediaType.APPLICATION_JSON)
+                .body(new StepPage(page.items().stream().map(TrialController::toStep).toList(), page.total()));
+    }
+
+    @Override
     public ResponseEntity<TrialReport> getTrialReport(UUID trialId) {
         return ResponseEntity.ok().contentType(MediaType.APPLICATION_JSON).body(trials.report(trialId));
+    }
+
+    private static Step toStep(StepResult step) {
+        return new Step(step.requestId(), step.runId(), Step.ModeEnum.valueOf(step.target().name()),
+                step.startedAt(), step.method(), step.route(), step.status(),
+                Step.OutcomeEnum.valueOf(step.outcome().name()), step.durationMillis());
     }
 
     private static Trial toResponse(TrialSnapshot trial) {

@@ -4,8 +4,11 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Types;
 import java.time.OffsetDateTime;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 import lab.contracts.json.ContractJsonCodec;
@@ -60,6 +63,44 @@ public class StepResultRepository implements StepResultSink {
                 """)
                 .param("trialId", trialId).param("runId", runId).param("target", target.name())
                 .query(this::map).list();
+    }
+
+    public List<StepResult> page(UUID trialId, GatewayTarget target, Set<UUID> requestIds, int limit, int offset) {
+        var params = filterParams(trialId, target, requestIds);
+        params.put("limit", limit);
+        params.put("offset", offset);
+        return jdbc.sql("SELECT * FROM control.step_results WHERE " + filter(target, requestIds)
+                        + " ORDER BY started_at, request_id LIMIT :limit OFFSET :offset")
+                .params(params).query(this::map).list();
+    }
+
+    public long count(UUID trialId, GatewayTarget target, Set<UUID> requestIds) {
+        return jdbc.sql("SELECT count(*) FROM control.step_results WHERE " + filter(target, requestIds))
+                .params(filterParams(trialId, target, requestIds)).query(Long.class).single();
+    }
+
+    private static String filter(GatewayTarget target, Set<UUID> requestIds) {
+        var where = new ArrayList<String>();
+        where.add("trial_id = :trialId");
+        if (target != null) {
+            where.add("target = :target");
+        }
+        if (!requestIds.isEmpty()) {
+            where.add("request_id IN (:requestIds)");
+        }
+        return String.join(" AND ", where);
+    }
+
+    private static HashMap<String, Object> filterParams(UUID trialId, GatewayTarget target, Set<UUID> requestIds) {
+        var params = new HashMap<String, Object>();
+        params.put("trialId", trialId);
+        if (target != null) {
+            params.put("target", target.name());
+        }
+        if (!requestIds.isEmpty()) {
+            params.put("requestIds", requestIds);
+        }
+        return params;
     }
 
     private StepResult map(ResultSet rs, int row) throws SQLException {

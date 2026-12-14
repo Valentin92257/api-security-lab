@@ -11,6 +11,8 @@ $defs:
         maxItems: 5
         uniqueItems: true
       seed: {type: integer, minimum: 0, maximum: 2147483647}
+      name: {type: string, minLength: 1, maxLength: 100, description: 'Название для списка. Без него Control формирует "Проверка <дата и время создания>".'}
+      businessTimeBase: {type: string, format: date-time, description: 'Версия тестовых данных при повторе: значение из исходного trial. Вместе с families и seed даёт те же данные. Без него Control берёт время создания.'}
     required: [families]
     additionalProperties: false
   Trial:
@@ -25,13 +27,60 @@ $defs:
         maxItems: 5
         uniqueItems: true
       seed: {type: integer, minimum: 0, maximum: 2147483647}
+      name: {type: string, minLength: 1, maxLength: 100}
+      businessTimeBase: {type: string, format: date-time, description: Версия тестовых данных; параметры повтора - families, seed и это поле.}
       state: {type: string, enum: [PREPARING, RUNNING, FINALIZING, COMPLETED, FAILED, CANCELLED, INCONCLUSIVE]}
       createdAt: {type: string, format: date-time}
       plannedSteps: {type: integer, format: int64, minimum: 0, maximum: 9007199254740991}
       finishedSteps: {type: integer, format: int64, minimum: 0, maximum: 9007199254740991}
+      runs:
+        type: array
+        description: Прогресс по режимам, VULNERABLE затем PROTECTED. Режим, который ещё не начат, имеет state PENDING и runId null.
+        items: {$ref: '#/$defs/RunProgress'}
+        minItems: 0
+        maxItems: 2
       cleanupSafe: {type: boolean, description: Разрешена подготовка данных следующего испытания.}
       error: {type: [string, 'null'], maxLength: 500}
     required: [trialId, families, seed, state, createdAt, plannedSteps, finishedSteps, cleanupSafe]
+    additionalProperties: false
+  RunProgress:
+    title: RunProgress
+    type: object
+    properties:
+      runId: {type: [string, 'null'], format: uuid}
+      mode: {$ref: ./common.yaml#/$defs/Mode}
+      state: {type: string, enum: [PENDING, PREPARING, RUNNING, FINALIZING, COMPLETED, FAILED, CANCELLED, INCONCLUSIVE]}
+      plannedSteps: {type: integer, format: int64, minimum: 0, maximum: 9007199254740991}
+      finishedSteps: {type: integer, format: int64, minimum: 0, maximum: 9007199254740991}
+    required: [runId, mode, state, plannedSteps, finishedSteps]
+    additionalProperties: false
+  Step:
+    title: Step
+    type: object
+    description: Одна HTTP-попытка runner. Тела запросов и ответов, заголовки и учётные данные не выдаются.
+    properties:
+      requestId: {type: string, format: uuid}
+      runId: {type: string, format: uuid}
+      mode: {$ref: ./common.yaml#/$defs/Mode}
+      startedAt: {type: string, format: date-time}
+      method: {type: string, minLength: 1, maxLength: 16}
+      route: {type: string, minLength: 1, maxLength: 2048, description: Путь без query.}
+      status: {type: [integer, 'null'], minimum: 100, maximum: 599, description: null, если ответа не было.}
+      outcome: {type: string, enum: [RESPONSE, CONTRACT_VIOLATION, REDIRECT_REJECTED, TIMEOUT, IO_ERROR, INTERRUPTED]}
+      durationMillis: {type: integer, format: int64, minimum: 0, maximum: 9007199254740991}
+    required: [requestId, runId, mode, startedAt, method, route, status, outcome, durationMillis]
+    additionalProperties: false
+  StepPage:
+    title: StepPage
+    type: object
+    properties:
+      items:
+        type: array
+        items: {$ref: '#/$defs/Step'}
+        minItems: 0
+        maxItems: 100
+      total: {type: integer, format: int64, minimum: 0, maximum: 9007199254740991}
+    required: [items, total]
     additionalProperties: false
   TrialPage:
     title: TrialPage
@@ -61,6 +110,10 @@ $defs:
         maxItems: 10000
         uniqueItems: true
       reason: {type: string}
+      gatewayDecision:
+        type: string
+        enum: [FORWARDED, BLOCKED, UNKNOWN]
+        description: 'Решение Gateway по запросам проверки: FORWARDED - дошли до Shop, BLOCKED - Gateway ответил сам (есть запись Gateway без записи Shop), UNKNOWN - записей недостаточно. Не зависит от effect и detection.'
       detection:
         type: string
         enum: [DETECTED, MISSED, CLEAN, FALSE_POSITIVE, INCONCLUSIVE]

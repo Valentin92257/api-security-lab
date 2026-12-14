@@ -15,6 +15,7 @@
           "label": "ATTACK",
           "effect": "EFFECT_OBSERVED",
           "detection": "DETECTED",
+          "gatewayDecision": "FORWARDED",
           "requestIds": [
             "00000000-0000-4000-8000-000000000010"
           ],
@@ -53,6 +54,7 @@
           "label": "ATTACK",
           "effect": "EFFECT_NOT_OBSERVED",
           "detection": "DETECTED",
+          "gatewayDecision": "FORWARDED",
           "requestIds": [
             "00000000-0000-4000-8000-000000000011"
           ],
