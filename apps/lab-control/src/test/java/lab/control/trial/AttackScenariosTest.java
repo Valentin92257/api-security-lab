@@ -52,6 +52,9 @@ class AttackScenariosTest {
         }
         assertThat(expectedAccess).hasSize(3);
         assertThat(result.validAttempts()).containsExactlyElementsOf(expectedAccess);
+        List<Long> expectedVictims = attempts.stream().filter(CredentialPair::valid)
+                .map(CredentialPair::userId).toList();
+        assertThat(result.plannedVictims()).containsExactlyElementsOf(expectedVictims);
         verify(bola, never()).run(any(), any(), any());
     }
 
@@ -65,6 +68,8 @@ class AttackScenariosTest {
 
             assertThat(result.attempts()).isEmpty();
             assertThat(result.validAttempts()).isEmpty();
+            assertThat(result.plannedVictims()).containsExactlyElementsOf(manifest.credentialStuffing().attempts()
+                    .stream().filter(CredentialPair::valid).map(CredentialPair::userId).toList());
             verify(credentialStuffing, never()).run(any(), any(), any());
         } finally {
             Thread.interrupted();

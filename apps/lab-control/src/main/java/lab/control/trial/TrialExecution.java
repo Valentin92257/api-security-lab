@@ -155,8 +155,7 @@ public class TrialExecution {
         var setup = new RunSetup(RunSetup.ModeEnum.valueOf(target.name()),
                 utc(fixture.manifest().businessTimeBase()), utc(Instant.now().plus(runTimeout).plus(FINALIZATION_TIMEOUT)));
         var evidence = new AtomicReference<List<BenignUserScenario.SessionEvidence>>(List.of());
-        var attackEvidence = new AtomicReference<AttackScenarios.CredentialStuffingRun>(
-                new AttackScenarios.CredentialStuffingRun(List.of(), List.of()));
+        var attackEvidence = new AtomicReference<>(AttackScenarios.planned(attackPlan));
         TrialState state = TrialState.COMPLETED;
         String error = null;
         UUID detectorInstance = null;
@@ -255,7 +254,7 @@ public class TrialExecution {
         }
 
         List<CsAssessment> cs = List.of();
-        if (attackPlan.credentialStuffing() != null && state != TrialState.CANCELLED) {
+        if (attackPlan.credentialStuffing() != null) {
             try {
                 cs = csEvaluator.assess(attackEvidence.get().validAttempts());
             } catch (RuntimeException failure) {

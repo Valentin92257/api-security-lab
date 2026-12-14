@@ -69,11 +69,12 @@ public class AttackScenarios {
     }
 
     public CredentialStuffingRun run(RunContext context, GatewayTarget target, Plan plan) {
+        CredentialStuffingRun planned = planned(plan);
         if (plan.bola() != null && !context.isStopped()) {
             bolaScenario.run(context, target, plan.bola());
         }
         if (plan.credentialStuffing() == null || context.isStopped()) {
-            return new CredentialStuffingRun(List.of(), List.of());
+            return planned;
         }
         List<CredentialStuffingScenario.AttemptEvidence> executed =
                 credentialStuffingScenario.run(context, target, plan.credentialStuffing());
@@ -83,18 +84,36 @@ public class AttackScenarios {
                 valid.add(executed.get(index));
             }
         }
-        return new CredentialStuffingRun(executed, valid);
+        return new CredentialStuffingRun(executed, valid, planned.plannedVictims());
     }
 
     /**
-     * Все исполненные попытки CS-эпизода (валидные и неверные пары) и среди них -
-     * попытки с корректными паролями, образующие case достижения доступа.
+     * Запланированные проверки доступа без исполненных попыток: позволяет сохранить
+     * case эпизода при отмене или обрыве до выполнения корректных пар.
+     */
+    public static CredentialStuffingRun planned(Plan plan) {
+        if (plan.credentialStuffing() == null) {
+            return new CredentialStuffingRun(List.of(), List.of(), List.of());
+        }
+        List<Long> victims = new ArrayList<>(plan.csValidAttemptIndexes().size());
+        for (int index : plan.csValidAttemptIndexes()) {
+            victims.add(plan.credentialStuffing().get(index).userId());
+        }
+        return new CredentialStuffingRun(List.of(), List.of(), victims);
+    }
+
+    /**
+     * Все исполненные попытки CS-эпизода (валидные и неверные пары),
+     * попытки с корректными паролями, образующие case достижения доступа,
+     * и запланированные жертвы - по case на каждую, даже если попытка не исполнилась.
      */
     public record CredentialStuffingRun(List<CredentialStuffingScenario.AttemptEvidence> attempts,
-                                        List<CredentialStuffingScenario.AttemptEvidence> validAttempts) {
+                                        List<CredentialStuffingScenario.AttemptEvidence> validAttempts,
+                                        List<Long> plannedVictims) {
         public CredentialStuffingRun {
             attempts = List.copyOf(attempts);
             validAttempts = List.copyOf(validAttempts);
+            plannedVictims = List.copyOf(plannedVictims);
         }
     }
 

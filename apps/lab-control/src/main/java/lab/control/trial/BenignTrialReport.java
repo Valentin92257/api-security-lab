@@ -129,22 +129,47 @@ final class BenignTrialReport {
                     detection(attack, caseId, detectedAttackEpisodes, benignProvenEpisodes,
                             uncertainEpisodes, unknownEpisode, incompleteEpisodes, runComplete)));
         }
+        Map<Long, CsAssessment> assessedByVictim = new LinkedHashMap<>();
         for (CsAssessment assessment : result.cs()) {
-            String caseId = csCaseId(assessment.victimId());
-            Set<UUID> requests = new LinkedHashSet<>();
-            requests.add(assessment.loginRequestId());
-            if (assessment.profileRequestId() != null) {
-                requests.add(assessment.profileRequestId());
-            }
-            cases.add(new CaseResult(caseId, CS_EPISODE, CaseResult.FamilyEnum.CREDENTIAL_STUFFING,
-                    CaseResult.LabelEnum.ATTACK,
-                    CaseResult.EffectEnum.valueOf(assessment.effect().name()), requests, assessment.reason(),
-                    detection(true, CS_EPISODE, detectedAttackEpisodes, benignProvenEpisodes,
-                            uncertainEpisodes, unknownEpisode, incompleteEpisodes, runComplete)));
+            assessedByVictim.putIfAbsent(assessment.victimId(), assessment);
+        }
+        Set<Long> plannedVictims = new LinkedHashSet<>(result.csAttempts().plannedVictims());
+        for (long victimId : plannedVictims) {
+            CsAssessment assessment = assessedByVictim.remove(victimId);
+            cases.add(csCase(victimId, assessment, detectedAttackEpisodes, benignProvenEpisodes,
+                    uncertainEpisodes, unknownEpisode, incompleteEpisodes, runComplete));
+        }
+        for (CsAssessment assessment : assessedByVictim.values()) {
+            cases.add(csCase(assessment.victimId(), assessment, detectedAttackEpisodes, benignProvenEpisodes,
+                    uncertainEpisodes, unknownEpisode, incompleteEpisodes, runComplete));
         }
 
         return new RunReport(result.id(), RunReport.ModeEnum.valueOf(result.target().name()),
                 RunReport.StateEnum.valueOf(result.state().name()), cases, assessments).error(result.error());
+    }
+
+    private static CaseResult csCase(long victimId, CsAssessment assessment,
+                                     Set<String> detectedAttackEpisodes, Set<String> benignProvenEpisodes,
+                                     Set<String> uncertainEpisodes, boolean unknownEpisode,
+                                     Set<String> incompleteEpisodes, boolean runComplete) {
+        Set<UUID> requests = new LinkedHashSet<>();
+        CaseResult.EffectEnum effect;
+        String reason;
+        if (assessment == null) {
+            effect = CaseResult.EffectEnum.INCONCLUSIVE;
+            reason = "Проверка доступа к профилю жертвы " + victimId + " не выполнена";
+        } else {
+            requests.add(assessment.loginRequestId());
+            if (assessment.profileRequestId() != null) {
+                requests.add(assessment.profileRequestId());
+            }
+            effect = CaseResult.EffectEnum.valueOf(assessment.effect().name());
+            reason = assessment.reason();
+        }
+        return new CaseResult(csCaseId(victimId), CS_EPISODE, CaseResult.FamilyEnum.CREDENTIAL_STUFFING,
+                CaseResult.LabelEnum.ATTACK, effect, requests, reason,
+                detection(true, CS_EPISODE, detectedAttackEpisodes, benignProvenEpisodes,
+                        uncertainEpisodes, unknownEpisode, incompleteEpisodes, runComplete));
     }
 
     /**
@@ -184,6 +209,11 @@ final class BenignTrialReport {
                     && attempt.profileRequestId() == null) {
                 incomplete.add(CS_EPISODE);
             }
+        }
+        Set<Long> assessedVictims = result.cs().stream().map(CsAssessment::victimId)
+                .collect(Collectors.toSet());
+        if (!assessedVictims.containsAll(result.csAttempts().plannedVictims())) {
+            incomplete.add(CS_EPISODE);
         }
         return incomplete;
     }
