@@ -76,20 +76,17 @@ final class BenignTrialReport {
             for (Incident incident : incidents) {
                 Set<String> benign = episodeIds(benignEpisodes, incident.getRequestIds());
                 Set<String> attacks = episodeIds(attackEpisodes, incident.getRequestIds());
-                boolean onlyBenign = incident.getRequestIds().stream().allMatch(benignEpisodes::containsKey);
-                boolean allKnown = incident.getRequestIds().stream()
-                        .allMatch(id -> benignEpisodes.containsKey(id) || attackEpisodes.containsKey(id));
-                if (onlyBenign) {
-                    benignProvenEpisodes.addAll(benign);
-                    assessments.add(new IncidentAssessment(incident, IncidentAssessment.VerdictEnum.FALSE_POSITIVE,
-                            benign, "Инцидент связан с обычной сессией"));
-                } else if (allKnown) {
+                if (!attacks.isEmpty()) {
                     detectedAttackEpisodes.addAll(attacks);
                     benignProvenEpisodes.addAll(benign);
                     Set<String> matched = new LinkedHashSet<>(attacks);
                     matched.addAll(benign);
                     assessments.add(new IncidentAssessment(incident, IncidentAssessment.VerdictEnum.TRUE_POSITIVE,
                             matched, "Инцидент связан с атакующим эпизодом"));
+                } else if (incident.getRequestIds().stream().allMatch(benignEpisodes::containsKey)) {
+                    benignProvenEpisodes.addAll(benign);
+                    assessments.add(new IncidentAssessment(incident, IncidentAssessment.VerdictEnum.FALSE_POSITIVE,
+                            benign, "Инцидент связан с обычной сессией"));
                 } else {
                     uncertainEpisodes.addAll(benign);
                     uncertainEpisodes.addAll(attacks);
@@ -102,7 +99,7 @@ final class BenignTrialReport {
             }
         }
 
-        boolean runComplete = assessments != null && result.state() == TrialState.COMPLETED && result.error() == null;
+        boolean analysisComplete = assessments != null;
         List<CaseResult> cases = new ArrayList<>();
         for (int i = 0; i < sessions.size(); i++) {
             String family = families.get(i);
@@ -116,7 +113,7 @@ final class BenignTrialReport {
                     complete ? CaseResult.EffectEnum.EFFECT_NOT_OBSERVED : CaseResult.EffectEnum.INCONCLUSIVE,
                     requests, complete ? "Обычная сессия завершилась" : "Обычная сессия не завершилась успешно",
                     detection(false, episode, detectedAttackEpisodes, benignProvenEpisodes,
-                            uncertainEpisodes, unknownEpisode, incompleteEpisodes, runComplete)));
+                            uncertainEpisodes, unknownEpisode, incompleteEpisodes, analysisComplete)));
         }
         for (BolaAssessment assessment : result.bola()) {
             boolean attack = isBolaAttack(assessment);
@@ -127,7 +124,7 @@ final class BenignTrialReport {
                     attack ? CaseResult.LabelEnum.ATTACK : CaseResult.LabelEnum.BENIGN,
                     CaseResult.EffectEnum.valueOf(assessment.effect().name()), requests, assessment.reason(),
                     detection(attack, caseId, detectedAttackEpisodes, benignProvenEpisodes,
-                            uncertainEpisodes, unknownEpisode, incompleteEpisodes, runComplete)));
+                            uncertainEpisodes, unknownEpisode, incompleteEpisodes, analysisComplete)));
         }
         Map<Long, CsAssessment> assessedByVictim = new LinkedHashMap<>();
         for (CsAssessment assessment : result.cs()) {
@@ -137,11 +134,11 @@ final class BenignTrialReport {
         for (long victimId : plannedVictims) {
             CsAssessment assessment = assessedByVictim.remove(victimId);
             cases.add(csCase(victimId, assessment, detectedAttackEpisodes, benignProvenEpisodes,
-                    uncertainEpisodes, unknownEpisode, incompleteEpisodes, runComplete));
+                    uncertainEpisodes, unknownEpisode, incompleteEpisodes, analysisComplete));
         }
         for (CsAssessment assessment : assessedByVictim.values()) {
             cases.add(csCase(assessment.victimId(), assessment, detectedAttackEpisodes, benignProvenEpisodes,
-                    uncertainEpisodes, unknownEpisode, incompleteEpisodes, runComplete));
+                    uncertainEpisodes, unknownEpisode, incompleteEpisodes, analysisComplete));
         }
 
         return new RunReport(result.id(), RunReport.ModeEnum.valueOf(result.target().name()),
@@ -151,7 +148,7 @@ final class BenignTrialReport {
     private static CaseResult csCase(long victimId, CsAssessment assessment,
                                      Set<String> detectedAttackEpisodes, Set<String> benignProvenEpisodes,
                                      Set<String> uncertainEpisodes, boolean unknownEpisode,
-                                     Set<String> incompleteEpisodes, boolean runComplete) {
+                                     Set<String> incompleteEpisodes, boolean analysisComplete) {
         Set<UUID> requests = new LinkedHashSet<>();
         CaseResult.EffectEnum effect;
         String reason;
@@ -169,7 +166,7 @@ final class BenignTrialReport {
         return new CaseResult(csCaseId(victimId), CS_EPISODE, CaseResult.FamilyEnum.CREDENTIAL_STUFFING,
                 CaseResult.LabelEnum.ATTACK, effect, requests, reason,
                 detection(true, CS_EPISODE, detectedAttackEpisodes, benignProvenEpisodes,
-                        uncertainEpisodes, unknownEpisode, incompleteEpisodes, runComplete));
+                        uncertainEpisodes, unknownEpisode, incompleteEpisodes, analysisComplete));
     }
 
     /**
@@ -229,14 +226,14 @@ final class BenignTrialReport {
                                                       Set<String> uncertainEpisodes,
                                                       boolean unknownEpisode,
                                                       Set<String> incompleteEpisodes,
-                                                      boolean runComplete) {
+                                                      boolean analysisComplete) {
         if (attack && detectedAttackEpisodes.contains(episode)) {
             return CaseResult.DetectionEnum.DETECTED;
         }
         if (!attack && benignProvenEpisodes.contains(episode)) {
             return CaseResult.DetectionEnum.FALSE_POSITIVE;
         }
-        if (!runComplete || unknownEpisode || uncertainEpisodes.contains(episode)
+        if (!analysisComplete || unknownEpisode || uncertainEpisodes.contains(episode)
                 || incompleteEpisodes.contains(episode)) {
             return CaseResult.DetectionEnum.INCONCLUSIVE;
         }
