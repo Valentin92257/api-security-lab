@@ -162,6 +162,46 @@ public class CaseResult {
   private String reason;
 
   /**
+   * Решение Gateway по запросам проверки: FORWARDED - дошли до Shop, BLOCKED - Gateway ответил сам (есть запись Gateway без записи Shop), UNKNOWN - записей недостаточно. Не зависит от effect и detection.
+   */
+  public enum GatewayDecisionEnum {
+    FORWARDED("FORWARDED"),
+    
+    BLOCKED("BLOCKED"),
+    
+    UNKNOWN("UNKNOWN");
+
+    private final String value;
+
+    GatewayDecisionEnum(String value) {
+      this.value = value;
+    }
+
+    @JsonValue
+    public String getValue() {
+      return value;
+    }
+
+    @Override
+    public String toString() {
+      return String.valueOf(value);
+    }
+
+    @JsonCreator
+    public static GatewayDecisionEnum fromValue(String value) {
+      for (GatewayDecisionEnum b : GatewayDecisionEnum.values()) {
+        if (b.value.equals(value)) {
+          return b;
+        }
+      }
+      throw new IllegalArgumentException("Unexpected value '" + value + "'");
+    }
+  }
+
+  @JsonInclude(JsonInclude.Include.NON_NULL)
+  private @Nullable GatewayDecisionEnum gatewayDecision;
+
+  /**
    * Вычисляется для episodeId по итоговым IncidentAssessment и полноте шагов согласно semantics.md; одинаково у всех cases эпизода, независимо от effect.
    */
   public enum DetectionEnum {
@@ -372,6 +412,26 @@ public class CaseResult {
     this.reason = reason;
   }
 
+  public CaseResult gatewayDecision(@Nullable GatewayDecisionEnum gatewayDecision) {
+    this.gatewayDecision = gatewayDecision;
+    return this;
+  }
+
+  /**
+   * Решение Gateway по запросам проверки: FORWARDED - дошли до Shop, BLOCKED - Gateway ответил сам (есть запись Gateway без записи Shop), UNKNOWN - записей недостаточно. Не зависит от effect и detection.
+   * @return gatewayDecision
+   */
+  
+  @JsonProperty("gatewayDecision")
+  public @Nullable GatewayDecisionEnum getGatewayDecision() {
+    return gatewayDecision;
+  }
+
+  @JsonProperty("gatewayDecision")
+  public void setGatewayDecision(@Nullable GatewayDecisionEnum gatewayDecision) {
+    this.gatewayDecision = gatewayDecision;
+  }
+
   public CaseResult detection(DetectionEnum detection) {
     this.detection = detection;
     return this;
@@ -408,12 +468,13 @@ public class CaseResult {
         Objects.equals(this.effect, caseResult.effect) &&
         Objects.equals(this.requestIds, caseResult.requestIds) &&
         Objects.equals(this.reason, caseResult.reason) &&
+        Objects.equals(this.gatewayDecision, caseResult.gatewayDecision) &&
         Objects.equals(this.detection, caseResult.detection);
   }
 
   @Override
   public int hashCode() {
-    return Objects.hash(caseId, episodeId, family, label, effect, requestIds, reason, detection);
+    return Objects.hash(caseId, episodeId, family, label, effect, requestIds, reason, gatewayDecision, detection);
   }
 
   @Override
@@ -427,6 +488,7 @@ public class CaseResult {
     sb.append("    effect: ").append(toIndentedString(effect)).append("\n");
     sb.append("    requestIds: ").append(toIndentedString(requestIds)).append("\n");
     sb.append("    reason: ").append(toIndentedString(reason)).append("\n");
+    sb.append("    gatewayDecision: ").append(toIndentedString(gatewayDecision)).append("\n");
     sb.append("    detection: ").append(toIndentedString(detection)).append("\n");
     sb.append("}");
     return sb.toString();

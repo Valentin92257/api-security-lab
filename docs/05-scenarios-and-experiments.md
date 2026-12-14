@@ -67,6 +67,7 @@ Control подготавливает и запускает сценарии вн
 | Operator: `POST /control/v1/trials/{trialId}/cancel` | 202 Trial; окончание определяется состоянием |
 | Operator: `GET /control/v1/trials/{trialId}/report` | TrialReport; до готовности 409 |
 | Control → Gateway/Shop: Runtime API | PUT /runs/{runId}, GET status, POST open/close; без HTTP подготовки/reset БД |
+| Control → Gateway | `GET /runs/{runId}/decisions` со служебным токеном после закрытия прогона |
 | Control → Detector: HTTP API | prepare/status/finish/incidents; Shop/Gateway отправляют log-batches |
 
 Между Runner и Control нет HTTP endpoints, worker listener, heartbeat или lease. POST trials требует Idempotency-Key: одинаковый ключ/body возвращает прежний trial, другой body - 409. Управляющие prepare/open/close/finish допускают безопасный идентичный повтор; изменённые контекст или границы дают 409. HTTP 202 означает принятие, не завершение. Operator/service credentials отделены от пользовательского JWT; runId берётся из Runtime-контекста, без X-Lab-заголовков.
@@ -94,9 +95,10 @@ PREPARING закрывает admission, проверяет отсутствие 
 1. Orchestrator отменяет новые шаги/retries, ждёт completion и сохранения attempts.
 2. Закрывает Gateway и ждёт CLOSED, затем закрывает Shop и ждёт CLOSED.
 3. CLOSED означает in-flight=0 и окончательный lastSequence при неизменном instanceId. Client timeout не означает завершения SQL.
-4. Control передаёт gatewayLastSequence, shopLastSequence и deadlineAt в finishAnalysis; Detector проверяет непрерывные 1..N и обрабатывает все логи.
-5. После COMPLETED Control сверяет observedRequestIds с attempts и получает все итоговые incidents.
-6. Control снимает readonly конечное состояние, выполняет oracle и сохраняет отчёт; после этого разрешается безопасная подготовка следующей БД.
+4. Control получает [решения Gateway](04-events-and-detection.md#решения-gateway-в-результате-прогона) и сверяет их с сохранёнными запросами. Ошибка чтения отмечается отдельно.
+5. Control передаёт gatewayLastSequence, shopLastSequence и deadlineAt в finishAnalysis. Detector проверяет непрерывные 1..N и обрабатывает все логи.
+6. После COMPLETED Control сверяет observedRequestIds с attempts и получает все итоговые incidents.
+7. Control выполняет независимую оценку по данным сценария и сохраняет отчёт. После этого при cleanupSafe разрешается подготовка следующей БД.
 
 Каждый этап имеет deadline. Недостающий лог/result, пропуск sequence или неподтверждённый COMPLETED дают INCONCLUSIVE. Фиксированное ожидание «несколько секунд» не заменяет барьер. В FINISHING принимаются только записи до объявленных N, после COMPLETED/FAILED - только идентичные сохранённые повторы; изменённый finish или N ниже сохранённого sequence даёт 409. Перезапуск любого участника или отказ обязательной инфраструктуры нарушает допущение опыта: INCONCLUSIVE, без продолжения. Старые исполнители останавливаются; новый run начинается после подготовки фикстур.
 
@@ -108,14 +110,29 @@ Case effect: EFFECT_OBSERVED / EFFECT_NOT_OBSERVED / INCONCLUSIVE. Провер�
 
 HTTP 200 при retry может быть сохранённым прежним Order; 409 при ошибочной транзакции может сопровождаться побочным эффектом. Неверные credentials и infrastructure rejects не объявляются успешной защитой. Для BOLA проверяется раскрытие полей, для login - пригодность token, для replay/race - число эффектов, для injection - canary/выборка, для бизнес-логики - соответствующий state invariant.
 
+### Примеры независимой оценки
+
+Для одной проверки возможны следующие сочетания [результатов](../contracts/semantics.md#результаты).
+В столбце Gateway показан итог проверки. При оценках `MISSED` и `CLEAN`
+все ожидаемые ответы и логи получены, анализ завершён и связанных инцидентов нет.
+
+| Наблюдения | `effect` | `gatewayDecision` | `detection` |
+|---|---|---|---|
+| Возвращён чужой заказ, поля совпали с эталоном | `EFFECT_OBSERVED` | `FORWARDED` | `MISSED` |
+| Shop вернул предусмотренный проверкой строгий 404 для чужого заказа, попытка обнаружена | `EFFECT_NOT_OBSERVED` | `FORWARDED` | `DETECTED` |
+| Gateway отклонил токен, инцидент подтверждает попытку, доказательств эффекта недостаточно | `INCONCLUSIVE` | `BLOCKED` | `DETECTED` |
+| Обычная сессия завершилась успешно и вызвала ложное срабатывание | `EFFECT_NOT_OBSERVED` | `FORWARDED` | `FALSE_POSITIVE` |
+| Эффект подтверждён, итоговый анализ Detector недоступен | `EFFECT_OBSERVED` | `FORWARDED` | `INCONCLUSIVE` |
+
 ## Метрики
 
 | Метрика | Единица и формула |
 |---|---|
 | ASR | Cases с EFFECT_OBSERVED / все полноценно оценённые malicious cases; по family/subcase и общий итог с явными весами |
-| Detection recall | Malicious episodes с detection=DETECTED / все полностью наблюдённые malicious episodes |
+| Detection recall | Атакующие эпизоды с `DETECTED` / эпизоды с `DETECTED` или `MISSED` |
 | Incident precision | TP incidents / (TP + FP incidents) |
-| Benign FPR | Benign episodes хотя бы с одним ложным incident / все полностью наблюдённые benign episodes |
+| Benign FPR | Легитимные эпизоды с `FALSE_POSITIVE` / эпизоды с `FALSE_POSITIVE` или `CLEAN` |
+| Блокировки Gateway | Число уникальных `requestId` с `BLOCKED` в прогоне, отдельно по `SECURITY` и `TECHNICAL`. При неполных данных указывается неполнота |
 | False block rate | Легитимные logical operations, ошибочно остановленные защитой / все пригодные легитимные operations |
 | Detection delay | Время появления incident − первое attack-specific evidence time; для итоговых incidents, отдельным измерением |
 | Нагрузка | p50/p95/p99 latency, throughput, error rate, CPU/RAM при одинаковом workload |
@@ -131,9 +148,17 @@ False block rate, detection delay и нагрузка требуют отдел�
 
 ## Отчёт
 
-TrialReport содержит trialId, families, seed, terminal state и до двух RunReport. Каждый run содержит runId, mode, state, cases, incidents и необязательный error. CaseResult задаёт caseId/episodeId, family, label ATTACK/BENIGN, effect, detection, requestIds и reason. IncidentAssessment включает итоговый incident, verdict, matchedEpisodeIds и reason. Метрики UI выводит из cases/incidents, отдельного массива episodes и дублирующих счётчиков нет.
+TrialReport содержит trialId, families, seed, конечное состояние и до двух RunReport.
+Внутри прогона `cases` содержат эффект, итог Gateway и оценку обнаружения, `gatewayDecisions` —
+по одному итогу на запрос, `gatewayDecisionsComplete` — признак их полноты,
+`incidents` — итоговые инциденты с оценкой Control. Причина эффекта, код причины
+блокировки и обоснование оценки инцидента хранятся в соответствующих полях `reason`.
+Технические ошибки прогона отражаются в `state` и `error`.
 
-После финализации отчёт неизменяем; повторный evaluator создаёт новую revision с причиной. Operator notes хранятся отдельно. JSON-export не содержит паролей, токенов и необработанных секретных запросов. Отсутствующий incident показывается как результат episode, а не созданное задним числом обнаружение.
+Control сохраняет [отчёт](../contracts/examples/report.json) один раз в
+`control.trial_reports` в той же транзакции, что и конечное состояние trial.
+Экспорт исключает пароли, токены, исходные тела запросов и приватные эталоны.
+При отсутствии инцидента результат эпизода виден в `detection`.
 
 ## Сценарии
 ### 1. Credential Stuffing (CS-01: Перебор учетных данных)

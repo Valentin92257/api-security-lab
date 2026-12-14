@@ -6,15 +6,27 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
+import lab.contracts.control.model.CaseResult;
+import lab.contracts.control.model.RunReport;
+import lab.contracts.control.model.TrialReport;
+import lab.contracts.json.ContractJsonCodec;
+import lab.contracts.runtime.model.GatewayDecision;
+import lab.control.result.StepResultRepository;
+import lab.control.runner.GatewayTarget;
+import lab.control.runner.StepOutcome;
+import lab.control.runner.StepResult;
 import lab.control.trial.TrialExecution;
+import lab.control.trial.TrialRepository;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -35,6 +47,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.verify;
 
@@ -61,6 +74,15 @@ class ControlApiIntegrationTest {
 
     @Autowired
     private JdbcClient runtime;
+
+    @Autowired
+    private TrialRepository trials;
+
+    @Autowired
+    private StepResultRepository steps;
+
+    @Autowired
+    private ContractJsonCodec codec;
 
     @MockitoBean
     private TrialExecution execution;
@@ -295,6 +317,47 @@ class ControlApiIntegrationTest {
                 .query(Boolean.class).single()).isFalse();
         assertThat(admin.sql("SELECT has_table_privilege('control_app', 'control.flyway_schema_history', 'SELECT')")
                 .query(Boolean.class).single()).isFalse();
+    }
+
+    @Test
+    void persistsMatchingDecisionsAndServesTheSameReportAfterReadingJsonb() throws Exception {
+        UUID id = UUID.fromString(body(post(UUID.randomUUID(), BODY)).get("trialId").asString());
+        UUID runId = UUID.randomUUID();
+        UUID request = UUID.randomUUID();
+        steps.save(new StepResult(id, runId, request, GatewayTarget.PROTECTED, "GET", "/api/v1/products",
+                401, StepOutcome.RESPONSE, OffsetDateTime.now(), 2, null));
+        var result = new CaseResult("case", "episode", CaseResult.FamilyEnum.BOLA, CaseResult.LabelEnum.BENIGN,
+                CaseResult.EffectEnum.INCONCLUSIVE, Set.of(request), "Session interrupted", CaseResult.DetectionEnum.CLEAN)
+                .gatewayDecision(CaseResult.GatewayDecisionEnum.BLOCKED);
+        var decision = new GatewayDecision(UUID.randomUUID(), GatewayDecision.DecisionEnum.BLOCKED)
+                .policyId("gateway.jwt").kind(GatewayDecision.KindEnum.SECURITY).reason("TOKEN_EXPIRED");
+        var run = new RunReport(runId, RunReport.ModeEnum.PROTECTED, RunReport.StateEnum.FAILED,
+                List.of(result), List.of(), List.of(decision), true);
+        var report = new TrialReport(id, 42, TrialReport.StateEnum.FAILED, List.of(run),
+                Set.of(TrialReport.FamiliesEnum.BOLA, TrialReport.FamiliesEnum.REPLAY));
+        assertThatThrownBy(() -> trials.finish(report, true, null)).isInstanceOf(IllegalArgumentException.class);
+        assertThat(trials.findReport(id)).isEmpty();
+        assertThat(trials.lockSlot()).contains(id);
+        decision.setRequestId(request);
+        result.setRequestIds(Set.of(UUID.randomUUID()));
+        assertThatThrownBy(() -> trials.finish(report, true, null)).isInstanceOf(IllegalArgumentException.class);
+        assertThat(trials.findReport(id)).isEmpty();
+        result.setRequestIds(Set.of(request));
+        run.setGatewayDecisions(List.of(decision, decision));
+        assertThatThrownBy(() -> trials.finish(report, true, null)).isInstanceOf(IllegalArgumentException.class);
+        assertThat(trials.findReport(id)).isEmpty();
+        run.setGatewayDecisions(List.of(decision));
+        result.setGatewayDecision(CaseResult.GatewayDecisionEnum.FORWARDED);
+        assertThatThrownBy(() -> trials.finish(report, true, null)).isInstanceOf(IllegalArgumentException.class);
+        assertThat(trials.findReport(id)).isEmpty();
+        result.setGatewayDecision(CaseResult.GatewayDecisionEnum.BLOCKED);
+        trials.finish(report, true, null);
+        assertThat(trials.findReport(id)).contains(report);
+        assertThat(trials.lockSlot()).isEmpty();
+        var response = get("/trials/" + id + "/report");
+        assertThat(response.statusCode()).isEqualTo(200);
+        assertThat(response.body()).doesNotContain("integration-token", "Authorization", "orderEvidence");
+        assertThat(codec.read(response.body(), TrialReport.class)).isEqualTo(report);
     }
 
     private List<HttpResponse<String>> concurrentPosts(boolean sameKey) throws Exception {

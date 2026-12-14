@@ -45,7 +45,8 @@ class ContractValidatorTest {
                 Arguments.of(EventPage.class, "{\"items\":[],\"nextCursor\":\"\"}", "nextCursor"),
                 Arguments.of(RunReport.class, """
                         {"runId":"00000000-0000-4000-8000-000000000020",
-                         "mode":"VULNERABLE","state":"INCONCLUSIVE","incidents":null}
+                         "mode":"VULNERABLE","state":"INCONCLUSIVE","incidents":null,
+                         "gatewayDecisions":null,"gatewayDecisionsComplete":false}
                         """, "cases"),
                 Arguments.of(LogBatch.class, "{\"producer\":\"SHOP\",\"entries\":[null]}", "entries"),
                 Arguments.of(RuntimeStatus.class, """

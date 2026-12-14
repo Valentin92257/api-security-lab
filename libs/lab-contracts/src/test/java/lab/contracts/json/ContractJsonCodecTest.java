@@ -11,6 +11,7 @@ import lab.contracts.detector.model.AnalysisStatus;
 import lab.contracts.detector.model.FinishAnalysisRequest;
 import lab.contracts.detector.model.Incident;
 import lab.contracts.detector.model.LogBatch;
+import lab.contracts.runtime.model.GatewayDecision;
 import org.junit.jupiter.api.Test;
 
 import java.io.ByteArrayInputStream;
@@ -50,6 +51,14 @@ class ContractJsonCodecTest {
         TrialReport report = codec.read(reportJson, TrialReport.class);
         assertThat(report.getTrialId()).isEqualTo(UUID.fromString("00000000-0000-4000-8000-000000000030"));
         assertThat(report.getRuns()).hasSize(2);
+        assertThat(report.getRuns()).allSatisfy(run -> {
+            assertThat(run.getGatewayDecisionsComplete()).isTrue();
+            assertThat(run.getGatewayDecisions()).singleElement().satisfies(decision -> {
+                assertThat(run.getCases().getFirst().getRequestIds()).containsExactly(decision.getRequestId());
+                assertThat(decision.getDecision()).isEqualTo(GatewayDecision.DecisionEnum.FORWARDED);
+                assertThat(decision.getShopStatus()).isIn(200, 404);
+            });
+        });
         assertThat(codec.read(codec.writeAsString(report), TrialReport.class)).isEqualTo(report);
 
         String incidentJson = Files.readString(dir.resolve("incident.json"));
@@ -201,6 +210,70 @@ class ContractJsonCodecTest {
     }
 
     @Test
+    void requiresBothGatewayFieldsAndDistinguishesUnavailableFromEmpty() {
+        var report = new RunReport(UUID.randomUUID(), RunReport.ModeEnum.PROTECTED,
+                RunReport.StateEnum.INCONCLUSIVE, List.of(), null, null, false);
+        var unavailable = codec.jsonMapper().readTree(codec.writeAsString(report));
+        assertThat(unavailable.get("gatewayDecisions").isNull()).isTrue();
+        assertThat(unavailable.get("gatewayDecisionsComplete").asBoolean()).isFalse();
+        for (String key : List.of("gatewayDecisions", "gatewayDecisionsComplete")) {
+            var partial = (tools.jackson.databind.node.ObjectNode) unavailable.deepCopy();
+            partial.remove(key);
+            assertThatThrownBy(() -> codec.read(partial.toString(), RunReport.class))
+                    .isInstanceOf(ContractValidationException.class).hasMessageContaining(key);
+        }
+        report.gatewayDecisionsComplete(true).gatewayDecisions(List.of());
+        assertThat(codec.read(codec.writeAsString(report), RunReport.class).getGatewayDecisions()).isEmpty();
+    }
+
+    @Test
+    void onlySerializesFieldsOfTheFinalGatewayDecision() {
+        UUID id = UUID.randomUUID();
+        var forwarded = new GatewayDecision(id, GatewayDecision.DecisionEnum.FORWARDED).shopStatus(401);
+        var blocked = new GatewayDecision(id, GatewayDecision.DecisionEnum.BLOCKED)
+                .policyId("gateway.request-size").kind(GatewayDecision.KindEnum.TECHNICAL).reason("REQUEST_LIMIT_EXCEEDED");
+        var unknown = new GatewayDecision(id, GatewayDecision.DecisionEnum.UNKNOWN);
+        for (var item : List.of(forwarded, blocked, unknown)) {
+            assertThat(codec.read(codec.writeAsString(item), GatewayDecision.class)).isEqualTo(item);
+        }
+        assertThat(codec.writeAsString(forwarded)).doesNotContain("policyId", "reason", "kind");
+        assertThat(codec.writeAsString(blocked)).doesNotContain("shopStatus");
+        assertThat(codec.jsonMapper().readTree(codec.writeAsString(unknown)).size()).isEqualTo(2);
+    }
+
+    @Test
+    void rejectsIntermediateAndContradictoryGatewayDecisions() {
+        UUID id = UUID.randomUUID();
+        for (String intermediate : List.of("ALLOW", "BLOCK")) {
+            var json = codec.jsonMapper().createObjectNode().put("requestId", id.toString()).put("decision", intermediate);
+            assertThatThrownBy(() -> codec.read(json.toString(), GatewayDecision.class))
+                    .isInstanceOf(ContractValidationException.class);
+        }
+        for (var invalid : List.of(
+                new GatewayDecision(id, GatewayDecision.DecisionEnum.FORWARDED),
+                new GatewayDecision(id, GatewayDecision.DecisionEnum.FORWARDED).shopStatus(200).policyId("gateway.route"),
+                new GatewayDecision(id, GatewayDecision.DecisionEnum.BLOCKED),
+                new GatewayDecision(id, GatewayDecision.DecisionEnum.BLOCKED).shopStatus(401)
+                        .kind(GatewayDecision.KindEnum.SECURITY).policyId("gateway.jwt").reason("INVALID_TOKEN"),
+                new GatewayDecision(id, GatewayDecision.DecisionEnum.UNKNOWN).shopStatus(200),
+                new GatewayDecision(id, GatewayDecision.DecisionEnum.UNKNOWN).reason("RUN_OPEN"))) {
+            assertThatThrownBy(() -> codec.validate(invalid))
+                    .as(invalid.toString()).isInstanceOf(ContractValidationException.class);
+        }
+    }
+
+    @Test
+    void rejectsUnstructuredOrSensitiveDecisionData() {
+        var decision = new GatewayDecision(UUID.randomUUID(), GatewayDecision.DecisionEnum.BLOCKED)
+                .policyId("gateway.jwt").kind(GatewayDecision.KindEnum.SECURITY).reason("TOKEN_EXPIRED");
+        String valid = codec.writeAsString(decision);
+        assertThatThrownBy(() -> codec.read(valid.replace("TOKEN_EXPIRED", "Bearer value"), GatewayDecision.class))
+                .isInstanceOf(ContractValidationException.class);
+        assertThatThrownBy(() -> codec.read(valid.replace("}", ",\"token\":\"value\"}"), GatewayDecision.class))
+                .isInstanceOf(ContractValidationException.class);
+    }
+
+    @Test
     void enforcesRequiredNullablePropertiesOnAccessLogRunReportAndAnalysisStatus() {
         // Missing "user", "route", "user_agent", "req_hash" keys in AccessLog must fail even though they are nullable
         String accessLogMissingNullableKeys = """
@@ -248,6 +321,8 @@ class ContractJsonCodecTest {
                   "runId": "00000000-0000-4000-8000-000000000020",
                   "mode": "VULNERABLE",
                   "state": "INCONCLUSIVE",
+                  "gatewayDecisions": null,
+                  "gatewayDecisionsComplete": false,
                   "cases": []
                 }
                 """;
@@ -260,6 +335,8 @@ class ContractJsonCodecTest {
                   "runId": "00000000-0000-4000-8000-000000000020",
                   "mode": "VULNERABLE",
                   "state": "INCONCLUSIVE",
+                  "gatewayDecisions": null,
+                  "gatewayDecisionsComplete": false,
                   "cases": [],
                   "incidents": null
                 }
