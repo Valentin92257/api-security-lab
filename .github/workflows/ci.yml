@@ -34,6 +34,8 @@ jobs:
           path: |
             apps/*/target/surefire-reports
             apps/*/target/failsafe-reports
+            libs/lab-contracts/target/surefire-reports
+            libs/lab-contracts/target/failsafe-reports
           if-no-files-found: ignore
 
   compose-smoke:
@@ -58,7 +60,10 @@ jobs:
           SKIP_TESTS: "true"
           REVISION: ${{ github.sha }}
       - name: Start stack via start.sh
-        run: ./scripts/start.sh
+        id: start-stack
+        run: |
+          umask 077
+          ./scripts/start.sh > "$RUNNER_TEMP/compose-start.log" 2>&1
         env:
           LAB_SKIP_BUILD: "1"
       - name: Health check
@@ -76,9 +81,18 @@ jobs:
           check lab-detector 8080
       - name: Demo scenario and log check
         run: ./scripts/demo.sh
-      - name: Show logs on failure
-        if: failure()
-        run: docker compose logs --tail=200
+      - name: Collect safe Compose diagnostics
+        id: compose-diagnostics
+        if: ${{ failure() && (steps.start-stack.outcome == 'failure' || steps.start-stack.outcome == 'success') }}
+        run: |
+          python3 scripts/compose-diagnostics.py "$RUNNER_TEMP/compose-start.log" > "$RUNNER_TEMP/compose-diagnostics.txt"
+      - name: Upload Compose diagnostics
+        if: ${{ failure() && steps.compose-diagnostics.outcome == 'success' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: compose-diagnostics
+          path: ${{ runner.temp }}/compose-diagnostics.txt
+          if-no-files-found: error
       - name: Stop stack
         if: always()
         run: docker compose down -v
