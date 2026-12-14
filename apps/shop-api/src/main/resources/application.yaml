@@ -1,6 +1,12 @@
 spring:
   application:
     name: shop-api
+  datasource:
+    username: ${LAB_SHOP_DB_USER:shop_app}
+    password: ${LAB_SHOP_DB_PASSWORD}
+  flyway:
+    user: ${LAB_SHOP_MIGRATION_USER:shop_migrator}
+    password: ${LAB_SHOP_MIGRATION_PASSWORD}
   threads:
     virtual:
       enabled: true

@@ -195,7 +195,7 @@ public abstract class OrderFlowIntegrationTest extends PostgreSQLIntegrationTest
         long firstOrderId = json(first).get("id").asLong();
 
         // Купон истекает после первого успешного checkout
-        jdbc.sql("UPDATE coupons SET expires_at = :expired WHERE id = :id")
+        adminJdbc.sql("UPDATE coupons SET expires_at = :expired WHERE id = :id")
                 .param("expired", Timestamp.from(Instant.now().minusSeconds(60)))
                 .param("id", couponId)
                 .update();
@@ -543,7 +543,7 @@ public abstract class OrderFlowIntegrationTest extends PostgreSQLIntegrationTest
     }
 
     protected long insertProduct(String name, String description, long price, boolean published) {
-        return jdbc.sql("""
+        return adminJdbc.sql("""
                         INSERT INTO products (name, description, price, published)
                         VALUES (:name, :description, :price, :published)
                         RETURNING id
@@ -557,7 +557,7 @@ public abstract class OrderFlowIntegrationTest extends PostgreSQLIntegrationTest
     }
 
     protected long insertCoupon(String code, int discountPercent, Instant expiresAt, int maxUses, int usedCount) {
-        return jdbc.sql("""
+        return adminJdbc.sql("""
                         INSERT INTO coupons (code, discount_percent, expires_at, max_uses, used_count)
                         VALUES (:code, :discountPercent, :expiresAt, :maxUses, :usedCount)
                         RETURNING id
@@ -586,13 +586,13 @@ public abstract class OrderFlowIntegrationTest extends PostgreSQLIntegrationTest
     }
 
     private void cleanDatabase() {
-        jdbc.sql("DELETE FROM order_items").update();
-        jdbc.sql("DELETE FROM orders").update();
-        jdbc.sql("DELETE FROM cart_items").update();
-        jdbc.sql("DELETE FROM carts").update();
-        jdbc.sql("DELETE FROM users").update();
-        jdbc.sql("DELETE FROM coupons").update();
-        jdbc.sql("DELETE FROM products").update();
+        adminJdbc.sql("DELETE FROM order_items").update();
+        adminJdbc.sql("DELETE FROM orders").update();
+        adminJdbc.sql("DELETE FROM cart_items").update();
+        adminJdbc.sql("DELETE FROM carts").update();
+        adminJdbc.sql("DELETE FROM users").update();
+        adminJdbc.sql("DELETE FROM coupons").update();
+        adminJdbc.sql("DELETE FROM products").update();
     }
 
     protected HttpResponse<String> checkout(String token, String idempotencyKey, long cartRevision, long quotedTotal)
