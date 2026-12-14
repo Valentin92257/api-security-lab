@@ -230,42 +230,50 @@ Container Registry для `linux/amd64` и `linux/arm64` после зелёны
 docker buildx bake -f docker-bake.hcl --load
 ```
 
+В разделе **Artifacts** запуска GitHub Actions архив `surefire-reports` содержит отчёты unit- и интеграционных
+тестов приложений и `lab-contracts`. При сбое запуска или проверки стенда там же появляется `compose-diagnostics`
+со статусами контейнеров, кодами выхода и категориями ошибок. В него попадает только сводка из разрешённых полей,
+без исходных сообщений Docker и приложений.
+
 ### Переменные окружения
 
 Настройки задаются в `.env` (образец - `.env.example`), файл `.env` не коммитится.
 
-| Переменная                        | Обязательна | По умолчанию                             | Назначение                                                                |
-|-----------------------------------|-------------|------------------------------------------|---------------------------------------------------------------------------|
-| `LAB_VERSION`                     | нет         | `latest`                                 | Тег образов в GHCR (при запуске через `compose.yaml` без override)        |
-| `LAB_IMAGE_PREFIX`                | нет         | `ghcr.io/valentin92257/api-security-lab` | Реестр/префикс образов                |
-| `LAB_OPERATOR_TOKEN`              | да          | -                                        | Bearer-токен оператора Control                                            |
-| `POSTGRES_PASSWORD`               | да          | -                                        | Пароль администратора БД                                                  |
-| `LAB_CONTROL_DB_PASSWORD`         | да          | -                                        | Пароль рабочей роли `control_app`                                         |
-| `LAB_FIXTURE_DB_PASSWORD`         | да          | -                                        | Пароль роли `fixture_admin` для загрузки фикстур в БД Shop                |
-| `LAB_FIXTURE_USER_COUNT`          | нет         | `24`                                     | Число пользователей в фикстуре магазина (минимум 24)                      |
-| `LAB_FIXTURE_CS_ATTEMPTS`         | нет         | `200`                                    | Число попыток входа в Credential Stuffing: от числа валидных аккаунтов до 200 |
-| `LAB_FIXTURE_CS_VALID_ACCOUNTS`   | нет         | `3`                                      | Число валидных аккаунтов-жертв в сценарии Credential Stuffing             |
-| `LAB_DETECTOR_URL`                | нет         | `http://lab-detector:8080`               | Базовый адрес Detector во внутренней сети `lab-ingest`                    |
-| `LAB_DETECTOR_CONTROL_TOKEN`      | да          | -                                        | Управление и чтение Detector из Control                                   |
-| `LAB_DETECTOR_GATEWAY_TOKEN`      | да          | -                                        | Запись логов только producer GATEWAY                                      |
-| `LAB_DETECTOR_SHOP_TOKEN`         | да          | -                                        | Запись логов только producer SHOP                                         |
-| `LAB_DETECTOR_DB_PASSWORD`        | да          | -                                        | Пароль рабочей роли `detector_app`                                        |
-| `LAB_DETECTOR_MIGRATION_PASSWORD` | да          | -                                        | Пароль роли миграций `detector_migrator`                                  |
-| `POSTGRES_USER`                   | нет         | `lab_admin`                              | Администратор БД; должен совпадать с администратором существующего volume |
-| `LAB_CONTROL_PORT`                | нет         | `8080`                                   | Порт Control на `127.0.0.1`                                               |
-| `SHOP_VULNERABLE_URL`             | нет         | `http://shop-vulnerable:8080`            | Адрес vulnerable-магазина для Gateway (listener 8081)                     |
-| `SHOP_PROTECTED_URL`              | нет         | `http://shop-protected:8080`             | Адрес protected-магазина для Gateway (listener 8082)                      |
-| `GATEWAY_CONNECT_TIMEOUT`         | нет         | `2s`                                     | Таймаут соединения Gateway                                                |
-| `GATEWAY_UPSTREAM_TIMEOUT`        | нет         | `5s`                                     | Таймаут ответа магазина                                                   |
-| `GATEWAY_MAX_BODY_BYTES`          | нет         | `8388608`                                | Максимальный размер тела запроса/ответа                                   |
-| `LAB_RUNTIME_SHOP_TOKEN`          | да          | -                                        | Bearer-токен Runtime API (`/internal/v1/runs/{runId}`) для обоих Shop     |
-| `LAB_RUNTIME_GATEWAY_TOKEN`       | да          | -                                        | Bearer-токен Runtime API Gateway (`/internal/v1/runs/{runId}`)           |
+| Переменная                        | Обязательна | По умолчанию                             | Назначение                                                                       |
+|-----------------------------------|-------------|------------------------------------------|----------------------------------------------------------------------------------|
+| `LAB_VERSION`                     | нет         | `latest`                                 | Тег образов в GHCR (при запуске через `compose.yaml` без override)               |
+| `LAB_IMAGE_PREFIX`                | нет         | `ghcr.io/valentin92257/api-security-lab` | Реестр/префикс образов                                                           |
+| `LAB_OPERATOR_TOKEN`              | да          | -                                        | Bearer-токен оператора Control                                                   |
+| `POSTGRES_PASSWORD`               | да          | -                                        | Пароль администратора БД                                                         |
+| `LAB_CONTROL_DB_PASSWORD`         | да          | -                                        | Пароль рабочей роли `control_app`                                                |
+| `LAB_FIXTURE_DB_PASSWORD`         | да          | -                                        | Пароль роли `fixture_admin` для загрузки фикстур в БД Shop                       |
+| `LAB_FIXTURE_USER_COUNT`          | нет         | `24`                                     | Число пользователей в фикстуре магазина (минимум 24)                             |
+| `LAB_FIXTURE_CS_ATTEMPTS`         | нет         | `200`                                    | Число попыток входа в Credential Stuffing: от числа валидных аккаунтов до 200    |
+| `LAB_FIXTURE_CS_VALID_ACCOUNTS`   | нет         | `3`                                      | Число валидных аккаунтов-жертв в сценарии Credential Stuffing                    |
+| `LAB_DETECTOR_URL`                | нет         | `http://lab-detector:8080`               | Базовый адрес Detector во внутренней сети `lab-ingest`                           |
+| `LAB_DETECTOR_CONTROL_TOKEN`      | да          | -                                        | Управление и чтение Detector из Control                                          |
+| `LAB_DETECTOR_GATEWAY_TOKEN`      | да          | -                                        | Запись логов только producer GATEWAY                                             |
+| `LAB_DETECTOR_SHOP_TOKEN`         | да          | -                                        | Запись логов только producer SHOP                                                |
+| `LAB_DETECTOR_DB_PASSWORD`        | да          | -                                        | Пароль рабочей роли `detector_app`                                               |
+| `LAB_DETECTOR_MIGRATION_PASSWORD` | да          | -                                        | Пароль роли миграций `detector_migrator`                                         |
+| `POSTGRES_USER`                   | нет         | `lab_admin`                              | Администратор БД; должен совпадать с администратором существующего volume        |
+| `LAB_CONTROL_PORT`                | нет         | `8080`                                   | Порт Control на `127.0.0.1`                                                      |
+| `SHOP_VULNERABLE_URL`             | нет         | `http://shop-vulnerable:8080`            | Адрес vulnerable-магазина для Gateway (listener 8081)                            |
+| `SHOP_PROTECTED_URL`              | нет         | `http://shop-protected:8080`             | Адрес protected-магазина для Gateway (listener 8082)                             |
+| `GATEWAY_CONNECT_TIMEOUT`         | нет         | `2s`                                     | Таймаут соединения Gateway                                                       |
+| `GATEWAY_UPSTREAM_TIMEOUT`        | нет         | `5s`                                     | Таймаут ответа магазина                                                          |
+| `GATEWAY_MAX_BODY_BYTES`          | нет         | `8388608`                                | Максимальный размер тела запроса/ответа                                          |
+| `LAB_RUNTIME_SHOP_TOKEN`          | да          | -                                        | Bearer-токен Runtime API (`/internal/v1/runs/{runId}`) для обоих Shop            |
+| `LAB_RUNTIME_GATEWAY_TOKEN`       | да          | -                                        | Bearer-токен Runtime API Gateway (`/internal/v1/runs/{runId}`)                   |
 | `GATEWAY_REQUIRE_OPEN_RUN`        | нет         | `true`                                   | `false` пропускает бизнес-трафик Gateway без открытого прогона (только локально) |
-| `GATEWAY_CLOSE_WAIT_TIMEOUT`      | нет         | `5s`                                     | Сколько `close` ждёт завершения принятых запросов до ответа 202 CLOSING   |
-| `GATEWAY_TRUSTED_PROXIES`         | нет         | частные сети и loopback                  | Адреса, от которых Gateway принимает `X-Forwarded-For` для `remote_addr`  |
-| `JWT_SECRET_PROTECTED`            | да          | -                                        | JWT секрет защищенной версии API: подпись в Shop и проверка в Gateway     |
-| `JWT_SECRET_VULNERABLE`           | да          | -                                        | JWT секрет для авторизации уязвимой версии API                            |
-| `IDEMPOTENCY_SECRET`              | да          | -                                        | HMAC-ключ для хеширования `Idempotency-Key` в checkout                    |
+| `GATEWAY_CLOSE_WAIT_TIMEOUT`      | нет         | `5s`                                     | Сколько `close` ждёт завершения принятых запросов до ответа 202 CLOSING          |
+| `GATEWAY_TRUSTED_PROXIES`         | нет         | частные сети и loopback                  | Адреса, от которых Gateway принимает `X-Forwarded-For` для `remote_addr`         |
+| `JWT_SECRET_PROTECTED`            | да          | -                                        | JWT секрет защищенной версии API: подпись в Shop и проверка в Gateway            |
+| `JWT_SECRET_VULNERABLE`           | да          | -                                        | JWT секрет для авторизации уязвимой версии API                                   |
+| `IDEMPOTENCY_SECRET`              | да          | -                                        | HMAC-ключ для хеширования `Idempotency-Key` в checkout                           |
+| `LAB_SHOP_DB_PASSWORD`            | да          | -                                        | Пароль рабочей роли `shop_app` для БД Shop (`vulnerable` и `protected`)          |
+| `LAB_SHOP_MIGRATION_PASSWORD`     | да          | -                                        | Пароль роли миграций `shop_migrator` для Flyway в БД Shop                        |
+| `LOGIN_LIMITER_SECRET`            | да          | -                                        | HMAC-ключ ключей аккаунтов login limiter protected Shop                          |
 
 Пароли БД применяются только при создании volume; изменение `.env` позже их не меняет (см. [БД](#бд)).
 
@@ -283,7 +291,7 @@ Java-контейнеры работают без root с read-only файлов
 PostgreSQL 17 хранит `lab_control`, `lab_detector`, `vulnerable` и `protected` в volume `control-data`.
 `docker compose down` сохраняет данные, `docker compose down --volumes` удаляет их.
 
-PostgreSQL создаёт базы данных через скрипты в `/docker-entrypoint-initdb.d/` при первом запуске с пустым volume. При старте Control Flyway применяет миграции из `db/control/migrations`, включённые в JAR, с отдельными административными credentials. Рабочие запросы используют DML-роль `control_app`. Shop также применяет миграции при старте. Отдельного контейнера миграций нет.
+PostgreSQL создаёт базы данных через скрипты в `/docker-entrypoint-initdb.d/` при первом запуске с пустым volume. При старте Control Flyway применяет миграции из `db/control/migrations`, включённые в JAR, с отдельными административными credentials. Рабочие запросы используют DML-роль `control_app`. Shop также применяет миграции при старте (под отдельной ролью `shop_migrator`, см. ниже). Отдельного контейнера миграций нет.
 `POSTGRES_USER` по умолчанию равен `lab_admin` и должен совпадать с администратором существующего volume.
 Изменение `.env` не меняет созданные роли и пароли. Применённые миграции не редактируй; следующие добавляй как V3, V4 и далее.
 
@@ -329,6 +337,27 @@ docker compose up -d --build shop-vulnerable shop-protected lab-control   # бе
 Миграция `V4__fixture_admin_grants.sql` выдаёт права на существующие объекты `vulnerable` и `protected` при старте Shop.
 Init-скрипт роли и миграция Control `V6__restrict_database_access.sql` закрывают доступ `PUBLIC` к `lab_control`.
 При загрузке фикстур счетчики ID только увеличиваются. Откат данных может оставить пропуски ID.
+
+Для самого `shop-api` роли также разделены: Flyway применяет миграции `vulnerable`/`protected` от `shop_migrator` (без
+прав `SUPERUSER`/`CREATEDB`/`CREATEROLE`), а рабочие запросы обоих экземпляров Shop идут через единый
+`spring.datasource` под ролью `shop_app` - только минимальный DML и `USAGE` на `users_id_seq`, `carts_id_seq`,
+`orders_id_seq`, без DDL, `TRUNCATE` и без доступа к `flyway_schema_history` и `check_business_invariants(jsonb)`.
+Пароль администратора `POSTGRES_PASSWORD` в контейнеры Shop не передаётся. На чистом volume роли создаются
+автоматически, а права `shop_app` выдаёт миграция `V5__shop_app_grants.sql`.
+
+Для уже существующего volume (созданного до разделения ролей Shop) сначала добавь `LAB_SHOP_DB_PASSWORD` и
+`LAB_SHOP_MIGRATION_PASSWORD` в `.env` (например, через `openssl rand -hex 32`), затем обнови контейнер `db`,
+примени init-скрипт ролей и перезапусти Shop:
+
+```sh
+docker compose up -d --build db   # для готовых образов GHCR: docker compose pull db && docker compose up -d db
+docker compose exec -T db sh -c 'psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d postgres -f /docker-entrypoint-initdb.d/30-shop-roles.sql'
+docker compose up -d --build shop-vulnerable shop-protected   # без --build, если используются готовые образы
+```
+
+Скрипт `30-shop-roles.sql` идемпотентен: создаёт отсутствующие роли, переводит схему `public`, существующие таблицы и
+`check_business_invariants(jsonb)` в `vulnerable`/`protected` во владение `shop_migrator` (сохраняя права
+`fixture_admin`), а последующий старт Shop применяет `V5__shop_app_grants.sql`.
 
 ## Detector
 
@@ -510,7 +539,7 @@ HTTP-контроллеры реализуют lab.contracts.shop.api.DefaultApi
 Реализованы все девять операций Shop API: `register`, `login`, `getUser`, `searchProducts`, `getCart`, `setCartQuantity`,
 `selectCartCoupon`, `checkoutOrder` и `getOrder`. Access JWT (HS256) выдаёт и проверяет сам Shop: подпись, `iss`, `aud`,
 `exp`, `nbf`; у каждого режима свои секрет, issuer и audience, поэтому токен другого режима отклоняется.
-В `protected` действуют owner-check на профиль и заказ (чужой и отсутствующий дают 404), параметризованный поиск каталога,
+В `protected` действуют отклонение неизвестных/дублирующихся query-параметров и тела у `GET`, owner-check на профиль и заказ (чужой и отсутствующий дают 404), параметризованный поиск каталога,
 строчная блокировка и ограничения корзины (`quantity 1..99`, до 100 позиций), а также транзакционный checkout с порядком
 блокировок `key → cart → coupon`, проверкой `Idempotency-Key`/`cartRevision`/`quotedTotal`, атомарным списанием купона и
 очисткой корзины. В `vulnerable` эти проверки намеренно отключены для учебных сценариев (`BO-01/02`, `IJ-01`, `RP-01/02`,
@@ -537,6 +566,18 @@ mvn --batch-mode --no-transfer-progress -pl apps/shop-api -am verify
 | app.jwt.ttl                      | `application.yaml`                                          | Срок токена, по умолчанию 15m, допустимо 1…900 секунд      |
 
 Интеграционные и e2e-тесты Shop задают свои значения в `src/test/resources/config/application.yaml`.
+
+### Login limiter
+
+| Параметр                             | Где задаётся                                       | Назначение                                                                 |
+|--------------------------------------|----------------------------------------------------|----------------------------------------------------------------------------|
+| LOGIN_LIMITER_SECRET                 | compose: `LOGIN_LIMITER_SECRET` (`shop-protected`) | HMAC-SHA256 ключей аккаунтов, не короче 32 символов                        |
+| app.login-limiter.hmac-secret        | `application-protected.yaml`                       | Секрет HMAC из переменной окружения                                        |
+| app.login-limiter.policy-version     | `application-protected.yaml`                       | Версия политики в составе HMAC-ключа, меняется при смене правил            |
+| app.login-limiter.ip, .account       | `application-protected.yaml`                       | `capacity`, `refill`, порог backoff и задержки `2s..60s` для IP и аккаунта |
+| app.login-limiter.max-keys, .key-ttl | `application-protected.yaml`                       | Бюджет ключей на run и TTL неактивных ключей                               |
+
+Vulnerable Shop не создаёт login limiter и не ведёт теневых счётчиков.
 
 ### Checkout
 
@@ -602,7 +643,7 @@ docker run --rm -v "$PWD:/workspace" -w /workspace \
 
 Обязателен ровно один `X-Request-Id` в полном UUID-формате. Корректный ID передаётся в Shop и возвращается клиенту. Отсутствующий/неверный/повторяющийся заголовок даёт 400/INVALID_REQUEST без обращения к upstream; для самого отказа создаётся один UUID, общий для ответа и лога. В Shop действует тот же контракт. `/internal/**` не проксируется: там служебный Runtime API самого Gateway (см. ниже).
 
-Gateway и оба Shop пишут JSON-логи `http_request`: `service`, `trace_id`, `method`, `path`, `status`, `duration_ms`. Здесь `trace_id` — тот же X-Request-Id в MDC, отдельного ID не генерируется. В `path` нет query; токены, пароли, тела и заголовки не записываются. Это операционные диагностические логи; полный `AccessLog`/`LogBatch` для Detector сейчас формируется и доставляется в Shop (в Gateway — отдельная задача). Фильтр работает для синхронных `/api/v1` запросов после допуска HTTP-парсером; ошибки самого парсера до servlet-фильтров сюда не входят.
+Gateway и оба Shop пишут JSON-логи `http_request`: `service`, `trace_id`, `method`, `path`, `status`, `duration_ms`. Здесь `trace_id` — тот же X-Request-Id в MDC, отдельного ID не генерируется. В `path` нет query; токены, пароли, тела и заголовки не записываются. Это операционные диагностические логи; полный `AccessLog`/`LogBatch` для Detector формируется и доставляется Shop и Gateway (см. ниже). Фильтр работает для синхронных `/api/v1` запросов после допуска HTTP-парсером; ошибки самого парсера до servlet-фильтров сюда не входят.
 
 | Параметр | По умолчанию | Назначение |
 |---|---|---|
@@ -681,7 +722,7 @@ docker compose exec -T shop-vulnerable tail -n 20 /app/logs/decisions.jsonl
 
 Каталог сохраняется при пересоздании контейнера; `docker compose down --volumes` удаляет журналы вместе с данными БД. Ротация: 10 MB/день, архивы до 7 дней и 100 MB. `DECISION_LOG_PATH` задаёт полный путь файла; каталог должен быть доступен на запись пользователю сервиса.
 
-Сейчас журнал охватывает технические проверки request ID, маршрута и размера запроса и проверку JWT в Gateway. Экспериментальные политики Shop подключаются через `DecisionLog.record` по мере реализации. ALLOW относится к одной проверке, а итоговый HTTP-ответ смотрят в access-логе.
+Сейчас журнал охватывает технические проверки request ID, маршрута и размера запроса, проверку JWT в Gateway и защитные проверки в protected Shop (`shop.login-limiter`, `shop.request-validation`, `shop.object-owner`, `shop.checkout`). ALLOW относится к одной проверке, а итоговый HTTP-ответ смотрят в access-логе.
 
 ## Логи и маскирование секретов
 

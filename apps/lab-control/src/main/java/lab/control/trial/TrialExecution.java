@@ -243,7 +243,7 @@ public class TrialExecution {
         }
 
         List<BolaAssessment> bola = List.of();
-        if (attackPlan.bola() != null && state != TrialState.CANCELLED) {
+        if (attackPlan.bola() != null) {
             try {
                 bola = bolaEvaluator.evaluate(trial.id(), runId, gatewayTarget, fixture.manifest().bola());
             } catch (RuntimeException failure) {
