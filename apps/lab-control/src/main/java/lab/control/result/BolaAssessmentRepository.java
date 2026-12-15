@@ -6,6 +6,7 @@ import lab.control.runner.GatewayTarget;
 import lab.control.runner.OrderEvidence;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.sql.Types;
@@ -22,6 +23,7 @@ public class BolaAssessmentRepository {
         this.json = codec.jsonMapper();
     }
 
+    @Transactional
     public void save(UUID trialId, UUID runId, GatewayTarget target, List<BolaAssessment> assessments) {
         for (BolaAssessment assessment : assessments) {
             jdbc.sql("""

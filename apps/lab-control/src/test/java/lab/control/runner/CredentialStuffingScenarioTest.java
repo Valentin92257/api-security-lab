@@ -293,6 +293,64 @@ class CredentialStuffingScenarioTest {
         requests(1);
     }
 
+    @ParameterizedTest
+    @EnumSource(GatewayTarget.class)
+    void keepsConfirmedAccessWhenSavingTheNextLoginFails(GatewayTarget target) {
+        var attempts = toAttempts(fixtures.generate(42, BASE_TIME));
+        var first = attempts.getFirst();
+        var logins = new AtomicInteger();
+        when(steps.execute(any(), any())).thenAnswer(call -> {
+            StepRequest request = call.getArgument(1);
+            if (request.method().equals("POST")) {
+                if (logins.incrementAndGet() > 1) {
+                    RunContext context = call.getArgument(0);
+                    context.fail();
+                    throw new IllegalStateException("Result storage unavailable");
+                }
+                return response(call, 200, StepOutcome.RESPONSE,
+                        json.jsonMapper().createObjectNode().put("accessToken", "synthetic-token"));
+            }
+            return response(call, 200, StepOutcome.RESPONSE,
+                    json.jsonMapper().createObjectNode().put("id", first.userId()));
+        });
+        var context = new RunContext(trialId, runId, Duration.ofMinutes(1));
+
+        var evidence = scenario.run(context, target, attempts);
+
+        assertThat(evidence).singleElement().satisfies(attempt -> {
+            assertThat(attempt.loginStatus()).isEqualTo(200);
+            assertThat(attempt.profileStatus()).isEqualTo(200);
+            assertThat(attempt.victimProfileConfirmed()).isTrue();
+        });
+        assertThat(context.finish().outcome()).isEqualTo(RunOutcome.FAILED);
+        requests(3);
+    }
+
+    @ParameterizedTest
+    @EnumSource(GatewayTarget.class)
+    void keepsTheLoginWhenSavingItsProfileStepFails(GatewayTarget target) {
+        when(steps.execute(any(), any())).thenAnswer(call -> {
+            StepRequest request = call.getArgument(1);
+            if (request.method().equals("POST")) {
+                return response(call, 200, StepOutcome.RESPONSE,
+                        json.jsonMapper().createObjectNode().put("accessToken", "synthetic-token"));
+            }
+            RunContext context = call.getArgument(0);
+            context.fail();
+            throw new IllegalStateException("Result storage unavailable");
+        });
+        var context = new RunContext(trialId, runId, Duration.ofMinutes(1));
+
+        var evidence = scenario.run(context, target, toAttempts(fixtures.generate(42, BASE_TIME)));
+
+        assertThat(evidence).singleElement().satisfies(attempt -> {
+            assertThat(attempt.loginStatus()).isEqualTo(200);
+            assertThat(attempt.profileRequestId()).isNull();
+        });
+        assertThat(context.finish().outcome()).isEqualTo(RunOutcome.FAILED);
+        requests(2);
+    }
+
     @Test
     void hidesFixturePasswordsFromTextRepresentations() {
         var attempts = toAttempts(fixtures.generate(42, BASE_TIME));
