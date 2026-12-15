@@ -40,13 +40,13 @@ import lab.control.runner.ScenarioRunner;
 import lab.control.runner.StepOutcome;
 import lab.control.runner.StepResult;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.verify;
@@ -56,8 +56,9 @@ class TrialExecutionTest {
     private static final OffsetDateTime NOW = OffsetDateTime.parse("2026-12-14T12:00:00Z");
 
     @ParameterizedTest
-    @EnumSource(ShopTarget.class)
-    void preservesCompletedAndUnfinishedBolaCasesWhenCancelled(ShopTarget cancelledTarget) {
+    @CsvSource({"VULNERABLE,false", "PROTECTED,false", "VULNERABLE,true", "PROTECTED,true"})
+    void preservesBolaCasesWhenCancelledOrAssessmentSaveFails(ShopTarget interruptedTarget,
+                                                            boolean failAssessmentSave) {
         var codec = new ContractJsonCodec();
         var manifest = new FixtureGenerator(codec).generate(42, NOW.toInstant());
         var fixture = new PreparedFixture(manifest, Map.of());
@@ -66,6 +67,11 @@ class TrialExecutionTest {
                 "PREPARING", NOW, 0, 0, false, null);
         var trials = mock(TrialRepository.class);
         var steps = mock(StepResultRepository.class);
+        var assessments = mock(BolaAssessmentRepository.class);
+        if (failAssessmentSave) {
+            doThrow(new IllegalStateException("Assessment storage unavailable")).when(assessments)
+                    .save(eq(trialId), any(), eq(GatewayTarget.valueOf(interruptedTarget.name())), any());
+        }
         var fixtures = mock(ShopFixtureManager.class);
         var runner = mock(ScenarioRunner.class);
         var scenario = mock(BenignUserScenario.class);
@@ -109,7 +115,8 @@ class TrialExecutionTest {
             Consumer<RunContext> workload = invocation.getArgument(2);
             workload.accept(new RunContext(trialId, runId, Duration.ofMinutes(1)));
             ShopTarget target = ShopTarget.values()[startedRuns.getAndIncrement()];
-            var outcome = target == cancelledTarget ? RunOutcome.CANCELLED : RunOutcome.COMPLETED;
+            var outcome = target == interruptedTarget && !failAssessmentSave
+                    ? RunOutcome.CANCELLED : RunOutcome.COMPLETED;
             var handle = mock(RunHandle.class);
             when(handle.completion()).thenReturn(CompletableFuture.completedFuture(
                     new RunResult(trialId, runId, outcome, 0, List.of())));
@@ -117,25 +124,32 @@ class TrialExecutionTest {
         });
 
         var execution = new TrialExecution(trials, steps, fixtures, runner, scenario, attacks,
-                new BolaEvaluator(steps, mock(BolaAssessmentRepository.class), codec),
+                new BolaEvaluator(steps, codec), assessments,
                 new CredentialStuffingEvaluator(), endpoints, Duration.ofMinutes(1));
         try {
             execution.start(trial);
 
             var report = ArgumentCaptor.forClass(TrialReport.class);
-            verify(trials, timeout(3000)).finish(report.capture(), eq(true), isNull());
-            assertThat(report.getValue().getState()).isEqualTo(TrialReport.StateEnum.CANCELLED);
-            RunReport cancelled = report.getValue().getRuns().getLast();
-            assertThat(cancelled.getMode().name()).isEqualTo(cancelledTarget.name());
-            assertThat(cancelled.getState()).isEqualTo(RunReport.StateEnum.CANCELLED);
-            var completed = saved.get(cancelled.getRunId()).getFirst();
-            assertThat(cancelled.getCases()).filteredOn(result -> result.getRequestIds().contains(completed.requestId()))
+            verify(trials, timeout(3000)).finish(report.capture(), eq(true), any());
+            assertThat(report.getValue().getState()).isEqualTo(failAssessmentSave
+                    ? TrialReport.StateEnum.INCONCLUSIVE : TrialReport.StateEnum.CANCELLED);
+            RunReport interrupted = report.getValue().getRuns().getLast();
+            assertThat(interrupted.getMode().name()).isEqualTo(interruptedTarget.name());
+            assertThat(interrupted.getState()).isEqualTo(failAssessmentSave
+                    ? RunReport.StateEnum.INCONCLUSIVE : RunReport.StateEnum.CANCELLED);
+            if (failAssessmentSave) {
+                assertThat(interrupted.getError()).isNotBlank();
+            } else {
+                assertThat(interrupted.getError()).isNull();
+            }
+            var completed = saved.get(interrupted.getRunId()).getFirst();
+            assertThat(interrupted.getCases()).filteredOn(result -> result.getRequestIds().contains(completed.requestId()))
                     .singleElement().satisfies(result -> {
                         assertThat(result.getLabel()).isEqualTo(CaseResult.LabelEnum.ATTACK);
-                        assertThat(result.getEffect()).isEqualTo(cancelledTarget == ShopTarget.VULNERABLE
+                        assertThat(result.getEffect()).isEqualTo(interruptedTarget == ShopTarget.VULNERABLE
                                 ? CaseResult.EffectEnum.EFFECT_OBSERVED : CaseResult.EffectEnum.EFFECT_NOT_OBSERVED);
                     });
-            assertThat(cancelled.getCases()).filteredOn(result -> result.getLabel() == CaseResult.LabelEnum.ATTACK
+            assertThat(interrupted.getCases()).filteredOn(result -> result.getLabel() == CaseResult.LabelEnum.ATTACK
                             && !result.getRequestIds().contains(completed.requestId()))
                     .hasSize(manifest.bola().victimOrders().size() - 1)
                     .allSatisfy(result -> assertThat(result.getEffect()).isEqualTo(CaseResult.EffectEnum.INCONCLUSIVE));

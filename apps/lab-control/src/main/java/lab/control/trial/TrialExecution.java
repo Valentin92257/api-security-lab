@@ -33,6 +33,7 @@ import lab.control.fixture.ShopFixtureManager;
 import lab.control.fixture.ShopTarget;
 import lab.control.fixture.model.FixtureProduct;
 import lab.control.fixture.model.FixtureUserRole;
+import lab.control.result.BolaAssessmentRepository;
 import lab.control.result.StepResultRepository;
 import lab.control.runner.BenignSession;
 import lab.control.runner.BenignUserScenario;
@@ -61,6 +62,7 @@ public class TrialExecution {
     private final BenignUserScenario scenario;
     private final AttackScenarios attacks;
     private final BolaEvaluator bolaEvaluator;
+    private final BolaAssessmentRepository bolaAssessments;
     private final CredentialStuffingEvaluator csEvaluator;
     private final TrialEndpoints endpoints;
     private final Duration runTimeout;
@@ -70,7 +72,8 @@ public class TrialExecution {
 
     TrialExecution(TrialRepository trials, StepResultRepository steps, ShopFixtureManager fixtures,
                    ScenarioRunner runner, BenignUserScenario scenario, AttackScenarios attacks,
-                   BolaEvaluator bolaEvaluator, CredentialStuffingEvaluator csEvaluator,
+                   BolaEvaluator bolaEvaluator, BolaAssessmentRepository bolaAssessments,
+                   CredentialStuffingEvaluator csEvaluator,
                    TrialEndpoints endpoints,
                    @Value("${lab.runner.run-timeout:PT5M}") Duration runTimeout) {
         this.trials = trials;
@@ -80,6 +83,7 @@ public class TrialExecution {
         this.scenario = scenario;
         this.attacks = attacks;
         this.bolaEvaluator = bolaEvaluator;
+        this.bolaAssessments = bolaAssessments;
         this.csEvaluator = csEvaluator;
         this.endpoints = endpoints;
         this.runTimeout = runTimeout;
@@ -246,10 +250,11 @@ public class TrialExecution {
         if (attackPlan.bola() != null) {
             try {
                 bola = bolaEvaluator.evaluate(trial.id(), runId, gatewayTarget, fixture.manifest().bola());
+                bolaAssessments.save(trial.id(), runId, gatewayTarget, bola);
             } catch (RuntimeException failure) {
-                LOG.error("Не удалось оценить BOLA-кейсы прогона {}", runId, failure);
+                LOG.error("Не удалось оценить или сохранить BOLA-кейсы прогона {}", runId, failure);
                 state = TrialState.INCONCLUSIVE;
-                error = error == null ? "Не удалось оценить BOLA-кейсы" : error;
+                error = error == null ? "Не удалось оценить или сохранить BOLA-кейсы" : error;
             }
         }
 

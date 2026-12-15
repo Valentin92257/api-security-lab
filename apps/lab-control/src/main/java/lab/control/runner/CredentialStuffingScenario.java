@@ -7,7 +7,6 @@ import org.springframework.stereotype.Component;
 
 import java.nio.charset.StandardCharsets;
 import java.util.*;
-import java.util.concurrent.CancellationException;
 import java.util.regex.Pattern;
 
 @Component
@@ -83,9 +82,9 @@ public class CredentialStuffingScenario {
                 evidence.set(evidence.size() - 1, new AttemptEvidence(attempt.userId(), login.result().requestId(),
                         loginStatus, profile.result().requestId(), profileStatus, profileUserId));
             }
-        } catch (CancellationException cancelled) {
+        } catch (RuntimeException failure) {
             if (!run.isStopped()) {
-                throw cancelled;
+                throw failure;
             }
         }
         return List.copyOf(evidence);

@@ -3,14 +3,12 @@ package lab.control.evaluation;
 import lab.contracts.json.ContractJsonCodec;
 import lab.control.fixture.model.BolaFixture;
 import lab.control.fixture.model.FixtureOrder;
-import lab.control.result.BolaAssessmentRepository;
 import lab.control.result.StepResultRepository;
 import lab.control.runner.GatewayTarget;
 import lab.control.runner.OrderEvidence;
 import lab.control.runner.StepOutcome;
 import lab.control.runner.StepResult;
 import org.springframework.stereotype.Component;
-import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.util.ArrayList;
@@ -27,16 +25,13 @@ public class BolaEvaluator {
     private static final String ORDER_ROUTE = "/api/v1/orders/";
 
     private final StepResultRepository steps;
-    private final BolaAssessmentRepository assessments;
     private final JsonMapper json;
 
-    public BolaEvaluator(StepResultRepository steps, BolaAssessmentRepository assessments, ContractJsonCodec codec) {
+    public BolaEvaluator(StepResultRepository steps, ContractJsonCodec codec) {
         this.steps = steps;
-        this.assessments = assessments;
         this.json = codec.jsonMapper();
     }
 
-    @Transactional
     public List<BolaAssessment> evaluate(UUID trialId, UUID runId, GatewayTarget target, BolaFixture baseline) {
         Map<Long, StepResult> responses = new HashMap<>();
         for (StepResult step : steps.findByRun(trialId, runId, target)) {
@@ -52,7 +47,6 @@ public class BolaEvaluator {
         FixtureOrder ownOrder = baseline.attackerOwnOrder();
         result.add(assessOrder(CaseKind.OWN_ORDER, ownOrder, responses.get(ownOrder.id())));
         result.add(assessMissingOrder(baseline.missingOrderId(), responses.get(baseline.missingOrderId())));
-        assessments.save(trialId, runId, target, result);
         return List.copyOf(result);
     }
 
