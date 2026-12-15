@@ -23,8 +23,8 @@ final class ReportAssembler {
         var cases = checks.stream().map(check -> {
             var episode = check.episode();
             return new CaseResult(check.id(), episode.id(), episode.family(), episode.label(), check.effect(),
-                    check.requests(), check.reason(), detection.byEpisode().get(episode.id()))
-                    .gatewayDecision(gateway.decisionFor(check.requests()));
+                    check.requests(), check.reason(), gateway.decisionFor(check.requests()),
+                    detection.byEpisode().get(episode.id()));
         }).toList();
         return new RunReport(result.id(), RunReport.ModeEnum.valueOf(result.target().name()),
                 RunReport.StateEnum.valueOf(result.state().name()), cases, detection.incidents(),

@@ -17,7 +17,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class GatewayDecisionSnapshotTest {
     private final RuntimeStateManager runtime = new RuntimeStateManager(
-            new GatewayRuntimeProperties("test", true, Duration.ofSeconds(1)));
+            new GatewayRuntimeProperties("test", true, Duration.ofMillis(20)));
     private final UUID run = UUID.randomUUID();
 
     @BeforeEach
@@ -30,13 +30,18 @@ class GatewayDecisionSnapshotTest {
     void deliveryErrorKeepsDecisionsAndWaitsForAdmittedRequestsBeforeExposingSnapshot() {
         var admission = runtime.tryBegin(ShopRoute.PROTECTED);
         runtime.failed(run, "Delivery failed");
+        var pending = runtime.close(run);
+        assertThat(pending.status().state()).isEqualTo(RuntimeStateManager.State.ERROR);
+        assertThat(pending.completed()).isFalse();
         assertThatThrownBy(() -> runtime.decisions(run, 10, 0)).isInstanceOf(RuntimeConflictException.class);
         var decision = new GatewayDecision(UUID.randomUUID(), BLOCKED)
                 .policyId("gateway.jwt").kind(GatewayDecision.KindEnum.SECURITY).reason("TOKEN_EXPIRED");
         runtime.finish(admission, decision, _ -> {
             throw new AssertionError("Access log delivery already failed");
         });
-        assertThat(runtime.close(run).status().state()).isEqualTo(RuntimeStateManager.State.ERROR);
+        var closed = runtime.close(run);
+        assertThat(closed.status().state()).isEqualTo(RuntimeStateManager.State.ERROR);
+        assertThat(closed.completed()).isTrue();
         assertThat(runtime.decisions(run, 10, 0).getItems()).containsExactly(decision);
     }
 

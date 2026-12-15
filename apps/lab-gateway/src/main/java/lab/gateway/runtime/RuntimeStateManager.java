@@ -90,7 +90,7 @@ public class RuntimeStateManager {
                 session.state = State.CLOSING;
                 finishClosingIfDone(session);
             }
-            while (session.state == State.CLOSING || (session.state == State.ERROR && session.inFlight > 0)) {
+            while (session.isActive()) {
                 long remaining = deadline - System.nanoTime();
                 if (remaining <= 0) {
                     break;
@@ -102,7 +102,7 @@ public class RuntimeStateManager {
                     break;
                 }
             }
-            return new CloseResult(session.snapshot(instanceId), session.state != State.CLOSING);
+            return new CloseResult(session.snapshot(instanceId), !session.isActive());
         }
     }
 

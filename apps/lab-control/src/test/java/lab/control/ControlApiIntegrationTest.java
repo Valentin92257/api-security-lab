@@ -7,6 +7,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
@@ -17,8 +18,10 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
 import lab.contracts.control.model.CaseResult;
+import lab.contracts.control.model.IncidentAssessment;
 import lab.contracts.control.model.RunReport;
 import lab.contracts.control.model.TrialReport;
+import lab.contracts.detector.model.Incident;
 import lab.contracts.json.ContractJsonCodec;
 import lab.contracts.runtime.model.GatewayDecision;
 import lab.control.result.StepResultRepository;
@@ -327,8 +330,8 @@ class ControlApiIntegrationTest {
         steps.save(new StepResult(id, runId, request, GatewayTarget.PROTECTED, "GET", "/api/v1/products",
                 401, StepOutcome.RESPONSE, OffsetDateTime.now(), 2, null));
         var result = new CaseResult("case", "episode", CaseResult.FamilyEnum.BOLA, CaseResult.LabelEnum.BENIGN,
-                CaseResult.EffectEnum.INCONCLUSIVE, Set.of(request), "Session interrupted", CaseResult.DetectionEnum.CLEAN)
-                .gatewayDecision(CaseResult.GatewayDecisionEnum.BLOCKED);
+                CaseResult.EffectEnum.INCONCLUSIVE, Set.of(request), "Session interrupted",
+                CaseResult.GatewayDecisionEnum.BLOCKED, CaseResult.DetectionEnum.CLEAN);
         var decision = new GatewayDecision(UUID.randomUUID(), GatewayDecision.DecisionEnum.BLOCKED)
                 .policyId("gateway.jwt").kind(GatewayDecision.KindEnum.SECURITY).reason("TOKEN_EXPIRED");
         var run = new RunReport(runId, RunReport.ModeEnum.PROTECTED, RunReport.StateEnum.FAILED,
@@ -358,6 +361,47 @@ class ControlApiIntegrationTest {
         assertThat(response.statusCode()).isEqualTo(200);
         assertThat(response.body()).doesNotContain("integration-token", "Authorization", "orderEvidence");
         assertThat(codec.read(response.body(), TrialReport.class)).isEqualTo(report);
+    }
+
+    @Test
+    void rejectsInconsistentEpisodesAndIncidentsBeforeSavingReport() throws Exception {
+        UUID id = UUID.fromString(body(post(UUID.randomUUID(), BODY)).get("trialId").asString());
+        UUID runId = UUID.randomUUID();
+        UUID request = UUID.randomUUID();
+        steps.save(new StepResult(id, runId, request, GatewayTarget.PROTECTED, "GET", "/api/v1/products",
+                200, StepOutcome.RESPONSE, OffsetDateTime.now(), 2, null));
+        var check = new CaseResult("case", "episode", CaseResult.FamilyEnum.BOLA, CaseResult.LabelEnum.BENIGN,
+                CaseResult.EffectEnum.INCONCLUSIVE, Set.of(request), "Observed request",
+                CaseResult.GatewayDecisionEnum.UNKNOWN, CaseResult.DetectionEnum.FALSE_POSITIVE);
+        var run = new RunReport(runId, RunReport.ModeEnum.PROTECTED, RunReport.StateEnum.INCONCLUSIVE,
+                List.of(check), null, null, false);
+        var report = new TrialReport(id, 42, TrialReport.StateEnum.INCONCLUSIVE, List.of(run),
+                Set.of(TrialReport.FamiliesEnum.BOLA, TrialReport.FamiliesEnum.REPLAY));
+        assertThatThrownBy(() -> trials.finish(report, false, null))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("inconclusive detection");
+
+        var other = new CaseResult("other", "episode", check.getFamily(), check.getLabel(), check.getEffect(),
+                check.getRequestIds(), check.getReason(), check.getGatewayDecision(), CaseResult.DetectionEnum.CLEAN);
+        run.setCases(List.of(check, other));
+        assertThatThrownBy(() -> trials.finish(report, false, null))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("Cases in one episode disagree");
+        run.setCases(List.of(check));
+
+        var incident = new Incident(UUID.randomUUID(), OffsetDateTime.now(ZoneOffset.UTC), Set.of(request), "Test incident");
+        var assessment = new IncidentAssessment(incident, IncidentAssessment.VerdictEnum.FALSE_POSITIVE,
+                Set.of(check.getEpisodeId()), "Matched request");
+        run.setIncidents(List.of(assessment, assessment));
+        assertThatThrownBy(() -> trials.finish(report, false, null))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("Duplicate incident");
+        run.setIncidents(List.of(assessment));
+        assessment.setVerdict(IncidentAssessment.VerdictEnum.TRUE_POSITIVE);
+        assertThatThrownBy(() -> trials.finish(report, false, null))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("episode labels");
+        assertThat(trials.findReport(id)).isEmpty();
+
+        assessment.setVerdict(IncidentAssessment.VerdictEnum.FALSE_POSITIVE);
+        trials.finish(report, false, null);
+        assertThat(trials.findReport(id)).contains(report);
     }
 
     private List<HttpResponse<String>> concurrentPosts(boolean sameKey) throws Exception {

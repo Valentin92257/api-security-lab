@@ -64,12 +64,16 @@ $defs:
       gatewayDecision:
         type: string
         enum: [FORWARDED, BLOCKED, UNKNOWN]
-        description: 'Решение Gateway по запросам проверки: FORWARDED - дошли до Shop, BLOCKED - Gateway ответил сам (есть запись Gateway без записи Shop), UNKNOWN - записей недостаточно. Не зависит от effect и detection.'
+        description: >-
+          Итог по всем запросам проверки при полном снимке. FORWARDED означает, что Gateway получил заголовки
+          ответа Shop, BLOCKED означает, что политика Gateway остановила запрос до передачи в Shop.
+          UNKNOWN применяется при неподтверждённом исходе, разных итогах запросов, пустом наборе запросов
+          или неполном снимке. Вычисляется независимо от effect и detection.
       detection:
         type: string
         enum: [DETECTED, MISSED, CLEAN, FALSE_POSITIVE, INCONCLUSIVE]
         description: Вычисляется для episodeId по итоговым IncidentAssessment и полноте шагов согласно semantics.md; одинаково у всех cases эпизода, независимо от effect.
-    required: [caseId, episodeId, family, label, effect, detection, requestIds, reason]
+    required: [caseId, episodeId, family, label, effect, detection, requestIds, reason, gatewayDecision]
     additionalProperties: false
   IncidentAssessment:
     title: IncidentAssessment

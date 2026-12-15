@@ -261,7 +261,7 @@ docker buildx bake -f docker-bake.hcl --load
 | `LAB_RUNTIME_SHOP_TOKEN`          | да          | -                                        | Bearer-токен Runtime API (`/internal/v1/runs/{runId}`) для обоих Shop     |
 | `LAB_RUNTIME_GATEWAY_TOKEN`       | да          | -                                        | Bearer-токен Runtime API Gateway (`/internal/v1/runs/{runId}`)           |
 | `GATEWAY_REQUIRE_OPEN_RUN`        | нет         | `true`                                   | `false` пропускает бизнес-трафик Gateway без открытого прогона (только локально) |
-| `GATEWAY_CLOSE_WAIT_TIMEOUT`      | нет         | `5s`                                     | Сколько `close` ждёт завершения принятых запросов до ответа 202 CLOSING   |
+| `GATEWAY_CLOSE_WAIT_TIMEOUT`      | нет         | `5s`                                     | Сколько `close` ждёт завершения принятых запросов до ответа 202          |
 | `GATEWAY_TRUSTED_PROXIES`         | нет         | частные сети и loopback                  | Адреса, от которых Gateway принимает `X-Forwarded-For` для `remote_addr`  |
 | `JWT_SECRET_PROTECTED`            | да          | -                                        | JWT секрет защищенной версии API: подпись в Shop и проверка в Gateway     |
 | `JWT_SECRET_VULNERABLE`           | да          | -                                        | JWT секрет для авторизации уязвимой версии API                            |
@@ -652,7 +652,7 @@ Gateway реализует [Runtime API](contracts/runtime-api.openapi.yaml): `P
 |---|---|
 | `PUT /runs/{runId}` с `RunSetup` | 201 `PREPARED`; повтор с тем же телом - 200; другое тело или другой активный прогон - 409 |
 | `POST /runs/{runId}/open` | `PREPARED -> OPEN`, повтор - 200; закрытый прогон не открывается - 409 |
-| `POST /runs/{runId}/close` | Сразу прекращает приём новых запросов и ждёт уже принятые до `GATEWAY_CLOSE_WAIT_TIMEOUT`: 200 `CLOSED` или 202 `CLOSING`, затем Control опрашивает `GET` |
+| `POST /runs/{runId}/close` | Прекращает приём новых запросов и ждёт уже принятые до `GATEWAY_CLOSE_WAIT_TIMEOUT`. HTTP 200 означает, что ожидание завершено, и может сопровождать `CLOSED` или `ERROR`. Пока Gateway отвечает 202, Control повторяет `POST /close` в пределах срока финализации. |
 | `GET /runs/{runId}` | Текущее состояние; неизвестный runId - 404 |
 | `GET /runs/{runId}/decisions?limit=100&offset=0` | Только Gateway. Снимок доступен в `CLOSED` или в `ERROR` после завершения всех принятых запросов. До готовности возвращается 409, для неизвестного или вытесненного прогона 404 |
 

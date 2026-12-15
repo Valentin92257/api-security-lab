@@ -1,9 +1,11 @@
 package lab.gateway.http;
 
 import lab.contracts.detector.model.AccessLog;
+import lab.contracts.runtime.model.GatewayDecision.KindEnum;
 import lab.gateway.detector.AccessLogFactory;
 import lab.gateway.detector.DetectorLogShipper;
 import lab.gateway.logging.DecisionLog;
+import lab.gateway.logging.DecisionLog.Decision;
 import lab.gateway.runtime.RuntimeStateManager;
 import lab.gateway.runtime.RuntimeStateManager.Admission;
 
@@ -23,10 +25,6 @@ import org.springframework.boot.tomcat.servlet.TomcatServletWebServerFactory;
 import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
-
-import static lab.contracts.runtime.model.GatewayDecision.KindEnum.TECHNICAL;
-import static lab.gateway.logging.DecisionLog.Decision.ALLOW;
-import static lab.gateway.logging.DecisionLog.Decision.BLOCK;
 
 @Component
 @Order(Ordered.HIGHEST_PRECEDENCE)
@@ -91,16 +89,16 @@ public class RequestLoggingFilter extends OncePerRequestFilter {
             response = counting;
         }
         try {
-            decisionLog.record("gateway.runtime", TECHNICAL,
-                    admission.accepted() ? ALLOW : BLOCK, reason(admission));
+            decisionLog.record("gateway.runtime", KindEnum.TECHNICAL,
+                    admission.accepted() ? Decision.ALLOW : Decision.BLOCK, reason(admission));
             if (!admission.accepted()) {
                 ProblemResponseWriter.write(response, requestId, 503, "UNAVAILABLE",
                         admission.decision() == RuntimeStateManager.AdmissionDecision.ROUTE_NOT_IN_RUN
                                 ? "Route is not open in the current run" : "Run is not open");
                 return;
             }
-            decisionLog.record("http.request-id", TECHNICAL,
-                    valid ? ALLOW : BLOCK,
+            decisionLog.record("http.request-id", KindEnum.TECHNICAL,
+                    valid ? Decision.ALLOW : Decision.BLOCK,
                     valid ? "VALID_REQUEST_ID" : "INVALID_REQUEST_ID");
             if (!valid) {
                 ProblemResponseWriter.write(response, requestId, 400, "INVALID_REQUEST", "X-Request-Id must be one UUID");

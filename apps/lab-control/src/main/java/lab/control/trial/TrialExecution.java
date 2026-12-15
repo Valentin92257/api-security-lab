@@ -217,6 +217,10 @@ public class TrialExecution {
                 ? GatewayDecisionMapper.collect(endpoints, runId, gateway.instanceId, gatewaySequence, saved,
                         Instant.now().plus(FINALIZATION_TIMEOUT))
                 : GatewayDecisionMapper.Snapshot.unavailable("Gateway не подтвердил закрытие прогона");
+        if (!runnerStopped && decisions.complete()) {
+            decisions = new GatewayDecisionMapper.Snapshot(decisions.byRequest(),
+                    "Исполнитель не подтвердил завершение прогона");
+        }
         if (!decisions.complete() && gateway.instanceId != null) {
             state = TrialState.INCONCLUSIVE;
             if (error == null) {
@@ -400,31 +404,46 @@ public class TrialExecution {
             if (!attempted) {
                 return 0;
             }
-            RuntimeStatus status = endpoint.closeRun();
-            if (instanceId == null) {
-                instanceId = status.getInstanceId();
-            }
             while (true) {
+                TrialEndpoints.CloseReply close;
+                try {
+                    close = endpoint.closeRun();
+                } catch (TrialEndpoints.CallFailed failure) {
+                    if (!failure.responseTimedOut()) {
+                        throw failure;
+                    }
+                    pause(deadline, failure.getMessage());
+                    continue;
+                }
+                var status = close.status();
+                if (instanceId == null) {
+                    instanceId = status.getInstanceId();
+                }
                 if (!instanceId.equals(status.getInstanceId())) {
                     throw new RunFailed(endpoint.service() + " перезапустился во время прогона");
                 }
                 if (status.getState() == RuntimeStatus.StateEnum.CLOSED) {
                     return status.getLastSequence();
                 }
-                requireState(status, RuntimeStatus.StateEnum.CLOSING);
-                pause(deadline, endpoint.service() + " не подтвердил закрытие прогона");
-                status = endpoint.status();
+                // HTTP 202 can accompany ERROR while admitted requests are still in flight.
+                if (close.completed() || status.getState() != RuntimeStatus.StateEnum.ERROR) {
+                    requireState(status, RuntimeStatus.StateEnum.CLOSING);
+                }
+                pause(deadline, runtimeError(status, endpoint.service() + " не подтвердил закрытие прогона"));
             }
         }
 
         private void requireState(RuntimeStatus status, RuntimeStatus.StateEnum expected) {
             if (!Objects.equals(instanceId, status.getInstanceId()) || status.getState() != expected) {
-                String message = endpoint.service() + " не подтвердил состояние " + expected;
-                if (status.getState() == RuntimeStatus.StateEnum.ERROR && status.getError() != null) {
-                    message += ", ERROR: " + status.getError();
-                }
-                throw new RunFailed(message.length() <= 500 ? message : message.substring(0, 500));
+                throw new RunFailed(runtimeError(status, endpoint.service() + " не подтвердил состояние " + expected));
             }
+        }
+
+        private String runtimeError(RuntimeStatus status, String message) {
+            if (status.getState() == RuntimeStatus.StateEnum.ERROR && status.getError() != null) {
+                message += ", ERROR: " + status.getError();
+            }
+            return message.length() <= 500 ? message : message.substring(0, 500);
         }
     }
 
