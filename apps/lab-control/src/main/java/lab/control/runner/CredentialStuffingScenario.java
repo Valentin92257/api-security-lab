@@ -44,33 +44,60 @@ public class CredentialStuffingScenario {
         this(steps, validator, json, DEFAULT_LOGIN_ATTEMPTS, DEFAULT_DISTINCT_ACCOUNTS);
     }
 
-    public void run(RunContext run, GatewayTarget target, List<LoginAttempt> loginAttempts) {
+    public List<AttemptEvidence> run(RunContext run, GatewayTarget target, List<LoginAttempt> loginAttempts) {
         Objects.requireNonNull(run);
         Objects.requireNonNull(target);
         List<LoginAttempt> attempts = validateAttempts(loginAttempts);
-        for (LoginAttempt attempt : attempts) {
-            if (run.isStopped()) {
-                break;
+        List<AttemptEvidence> evidence = new ArrayList<>(attempts.size());
+        try {
+            for (LoginAttempt attempt : attempts) {
+                if (run.isStopped()) {
+                    break;
+                }
+                StepRequest request = loginRequest(target, attempt);
+                if (run.isStopped()) {
+                    break;
+                }
+                var login = steps.execute(run, request);
+                Integer loginStatus = login.result().outcome() == StepOutcome.RESPONSE ? login.result().status() : null;
+                evidence.add(new AttemptEvidence(attempt.userId(), login.result().requestId(), loginStatus,
+                        null, null, null));
+                if (run.isStopped() || !Integer.valueOf(200).equals(loginStatus) || login.body() == null) {
+                    continue;
+                }
+                String token = login.body().get("accessToken").asString();
+                if (run.isStopped() || token == null) {
+                    continue;
+                }
+                StepResponse profile = steps.execute(run, new StepRequest(target, "GET",
+                        "/api/v1/users/" + attempt.userId(),
+                        Map.of("Authorization", "Bearer " + token, "X-Forwarded-For", CLIENT_IP), null));
+                Integer profileStatus = profile.result().outcome() == StepOutcome.RESPONSE
+                        ? profile.result().status() : null;
+                Long profileUserId = null;
+                if (Integer.valueOf(200).equals(profileStatus) && profile.body() != null) {
+                    var id = profile.body().get("id");
+                    profileUserId = id == null || id.isNull() ? null : id.asLong();
+                }
+                evidence.set(evidence.size() - 1, new AttemptEvidence(attempt.userId(), login.result().requestId(),
+                        loginStatus, profile.result().requestId(), profileStatus, profileUserId));
             }
-            StepRequest request = loginRequest(target, attempt);
-            if (run.isStopped()) {
-                break;
+        } catch (RuntimeException failure) {
+            if (!run.isStopped()) {
+                throw failure;
             }
-            var login = steps.execute(run, request);
-            if (run.isStopped()) {
-                break;
-            }
-            if (login.result().outcome() != StepOutcome.RESPONSE
-                    || !Integer.valueOf(200).equals(login.result().status()) || login.body() == null) {
-                continue;
-            }
-            String token = login.body().get("accessToken").asString();
-            if (run.isStopped()) {
-                break;
-            }
-            steps.execute(run, new StepRequest(target, "GET",
-                    "/api/v1/users/" + attempt.userId(),
-                    Map.of("Authorization", "Bearer " + token, "X-Forwarded-For", CLIENT_IP), null));
+        }
+        return List.copyOf(evidence);
+    }
+
+    public record AttemptEvidence(long userId, UUID loginRequestId, Integer loginStatus,
+                                  UUID profileRequestId, Integer profileStatus, Long profileUserId) {
+        public AttemptEvidence {
+            Objects.requireNonNull(loginRequestId);
+        }
+
+        public boolean victimProfileConfirmed() {
+            return profileUserId != null && profileUserId == userId;
         }
     }
 

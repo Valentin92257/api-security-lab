@@ -74,7 +74,7 @@ components:
           schema:
             type: array
             items: {$ref: ./schemas/common.yaml#/$defs/Family}
-            minItems: 5
+            minItems: 1
             maxItems: 5
             uniqueItems: true
       description: OK

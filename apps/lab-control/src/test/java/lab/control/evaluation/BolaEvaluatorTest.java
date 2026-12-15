@@ -4,7 +4,6 @@ import lab.contracts.json.ContractJsonCodec;
 import lab.control.fixture.FixtureGenerator;
 import lab.control.fixture.model.FixtureOrder;
 import lab.control.fixture.model.BolaFixture;
-import lab.control.result.BolaAssessmentRepository;
 import lab.control.result.StepResultRepository;
 import lab.control.runner.GatewayTarget;
 import lab.control.runner.OrderEvidence;
@@ -24,18 +23,13 @@ import lab.control.evaluation.BolaAssessment.CaseKind;
 import lab.control.evaluation.BolaAssessment.Effect;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class BolaEvaluatorTest {
     private final ContractJsonCodec codec = new ContractJsonCodec();
     private final StepResultRepository steps = mock(StepResultRepository.class);
-    private final BolaAssessmentRepository assessments = mock(BolaAssessmentRepository.class);
-    private final BolaEvaluator evaluator = new BolaEvaluator(steps, assessments, codec);
+    private final BolaEvaluator evaluator = new BolaEvaluator(steps, codec);
     private final UUID trialId = UUID.randomUUID();
     private final UUID runId = UUID.randomUUID();
     private final GatewayTarget target = GatewayTarget.VULNERABLE;
@@ -43,7 +37,7 @@ class BolaEvaluatorTest {
             .generate(42, Instant.parse("2026-10-25T12:00:00Z")).bola();
 
     @Test
-    void evaluatesPersistedDisclosureAndSavesTheExpectedEvidence() {
+    void evaluatesPersistedDisclosureWithTheExpectedEvidence() {
         FixtureOrder victim = baseline.victimOrders().getFirst();
         StepResult response = response(victim.id(), 200, StepOutcome.RESPONSE, evidence(victim));
 
@@ -55,7 +49,6 @@ class BolaEvaluatorTest {
                     assertThat(result.requestId()).isEqualTo(response.requestId());
                     assertThat(result.expectedEvidence()).isEqualTo(evidence(victim));
                 });
-        verify(assessments).save(trialId, runId, target, results);
     }
 
     @Test
@@ -160,10 +153,9 @@ class BolaEvaluatorTest {
     }
 
     @Test
-    void propagatesAssessmentStorageFailure() {
-        when(steps.findByRun(trialId, runId, target)).thenReturn(List.of());
-        var failure = new IllegalStateException("Assessment storage unavailable");
-        doThrow(failure).when(assessments).save(eq(trialId), eq(runId), eq(target), any());
+    void propagatesStepStorageFailure() {
+        var failure = new IllegalStateException("Step storage unavailable");
+        when(steps.findByRun(trialId, runId, target)).thenThrow(failure);
 
         assertThatThrownBy(() -> evaluator.evaluate(trialId, runId, target, baseline)).isSameAs(failure);
     }

@@ -477,7 +477,7 @@ curl --fail-with-body -i "http://127.0.0.1:${port:-8080}/control/v1/trials" \
   -H "Authorization: Bearer $token" \
   -H "Idempotency-Key: $trial_key" \
   -H 'Content-Type: application/json' \
-  --data '{"families":["BOLA","REPLAY"],"seed":42}'
+  --data '{"families":["BOLA","CREDENTIAL_STUFFING"],"seed":42}'
 curl --fail-with-body "http://127.0.0.1:${port:-8080}/control/v1/trials" \
   -H "Authorization: Bearer $token"
 ```
@@ -487,8 +487,9 @@ curl --fail-with-body "http://127.0.0.1:${port:-8080}/control/v1/trials" \
 Правила повторов - в [контракте](contracts/semantics.md#создание-trial).
 Ошибки возвращаются как `application/problem+json`.
 
-Прогон выполняет обычный пользовательский сценарий в двух режимах и использует оба маршрута
-Gateway, Runtime API Gateway и обоих Shop и доставку их access-логов в Detector.
+Поддерживаются BOLA и credential stuffing. Другие семейства при создании trial возвращают 400.
+Прогон выполняет выбранные атаки и обычный пользовательский сценарий в двух режимах.
+Он использует оба маршрута Gateway, Runtime API Gateway и обоих Shop и доставку их access-логов в Detector.
 `./scripts/start.sh` создаёт служебные токены для Gateway, Shop и Detector в `.env`.
 Прогон запрашивает подготовку Gateway и Shop перед сбросом данных. Состояние и причина ошибки доступны через
 `GET /control/v1/trials/{trialId}`, отмена через `POST /control/v1/trials/{trialId}/cancel`, сохранённый
