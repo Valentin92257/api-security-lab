@@ -62,6 +62,19 @@ public class StepResultRepository implements StepResultSink {
                 .query(this::map).list();
     }
 
+    public List<StepResult> findByTrial(UUID trialId, int limit, int offset) {
+        return jdbc.sql("""
+                SELECT * FROM control.step_results WHERE trial_id = :trialId
+                ORDER BY started_at, request_id LIMIT :limit OFFSET :offset
+                """).param("trialId", trialId).param("limit", limit).param("offset", offset)
+                .query(this::map).list();
+    }
+
+    public long countByTrial(UUID trialId) {
+        return jdbc.sql("SELECT count(*) FROM control.step_results WHERE trial_id = :trialId")
+                .param("trialId", trialId).query(Long.class).single();
+    }
+
     private StepResult map(ResultSet rs, int row) throws SQLException {
         return new StepResult(rs.getObject("trial_id", UUID.class), rs.getObject("run_id", UUID.class),
                 rs.getObject("request_id", UUID.class), GatewayTarget.valueOf(rs.getString("target")),
