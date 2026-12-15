@@ -1,8 +1,5 @@
 package lab.shop.secured.service;
 
-import ch.qos.logback.classic.Logger;
-import ch.qos.logback.classic.spi.ILoggingEvent;
-import ch.qos.logback.core.AppenderBase;
 import lab.contracts.shop.model.CheckoutRequest;
 import lab.contracts.shop.model.LineItem;
 import lab.contracts.shop.model.Order;
@@ -18,6 +15,7 @@ import lab.shop.application.repository.CouponRepository;
 import lab.shop.application.repository.OrderRepository;
 import lab.shop.application.service.CheckoutCrypto;
 import lab.shop.application.service.CheckoutSupport;
+import lab.shop.logging.DecisionLogCapture;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -29,7 +27,6 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
-import org.slf4j.LoggerFactory;
 import org.springframework.dao.CannotAcquireLockException;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.mock.web.MockHttpServletRequest;
@@ -48,7 +45,6 @@ import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
-import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.stream.LongStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -474,18 +470,9 @@ class ProtectedOrderServiceTest {
     @Test
     @DisplayName("DecisionLog фиксирует решения shop.object-owner и shop.checkout при активном HTTP-контексте")
     void recordsOwnerAndCheckoutDecisions() {
-        Logger logger = (Logger) LoggerFactory.getLogger("lab.decision");
-        List<JsonNode> decisions = new CopyOnWriteArrayList<>();
-        AppenderBase<ILoggingEvent> appender = new AppenderBase<>() {
-            @Override
-            protected void append(ILoggingEvent event) {
-                decisions.add(jsonMapper.readTree(event.getFormattedMessage()));
-            }
-        };
-        appender.start();
-        logger.addAppender(appender);
         String requestId = UUID.randomUUID().toString();
-        try {
+        List<JsonNode> own;
+        try (DecisionLogCapture capture = DecisionLogCapture.start()) {
             MockHttpServletRequest request = new MockHttpServletRequest();
             request.addHeader("X-Request-Id", requestId);
             RequestContextHolder.setRequestAttributes(new ServletRequestAttributes(request));
@@ -507,14 +494,9 @@ class ProtectedOrderServiceTest {
             service.checkout(IDEMPOTENCY_KEY, new CheckoutRequest(2L, 1800L));
             assertThatThrownBy(() -> service.checkout(IDEMPOTENCY_KEY, new CheckoutRequest(2L, 1500L)))
                     .isInstanceOf(ConflictException.class);
-        } finally {
-            logger.detachAppender(appender);
-            appender.stop();
+            own = capture.forRequest(requestId);
         }
 
-        List<JsonNode> own = decisions.stream()
-                .filter(node -> requestId.equals(node.path("requestId").asString()))
-                .toList();
         assertThat(own).extracting(node -> node.get("policyId").asString() + ":" + node.get("decision").asString() + ":" + node.get("reason").asString())
                 .containsExactly(
                         "shop.object-owner:ALLOW:OWNER_MATCH",
