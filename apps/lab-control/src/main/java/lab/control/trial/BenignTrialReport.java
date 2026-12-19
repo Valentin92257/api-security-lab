@@ -1,17 +1,5 @@
 package lab.control.trial;
 
-import java.util.ArrayList;
-import java.util.HashMap;
-import java.util.HashSet;
-import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
-import java.util.List;
-import java.util.Map;
-import java.util.Objects;
-import java.util.Set;
-import java.util.UUID;
-import java.util.stream.Collectors;
-
 import lab.contracts.control.model.CaseResult;
 import lab.contracts.control.model.IncidentAssessment;
 import lab.contracts.control.model.RunReport;
@@ -19,9 +7,10 @@ import lab.contracts.control.model.TrialReport;
 import lab.contracts.detector.model.Incident;
 import lab.control.evaluation.BolaAssessment;
 import lab.control.evaluation.CsAssessment;
-import lab.control.runner.BenignUserScenario;
-import lab.control.runner.StepOutcome;
-import lab.control.runner.StepResult;
+import lab.control.runner.*;
+
+import java.util.*;
+import java.util.stream.Collectors;
 
 final class BenignTrialReport {
     private static final String CS_EPISODE = "cs-01";
@@ -37,14 +26,13 @@ final class BenignTrialReport {
     }
 
     private static RunReport run(TrialExecution.FinishedRun result, List<String> families) {
-        var sessions = result.sessions();
+        var plannedBenign = benignEpisodes(result.sessions(), families);
         var incidents = result.incidents();
 
         Map<UUID, String> benignEpisodes = new HashMap<>();
-        for (int i = 0; i < sessions.size(); i++) {
-            String episode = episodeId(families.get(i));
-            for (StepResult step : sessions.get(i).steps()) {
-                benignEpisodes.put(step.requestId(), episode);
+        for (BenignEpisode benign : plannedBenign) {
+            for (StepResult step : benign.session().steps()) {
+                benignEpisodes.put(step.requestId(), benign.episodeId());
             }
         }
         Map<UUID, String> attackEpisodes = new LinkedHashMap<>();
@@ -68,7 +56,7 @@ final class BenignTrialReport {
             }
         }
 
-        Set<String> incompleteEpisodes = incompleteEpisodes(result, families, benignEpisodes, attackEpisodes);
+        Set<String> incompleteEpisodes = incompleteEpisodes(result, plannedBenign, benignEpisodes, attackEpisodes);
         List<IncidentAssessment> assessments = null;
         Set<String> benignProvenEpisodes = new HashSet<>();
         Set<String> detectedAttackEpisodes = new HashSet<>();
@@ -104,18 +92,17 @@ final class BenignTrialReport {
 
         boolean analysisComplete = assessments != null;
         List<CaseResult> cases = new ArrayList<>();
-        for (int i = 0; i < sessions.size(); i++) {
-            String family = families.get(i);
-            String episode = episodeId(family);
-            var session = sessions.get(i);
+        for (BenignEpisode benign : plannedBenign) {
+            var session = benign.session();
             Set<UUID> requests = session.steps().stream().map(StepResult::requestId)
                     .collect(Collectors.toCollection(LinkedHashSet::new));
             boolean complete = successful(session);
-            cases.add(new CaseResult(episode, episode, CaseResult.FamilyEnum.valueOf(family),
+            cases.add(new CaseResult(benign.episodeId(), benign.episodeId(),
+                    CaseResult.FamilyEnum.valueOf(benign.family()),
                     CaseResult.LabelEnum.BENIGN,
                     complete ? CaseResult.EffectEnum.EFFECT_NOT_OBSERVED : CaseResult.EffectEnum.INCONCLUSIVE,
-                    requests, complete ? "Обычная сессия завершилась" : "Обычная сессия не завершилась успешно",
-                    detection(false, episode, detectedAttackEpisodes, benignProvenEpisodes,
+                    requests, benignReason(session, complete),
+                    detection(false, benign.episodeId(), detectedAttackEpisodes, benignProvenEpisodes,
                             uncertainEpisodes, unknownEpisode, incompleteEpisodes, analysisComplete)));
         }
         for (BolaAssessment assessment : result.bola()) {
@@ -176,13 +163,14 @@ final class BenignTrialReport {
      * Эпизод неопределён, если хотя бы один его ожидаемый шаг не получил RESPONSE:
      * тогда нет оснований ни для MISSED, ни для CLEAN.
      */
-    private static Set<String> incompleteEpisodes(TrialExecution.FinishedRun result, List<String> families,
-                                                 Map<UUID, String> benignEpisodes,
-                                                 Map<UUID, String> attackEpisodes) {
+    private static Set<String> incompleteEpisodes(TrialExecution.FinishedRun result,
+                                                  List<BenignEpisode> plannedBenign,
+                                                  Map<UUID, String> benignEpisodes,
+                                                  Map<UUID, String> attackEpisodes) {
         Set<String> incomplete = new HashSet<>();
-        for (int i = 0; i < result.sessions().size(); i++) {
-            if (!successful(result.sessions().get(i))) {
-                incomplete.add(episodeId(families.get(i)));
+        for (BenignEpisode benign : plannedBenign) {
+            if (!successful(benign.session())) {
+                incomplete.add(benign.episodeId());
             }
         }
         Map<UUID, StepOutcome> outcomes = new HashMap<>();
@@ -275,11 +263,66 @@ final class BenignTrialReport {
     }
 
     static boolean successful(BenignUserScenario.SessionEvidence session) {
-        return session.steps().size() == session.plannedSteps() && session.steps().stream()
-                .allMatch(step -> step.outcome() == StepOutcome.RESPONSE && Objects.equals(step.status(), 200));
+        if (!session.completedAsExpected()) {
+            return false;
+        }
+        boolean expectedStepsExecuted = session.rateLimited()
+                ? !session.steps().isEmpty()
+                : session.steps().size() == session.plannedSteps();
+        return expectedStepsExecuted
+                && session.steps().stream().allMatch(step -> step.outcome() == StepOutcome.RESPONSE);
     }
 
-    private static String episodeId(String family) {
-        return "benign-" + family;
+    private static List<BenignEpisode> benignEpisodes(List<BenignUserScenario.SessionEvidence> sessions,
+                                                      List<String> families) {
+        if (sessions.isEmpty()) {
+            return List.of();
+        }
+        Map<String, Integer> customCounts = new HashMap<>();
+        List<String> resolvedFamilies = new ArrayList<>(sessions.size());
+        for (int i = 0; i < sessions.size(); i++) {
+            var session = sessions.get(i);
+            String family = resolveFamily(session, families, i);
+            resolvedFamilies.add(family);
+            if (BenignSession.CUSTOM_PROFILE.equals(session.profile())) {
+                customCounts.merge(family, 1, Integer::sum);
+            }
+        }
+        List<BenignEpisode> episodes = new ArrayList<>(sessions.size());
+        for (int i = 0; i < sessions.size(); i++) {
+            var session = sessions.get(i);
+            String family = resolvedFamilies.get(i);
+            String episodeId = BenignSession.CUSTOM_PROFILE.equals(session.profile())
+                    && customCounts.getOrDefault(family, 0) == 1
+                    ? "benign-" + family
+                    : "benign-" + session.profile() + "-" + (i + 1);
+            episodes.add(new BenignEpisode(episodeId, family, session));
+        }
+        return episodes;
+    }
+
+    private static String resolveFamily(BenignUserScenario.SessionEvidence session,
+                                        List<String> families, int index) {
+        var relevant = BenignProfile.byId(session.profile())
+                .map(BenignProfile::relevantFamilies)
+                .orElse(Set.of());
+        for (String family : families) {
+            if (relevant.contains(family)) {
+                return family;
+            }
+        }
+        return families.get(index % families.size());
+    }
+
+    private static String benignReason(BenignUserScenario.SessionEvidence session, boolean complete) {
+        if (!complete) {
+            return "Обычная сессия не завершилась успешно";
+        }
+        return session.rateLimited()
+                ? "Обычная сессия завершилась (вход ограничен защитой с кодом 429)"
+                : "Обычная сессия завершилась";
+    }
+
+    private record BenignEpisode(String episodeId, String family, BenignUserScenario.SessionEvidence session) {
     }
 }
