@@ -97,43 +97,44 @@ List<BolaAssessment> assessments = evaluator.evaluate(
 
 ## Легитимный пользователь (Benign)
 
-`BenignUserScenario` моделирует обычный трафик покупателя для оценки ложных срабатываний Detector
-(benign FPR) в обоих режимах магазина (`GatewayTarget.VULNERABLE` и `GatewayTarget.PROTECTED`).
-Базовый маршрут v0 (`BenignSession.shopper(...)`) выполняет последовательно три шага:
-`POST /api/v1/auth/login` → `GET /api/v1/products` (с опциональным обычным `q`) → `PUT /api/v1/cart/items/{productId}`.
+`BenignUserScenario` моделирует обычный и краевой легитимный трафик покупателей для оценки ложных срабатываний
+Detector (benign FPR) в обоих режимах магазина. `BenignAction` покрывает все 9 операций Shop API с явными ожидаемыми
+статусами, включая пользовательские ошибки и штатный `429` на границе login limiter.
+
+В прогонах `TrialExecution` план формирует детерминированный (от `seed`) `BenignSessionGenerator` из 10 стратегий
+`BenignProfile`:
+
+- `full-shopper` – полный цикл покупки (вход, каталог, корзина, опциональный купон, checkout и просмотр заказа);
+- `forgot-password` – 1–3 неверных пароля (`401`), затем верный вход (при 3 ошибках в `PROTECTED` допустим штатный `429`);
+- `login-typo` – ввод email вместо логина (`400`) и/или опечатка в логине (`401`), затем успешный вход;
+- `register-email-typo` – ошибки формата email (`400`) и/или занятый логин (`409`) при регистрации, затем успешная регистрация и вход;
+- `shared-office-nat` – 3 разных пользователя с одного офисного IP (суммарно 5–6 × `401` и 8–9 логинов, ниже `ip.capacity=10` и порога `CS-01=10`);
+- `impatient-reload` – повторные перезагрузки каталога/корзины и no-op `PUT /cart/items/{id}` (повторяющиеся `req_hash`);
+- `returning-customer` – просмотр своего профиля и исторического заказа, затем 2 последовательных заказа и просмотр обоих ID;
+- `special-chars-search` – поиск по естественным спецсимволам каталога (`developer's`, `50%`, `factory_calibrated`, `16' laptop`, `USB-C`) и опечатка с пустой выдачей `200 []`;
+- `coupon-trial-checkout` – 1–2 опечатки в промокоде (`404`), опционально просроченный купон (`200`), затем валидный купон и checkout;
+- `checkout-retry` – технический повтор `POST /orders` с тем же `Idempotency-Key` и телом (включается при выборе `REPLAY` или прямом вызове генератора без фильтра `families`).
+
+Для ручной сборки и точечных тестов также доступны `new BenignSession(...)` и фабрика `BenignSession.shopper(...)`:
 
 ```java
 FixtureManifest manifest = fixtureManager.generate(42, Instant.now());
 fixtureManager.load(ShopTarget.PROTECTED, manifest);
 
-List<FixtureProduct> published = manifest.products().stream()
-        .filter(FixtureProduct::published).toList();
-List<FixtureUser> users = manifest.usersByRole(FixtureUserRole.CS_BENIGN);
-List<BenignSession> sessions = IntStream.range(0, users.size())
-        .mapToObj(i -> BenignSession.shopper(
-                "198.51.100." + (10 + i),
-                users.get(i).login(),
-                users.get(i).password(),
-                published.get(i % published.size()).name(),
-                published.get(i % published.size()).id(),
-                1))
-        .toList();
+List<BenignSession> sessions = benignSessionGenerator.generate(
+        manifest, Set.of("CREDENTIAL_STUFFING", "BOLA"), 42, 120);
 var evidence = new AtomicReference<List<BenignUserScenario.SessionEvidence>>();
 RunHandle handle = runner.start(trialId, runId,
         run -> evidence.set(benignScenario.run(run, GatewayTarget.PROTECTED, sessions)));
 RunResult completed = handle.completion().toCompletableFuture().join();
 ```
 
-Каждая `BenignSession` задаёт собственный виртуальный IP в `X-Forwarded-For` (например, из RFC 5737 `198.51.100.0/24`,
-отдельно от атакующего `192.0.2.1`) и изолированный JWT.
-Сценарий возвращает `List<BenignUserScenario.SessionEvidence>` (одна сессия – один benign-эпизод), а все шаги
-сохраняются через `StepExecutor` с `runId` и уникальными `requestId` без паролей и JWT.
-Неуспешный шаг прерывает только свою сессию, а остановка/дедлайн `RunContext` – весь прогон; суммарный план ограничен
-бюджетом `400` шагов.
-
-Для расширения новыми легитимными действиями (профиль, заказ, купон, checkout) достаточно добавить `record` в
-`sealed interface BenignAction` и соответствующие ветки `switch` в `BenignUserScenario`.
-Сквозная доставка access-логов и чтение `GET /internal/v1/runs/{runId}/incidents` из Detector подключаются отдельно.
+Каждая `BenignSession` использует виртуальный IP из RFC 5737 `198.51.100.0/24` (отдельно от атакующего `192.0.2.1`),
+изолированный JWT и только benign-акторов фикстуры либо синтетических пользователей, зарегистрированных в ходе сессии.
+Сценарий возвращает `List<BenignUserScenario.SessionEvidence>` (одна сессия – один benign-эпизод в `TrialReport`),
+а все шаги сохраняются через `StepExecutor` с `runId` и уникальными `requestId` без паролей и JWT.
+Неожиданный ответ прерывает только свою сессию, штатный `429` на шаге `Login` корректно завершает её без срыва прогона,
+а остановка/дедлайн `RunContext` останавливает весь прогон; суммарный план ограничен бюджетом `400` шагов.
 
 ## Запуск
 
