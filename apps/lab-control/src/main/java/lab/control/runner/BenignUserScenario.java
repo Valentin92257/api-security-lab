@@ -6,15 +6,20 @@ import org.springframework.web.util.UriComponentsBuilder;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
+import java.util.Set;
+import java.util.concurrent.CancellationException;
 
 /**
  * Сценарий легитимного пользователя: выполняет план сессий и возвращает evidence по эпизодам.
  */
 @Component
 public class BenignUserScenario {
+    private static final String USERS_ROUTE = "/api/v1/users/";
     private static final String PRODUCTS_ROUTE = "/api/v1/products";
-    private static final String CART_ITEM_ROUTE = "/api/v1/cart/items/";
+    private static final String CART_ROUTE = "/api/v1/cart";
+    private static final String ORDERS_ROUTE = "/api/v1/orders/";
 
     private final StepExecutor steps;
     private final ShopRequests requests;
@@ -42,62 +47,214 @@ public class BenignUserScenario {
     private SessionEvidence runSession(RunContext run, GatewayTarget target, BenignSession session) {
         List<StepResult> executed = new ArrayList<>(session.actions().size());
         SessionState state = new SessionState(session.clientIp());
+        boolean completedAsExpected = true;
+        boolean rateLimited = false;
         for (BenignAction action : session.actions()) {
             if (run.isStopped()) {
+                completedAsExpected = false;
                 break;
             }
             StepResponse response = execute(run, target, state, action);
             if (response == null) {
+                completedAsExpected = false;
                 break;
             }
             executed.add(response.result());
-            if (run.isStopped() || !advance(action, state, response)) {
+            StepDecision decision = advance(target, action, state, response);
+            if (decision == StepDecision.COMPLETE_RATE_LIMITED) {
+                rateLimited = true;
+                break;
+            } else if (decision == StepDecision.ABORT) {
+                completedAsExpected = false;
                 break;
             }
         }
-        String login = ((BenignAction.Login) session.actions().getFirst()).login();
-        return new SessionEvidence(session.clientIp(), login, session.actions().size(), executed);
+        return new SessionEvidence(session.profile(), session.clientIp(), sessionLogin(session),
+                session.actions().size(), executed, completedAsExpected, rateLimited);
     }
 
-    /**
-     * Выполняет одно действие из {@link BenignAction}. При добавлении нового {@code record}
-     * в {@link BenignAction} сюда нужно добавить соответствующую ветку отправки HTTP-запроса.
-     * Если перед отправкой выполняется валидация, проверить {@code run.isStopped()} и вернуть {@code null} при остановке.
-     */
     private StepResponse execute(RunContext run, GatewayTarget target, SessionState state, BenignAction action) {
-        return switch (action) {
-            case BenignAction.Login login -> login(run, target, state, login);
-            case BenignAction.BrowseCatalog browse -> steps.execute(run, ShopRequests.authorized(
-                    target, state.clientIp, state.token, "GET", catalogRoute(browse.query()), null));
-            case BenignAction.SetCartItem item -> steps.execute(run, ShopRequests.authorized(
-                    target, state.clientIp, state.token, "PUT",
-                    CART_ITEM_ROUTE + item.productId(), "{\"quantity\":" + item.quantity() + "}"));
-        };
-    }
-
-    private StepResponse login(RunContext run, GatewayTarget target, SessionState state, BenignAction.Login login) {
-        state.token = null;
-        StepRequest request = requests.login(target, state.clientIp, login.login(), login.password());
-        if (run.isStopped()) {
+        StepRequest request = buildRequest(target, state, action);
+        if (request == null || run.isStopped()) {
             return null;
         }
-        return steps.execute(run, request);
+        try {
+            return steps.execute(run, request);
+        } catch (CancellationException cancelled) {
+            if (run.isStopped()) {
+                return null;
+            }
+            throw cancelled;
+        }
     }
 
-    /**
-     * Проверяет результат шага и обновляет {@link SessionState} для последующих действий сессии.
-     * Возвращает {@code false}, если сессию нужно прервать (следующие сессии прогона при этом продолжатся).
-     * При добавлении нового {@link BenignAction} задать здесь ожидаемый статус и извлечение нужных полей ответа.
-     */
-    private static boolean advance(BenignAction action, SessionState state, StepResponse response) {
+    private StepRequest buildRequest(GatewayTarget target, SessionState state, BenignAction action) {
         return switch (action) {
-            case BenignAction.Login _ -> {
-                String token = ShopRequests.accessToken(response);
-                state.token = token;
-                yield token != null;
+            case BenignAction.Login login -> {
+                state.token = null;
+                if (login.canAuthenticate() && !login.login().equals(state.currentLogin)) {
+                    state.resetUserSession(login.login());
+                }
+                yield requests.login(target, state.clientIp, login.login(), login.password());
             }
-            case BenignAction.BrowseCatalog _, BenignAction.SetCartItem _ -> ShopRequests.succeeded(response, 200);
+            case BenignAction.Register register -> requests.register(target, state.clientIp,
+                    register.login(), register.password(), register.name(), register.email());
+            case BenignAction.GetProfile profile -> {
+                Long userId = profile.userId() != null ? profile.userId() : state.registeredUserId;
+                yield userId == null ? null : ShopRequests.authorized(
+                        target, state.clientIp, state.token, "GET", USERS_ROUTE + userId, null);
+            }
+            case BenignAction.BrowseCatalog browse -> ShopRequests.authorized(
+                    target, state.clientIp, state.token, "GET", catalogRoute(browse.query()), null);
+            case BenignAction.GetCart _ -> ShopRequests.authorized(
+                    target, state.clientIp, state.token, "GET", CART_ROUTE, null);
+            case BenignAction.SetCartItem item -> requests.setCartItem(
+                    target, state.clientIp, state.token, item.productId(), item.quantity());
+            case BenignAction.SelectCoupon coupon -> requests.selectCoupon(
+                    target, state.clientIp, state.token, coupon.code());
+            case BenignAction.Checkout checkout -> state.cartRevision == null || state.cartTotal == null
+                    ? null : requests.checkout(target, state.clientIp, state.token,
+                    checkout.idempotencyKey(), state.cartRevision, state.cartTotal);
+            case BenignAction.RetryCheckout _ -> state.lastCheckoutKey == null
+                    || state.lastCheckoutRevision == null || state.lastCheckoutTotal == null
+                    ? null : requests.checkout(target, state.clientIp, state.token,
+                    state.lastCheckoutKey, state.lastCheckoutRevision, state.lastCheckoutTotal);
+            case BenignAction.GetOrder order -> {
+                Long orderId = resolveOrderId(state, order);
+                yield orderId == null ? null : ShopRequests.authorized(
+                        target, state.clientIp, state.token, "GET", ORDERS_ROUTE + orderId, null);
+            }
         };
+    }
+
+    private static Long resolveOrderId(SessionState state, BenignAction.GetOrder order) {
+        if (order.orderId() != null) {
+            return order.orderId();
+        }
+        if (order.createdOrderIndex() != null) {
+            return order.createdOrderIndex() < state.createdOrderIds.size()
+                    ? state.createdOrderIds.get(order.createdOrderIndex())
+                    : null;
+        }
+        return state.createdOrderIds.isEmpty() ? null : state.createdOrderIds.getLast();
+    }
+
+    private static StepDecision advance(GatewayTarget target, BenignAction action,
+                                        SessionState state, StepResponse response) {
+        return switch (action) {
+            case BenignAction.Login login -> advanceLogin(login, state, response);
+            case BenignAction.Register register -> advanceRegister(register, state, response);
+            case BenignAction.GetProfile _, BenignAction.GetOrder _ ->
+                    ShopRequests.succeeded(response, 200) ? StepDecision.CONTINUE : StepDecision.ABORT;
+            case BenignAction.BrowseCatalog browse -> {
+                boolean vulnerableApostrophe = target == GatewayTarget.VULNERABLE
+                        && browse.query() != null && browse.query().indexOf('\'') >= 0;
+                boolean ok = vulnerableApostrophe
+                        ? ShopRequests.matchesStatus(response, Set.of(200, 500))
+                        : ShopRequests.succeeded(response, 200);
+                yield ok ? StepDecision.CONTINUE : StepDecision.ABORT;
+            }
+            case BenignAction.GetCart _, BenignAction.SetCartItem _ -> {
+                if (!ShopRequests.succeeded(response, 200)) {
+                    yield StepDecision.ABORT;
+                }
+                updateCartState(state, response);
+                yield StepDecision.CONTINUE;
+            }
+            case BenignAction.SelectCoupon coupon -> {
+                if (!ShopRequests.succeeded(response, coupon.expectedStatus())) {
+                    yield StepDecision.ABORT;
+                }
+                if (coupon.expectedStatus() == 200) {
+                    updateCartState(state, response);
+                }
+                yield StepDecision.CONTINUE;
+            }
+            case BenignAction.Checkout checkout -> advanceCheckout(checkout, state, response);
+            case BenignAction.RetryCheckout _ ->
+                    ShopRequests.succeeded(response, 201) ? StepDecision.CONTINUE : StepDecision.ABORT;
+        };
+    }
+
+    private static StepDecision advanceLogin(BenignAction.Login login, SessionState state, StepResponse response) {
+        if (!ShopRequests.matchesStatus(response, login.expectedStatuses())) {
+            state.token = null;
+            return StepDecision.ABORT;
+        }
+        int status = response.result().status();
+        if (status == 200) {
+            String token = ShopRequests.accessToken(response);
+            state.token = token;
+            return token != null ? StepDecision.CONTINUE : StepDecision.ABORT;
+        }
+        state.token = null;
+        return status == 429 ? StepDecision.COMPLETE_RATE_LIMITED : StepDecision.CONTINUE;
+    }
+
+    private static StepDecision advanceRegister(BenignAction.Register register, SessionState state,
+                                                StepResponse response) {
+        if (!ShopRequests.succeeded(response, register.expectedStatus())) {
+            return StepDecision.ABORT;
+        }
+        if (register.expectedStatus() == 201) {
+            Long id = ShopRequests.longField(response, "id");
+            if (id == null) {
+                return StepDecision.ABORT;
+            }
+            state.registeredUserId = id;
+            state.registeredLogin = register.login().trim().toLowerCase(Locale.ROOT);
+        }
+        return StepDecision.CONTINUE;
+    }
+
+    private static StepDecision advanceCheckout(BenignAction.Checkout checkout, SessionState state,
+                                                StepResponse response) {
+        if (!ShopRequests.succeeded(response, 201)) {
+            return StepDecision.ABORT;
+        }
+        Long orderId = ShopRequests.longField(response, "id");
+        if (orderId == null) {
+            return StepDecision.ABORT;
+        }
+        state.createdOrderIds.add(orderId);
+        state.lastCheckoutKey = checkout.idempotencyKey();
+        state.lastCheckoutRevision = state.cartRevision;
+        state.lastCheckoutTotal = state.cartTotal;
+        state.cartRevision = null;
+        state.cartTotal = null;
+        return StepDecision.CONTINUE;
+    }
+
+    private static void updateCartState(SessionState state, StepResponse response) {
+        Long revision = ShopRequests.longField(response, "revision");
+        Long total = ShopRequests.longField(response, "total");
+        if (revision != null && total != null) {
+            state.cartRevision = revision;
+            state.cartTotal = total;
+        }
+    }
+
+    private static String sessionLogin(BenignSession session) {
+        String fallback = null;
+        String authenticatingLogin = null;
+        for (BenignAction action : session.actions()) {
+            if (action instanceof BenignAction.Login login) {
+                if (fallback == null) {
+                    fallback = login.login();
+                }
+                if (login.canAuthenticate()) {
+                    authenticatingLogin = login.login();
+                }
+            } else if (action instanceof BenignAction.Register register) {
+                if (fallback == null) {
+                    fallback = register.login();
+                }
+                if (register.expectedStatus() == 201 && authenticatingLogin == null) {
+                    authenticatingLogin = register.login();
+                }
+            }
+        }
+        return authenticatingLogin != null ? authenticatingLogin : fallback;
     }
 
     private static String catalogRoute(String query) {
@@ -128,22 +285,63 @@ public class BenignUserScenario {
         return List.copyOf(sessions);
     }
 
-    /**
-     * Изолированное состояние одной сессии. Промежуточные данные между шагами будущих действий
-     * (например, {@code cartRevision}, {@code quotedTotal}, {@code idempotencyKey}) добавляются сюда.
-     */
+    private enum StepDecision {
+        CONTINUE,
+        COMPLETE_RATE_LIMITED,
+        ABORT
+    }
+
     private static final class SessionState {
         private final String clientIp;
+        private String currentLogin;
         private String token;
+        private String registeredLogin;
+        private Long registeredUserId;
+        private Long cartRevision;
+        private Long cartTotal;
+        private final List<Long> createdOrderIds = new ArrayList<>();
+        private String lastCheckoutKey;
+        private Long lastCheckoutRevision;
+        private Long lastCheckoutTotal;
 
         private SessionState(String clientIp) {
             this.clientIp = clientIp;
         }
+
+        private void resetUserSession(String login) {
+            currentLogin = login;
+            if (!Objects.equals(login, registeredLogin)) {
+                registeredUserId = null;
+            }
+            cartRevision = null;
+            cartTotal = null;
+            createdOrderIds.clear();
+            lastCheckoutKey = null;
+            lastCheckoutRevision = null;
+            lastCheckoutTotal = null;
+        }
     }
 
-    public record SessionEvidence(String clientIp, String login, int plannedSteps, List<StepResult> steps) {
+    public record SessionEvidence(
+            String profile,
+            String clientIp,
+            String login,
+            int plannedSteps,
+            List<StepResult> steps,
+            boolean completedAsExpected,
+            boolean rateLimited
+    ) {
         public SessionEvidence {
+            Objects.requireNonNull(profile);
             steps = List.copyOf(steps);
+        }
+
+        public SessionEvidence(String clientIp, String login, int plannedSteps, List<StepResult> steps) {
+            this(BenignSession.CUSTOM_PROFILE, clientIp, login, plannedSteps, steps,
+                    steps.size() == plannedSteps && steps.stream()
+                            .allMatch(step -> step.outcome() == StepOutcome.RESPONSE
+                                    && Integer.valueOf(200).equals(step.status())),
+                    false);
         }
     }
 }

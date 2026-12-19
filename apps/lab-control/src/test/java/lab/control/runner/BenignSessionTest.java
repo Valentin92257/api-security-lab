@@ -18,12 +18,115 @@ class BenignSessionTest {
         BenignSession session = BenignSession.shopper(
                 "198.51.100.10", "cs_benign_01", "password-secret", "Keyboard", 4L, 2);
 
+        assertThat(session.profile()).isEqualTo("shopper");
         assertThat(session.clientIp()).isEqualTo("198.51.100.10");
         assertThat(session.actions()).containsExactly(
                 new BenignAction.Login("cs_benign_01", "password-secret"),
                 new BenignAction.BrowseCatalog("Keyboard"),
                 new BenignAction.SetCartItem(4L, 2));
         assertThat(session.toString()).doesNotContain("password-secret");
+    }
+
+    @Test
+    void supportsFullLifecycleIncludingRegistrationErrorsMultipleOrdersAndRetries() {
+        BenignSession session = new BenignSession("full-flow", "198.51.100.20", List.of(
+                new BenignAction.Register("new_user_1", "password-secret", "User", "not-an-email", 400),
+                new BenignAction.Register("new_user_1", "password-secret", "User", "new_user_1@example.com", 201),
+                BenignAction.Login.expecting("new_user_1@example.com", "password-secret", 400),
+                BenignAction.Login.expecting("new_user_1", "wrong-pass1", 401),
+                BenignAction.Login.expecting("new_user_1", "password-secret", 200, 429),
+                BenignAction.GetProfile.registered(),
+                new BenignAction.BrowseCatalog("Keyboard"),
+                new BenignAction.SetCartItem(1L, 2),
+                new BenignAction.SelectCoupon("NO_SUCH_CODE", 404),
+                new BenignAction.SelectCoupon("VALID10"),
+                new BenignAction.GetCart(),
+                new BenignAction.Checkout("checkout-key-0001"),
+                new BenignAction.RetryCheckout(),
+                new BenignAction.SetCartItem(2L, 1),
+                new BenignAction.Checkout("checkout-key-0002"),
+                BenignAction.GetOrder.created(0),
+                BenignAction.GetOrder.created(1),
+                BenignAction.GetOrder.latest()));
+
+        assertThat(session.profile()).isEqualTo("full-flow");
+        assertThat(session.actions()).hasSize(18);
+        assertThat(session.toString()).doesNotContain("password-secret", "wrong-pass1");
+    }
+
+    @ParameterizedTest
+    @NullAndEmptySource
+    @ValueSource(strings = {" ", "UPPER", "-bad", "bad space", "a_very_long_profile_name_exceeding_forty_eight_ch"})
+    void rejectsInvalidProfileNames(String profile) {
+        List<BenignAction> actions = List.of(new BenignAction.Login("cs_benign_01", "password-secret"));
+
+        assertThatThrownBy(() -> new BenignSession(profile, "198.51.100.10", actions))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void rejectsInvalidActionSequencesBeforeExecution() {
+        var authLogin = new BenignAction.Login("cs_benign_01", "password-secret");
+        var failedLogin = BenignAction.Login.expecting("cs_benign_01", "wrong-pass1", 401);
+
+        assertThatThrownBy(() -> new BenignSession("198.51.100.10", List.of(
+                failedLogin, new BenignAction.BrowseCatalog(null))))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new BenignSession("198.51.100.10", List.of(
+                new BenignAction.Register("new_user_1", "password-secret", "User", "u@example.com"),
+                new BenignAction.BrowseCatalog(null))))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new BenignSession("198.51.100.10", List.of(
+                authLogin, BenignAction.GetProfile.registered())))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new BenignSession("198.51.100.10", List.of(
+                authLogin, new BenignAction.Checkout("checkout-key-0001"))))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new BenignSession("198.51.100.10", List.of(
+                authLogin, new BenignAction.GetCart(),
+                new BenignAction.Checkout("checkout-key-0001"),
+                new BenignAction.Checkout("checkout-key-0002"))))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new BenignSession("198.51.100.10", List.of(
+                authLogin, new BenignAction.RetryCheckout())))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new BenignSession("198.51.100.10", List.of(
+                authLogin, BenignAction.GetOrder.latest())))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new BenignSession("198.51.100.10", List.of(
+                authLogin, new BenignAction.GetCart(),
+                new BenignAction.Checkout("checkout-key-0001"),
+                BenignAction.GetOrder.created(1))))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new BenignSession("198.51.100.10", List.of(
+                authLogin, new BenignAction.GetCart(),
+                new BenignAction.Login("bola_benign_01", "password-secret"),
+                new BenignAction.Checkout("checkout-key-0001"))))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void rejectsInvalidNewActionParameters() {
+        assertThatThrownBy(() -> BenignAction.Login.expecting("cs_benign_01", "password-secret", 500))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new BenignAction.Register("ab", "password-secret", "User", "u@example.com", 201))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new BenignAction.Register("new_user_1", "password-secret", "User", "u@example.com", 200))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new BenignAction.GetProfile(0L))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new BenignAction.SelectCoupon("bad code!", 200))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new BenignAction.SelectCoupon("VALID10", 400))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new BenignAction.SelectCoupon("VALID10", 500))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new BenignAction.Checkout("too-short"))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> BenignAction.GetOrder.byId(0L))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> BenignAction.GetOrder.created(-1))
+                .isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test
