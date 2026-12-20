@@ -8,7 +8,7 @@ import com.fasterxml.jackson.annotation.JsonCreator;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
-import lab.contracts.control.model.TrialStep;
+import lab.contracts.control.model.Step;
 import org.springframework.lang.Nullable;
 import java.time.OffsetDateTime;
 import jakarta.validation.Valid;
@@ -19,36 +19,36 @@ import java.util.*;
 import jakarta.annotation.Generated;
 
 /**
- * TrialStepPage
+ * StepPage
  */
 
 @Generated(value = "org.openapitools.codegen.languages.SpringCodegen", comments = "Generator version: 7.26.0")
-public class TrialStepPage {
+public class StepPage {
 
   @JsonInclude(JsonInclude.Include.NON_NULL)
-  private List<@Valid TrialStep> items = new ArrayList<>();
+  private List<@Valid Step> items = new ArrayList<>();
 
   @JsonInclude(JsonInclude.Include.NON_NULL)
   private Long total;
 
-  public TrialStepPage() {
+  public StepPage() {
     super();
   }
 
   /**
    * Constructor with only required parameters
    */
-  public TrialStepPage(List<@Valid TrialStep> items, Long total) {
+  public StepPage(List<@Valid Step> items, Long total) {
     this.items = items;
     this.total = total;
   }
 
-  public TrialStepPage items(List<@Valid TrialStep> items) {
+  public StepPage items(List<@Valid Step> items) {
     this.items = items;
     return this;
   }
 
-  public TrialStepPage addItemsItem(TrialStep itemsItem) {
+  public StepPage addItemsItem(Step itemsItem) {
     if (this.items == null) {
       this.items = new ArrayList<>();
     }
@@ -62,16 +62,16 @@ public class TrialStepPage {
    */
   @NotNull @Size(min = 0, max = 100) 
   @JsonProperty("items")
-  public List<@Valid TrialStep> getItems() {
+  public List<@Valid Step> getItems() {
     return items;
   }
 
   @JsonProperty("items")
-  public void setItems(List<@Valid TrialStep> items) {
+  public void setItems(List<@Valid Step> items) {
     this.items = items;
   }
 
-  public TrialStepPage total(Long total) {
+  public StepPage total(Long total) {
     this.total = total;
     return this;
   }
@@ -101,9 +101,9 @@ public class TrialStepPage {
     if (o == null || getClass() != o.getClass()) {
       return false;
     }
-    TrialStepPage trialStepPage = (TrialStepPage) o;
-    return Objects.equals(this.items, trialStepPage.items) &&
-        Objects.equals(this.total, trialStepPage.total);
+    StepPage stepPage = (StepPage) o;
+    return Objects.equals(this.items, stepPage.items) &&
+        Objects.equals(this.total, stepPage.total);
   }
 
   @Override
@@ -114,7 +114,7 @@ public class TrialStepPage {
   @Override
   public String toString() {
     StringBuilder sb = new StringBuilder();
-    sb.append("class TrialStepPage {\n");
+    sb.append("class StepPage {\n");
     sb.append("    items: ").append(toIndentedString(items)).append("\n");
     sb.append("    total: ").append(toIndentedString(total)).append("\n");
     sb.append("}");

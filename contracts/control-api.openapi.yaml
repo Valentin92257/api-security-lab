@@ -77,15 +77,16 @@ paths:
       - {$ref: '#/components/parameters/limit'}
       - {$ref: '#/components/parameters/offset'}
       responses:
-        '200': {$ref: '#/components/responses/TrialStepPage'}
+        '200': {$ref: '#/components/responses/StepPage'}
+        '400': {$ref: '#/components/responses/Error'}
         '404': {$ref: '#/components/responses/Error'}
         default: {$ref: '#/components/responses/Error'}
 components:
   responses:
-    TrialStepPage:
+    StepPage:
       content:
         application/json:
-          schema: {$ref: ./schemas/control.yaml#/$defs/TrialStepPage}
+          schema: {$ref: ./schemas/control.yaml#/$defs/StepPage}
       description: OK
     listScenarios:
       content:

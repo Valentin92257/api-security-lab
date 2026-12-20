@@ -19,11 +19,11 @@ import java.util.*;
 import jakarta.annotation.Generated;
 
 /**
- * TrialStep
+ * Step
  */
 
 @Generated(value = "org.openapitools.codegen.languages.SpringCodegen", comments = "Generator version: 7.26.0")
-public class TrialStep {
+public class Step {
 
   @JsonInclude(JsonInclude.Include.NON_NULL)
   private UUID requestId;
@@ -68,6 +68,10 @@ public class TrialStep {
 
   @JsonInclude(JsonInclude.Include.NON_NULL)
   private ModeEnum mode;
+
+  @JsonInclude(JsonInclude.Include.NON_NULL)
+  @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME)
+  private OffsetDateTime startedAt;
 
   @JsonInclude(JsonInclude.Include.NON_NULL)
   private String method;
@@ -125,32 +129,28 @@ public class TrialStep {
   private OutcomeEnum outcome;
 
   @JsonInclude(JsonInclude.Include.NON_NULL)
-  @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME)
-  private OffsetDateTime startedAt;
-
-  @JsonInclude(JsonInclude.Include.NON_NULL)
   private Long durationMillis;
 
-  public TrialStep() {
+  public Step() {
     super();
   }
 
   /**
    * Constructor with only required parameters
    */
-  public TrialStep(UUID requestId, UUID runId, ModeEnum mode, String method, String route, Integer status, OutcomeEnum outcome, OffsetDateTime startedAt, Long durationMillis) {
+  public Step(UUID requestId, UUID runId, ModeEnum mode, OffsetDateTime startedAt, String method, String route, Integer status, OutcomeEnum outcome, Long durationMillis) {
     this.requestId = requestId;
     this.runId = runId;
     this.mode = mode;
+    this.startedAt = startedAt;
     this.method = method;
     this.route = route;
     this.status = status;
     this.outcome = outcome;
-    this.startedAt = startedAt;
     this.durationMillis = durationMillis;
   }
 
-  public TrialStep requestId(UUID requestId) {
+  public Step requestId(UUID requestId) {
     this.requestId = requestId;
     return this;
   }
@@ -170,7 +170,7 @@ public class TrialStep {
     this.requestId = requestId;
   }
 
-  public TrialStep runId(UUID runId) {
+  public Step runId(UUID runId) {
     this.runId = runId;
     return this;
   }
@@ -190,7 +190,7 @@ public class TrialStep {
     this.runId = runId;
   }
 
-  public TrialStep mode(ModeEnum mode) {
+  public Step mode(ModeEnum mode) {
     this.mode = mode;
     return this;
   }
@@ -210,7 +210,27 @@ public class TrialStep {
     this.mode = mode;
   }
 
-  public TrialStep method(String method) {
+  public Step startedAt(OffsetDateTime startedAt) {
+    this.startedAt = startedAt;
+    return this;
+  }
+
+  /**
+   * Get startedAt
+   * @return startedAt
+   */
+  @NotNull @Valid 
+  @JsonProperty("startedAt")
+  public OffsetDateTime getStartedAt() {
+    return startedAt;
+  }
+
+  @JsonProperty("startedAt")
+  public void setStartedAt(OffsetDateTime startedAt) {
+    this.startedAt = startedAt;
+  }
+
+  public Step method(String method) {
     this.method = method;
     return this;
   }
@@ -230,7 +250,7 @@ public class TrialStep {
     this.method = method;
   }
 
-  public TrialStep route(String route) {
+  public Step route(String route) {
     this.route = route;
     return this;
   }
@@ -250,7 +270,7 @@ public class TrialStep {
     this.route = route;
   }
 
-  public TrialStep status(Integer status) {
+  public Step status(Integer status) {
     this.status = status;
     return this;
   }
@@ -272,7 +292,7 @@ public class TrialStep {
     this.status = status;
   }
 
-  public TrialStep outcome(OutcomeEnum outcome) {
+  public Step outcome(OutcomeEnum outcome) {
     this.outcome = outcome;
     return this;
   }
@@ -292,27 +312,7 @@ public class TrialStep {
     this.outcome = outcome;
   }
 
-  public TrialStep startedAt(OffsetDateTime startedAt) {
-    this.startedAt = startedAt;
-    return this;
-  }
-
-  /**
-   * Get startedAt
-   * @return startedAt
-   */
-  @NotNull @Valid 
-  @JsonProperty("startedAt")
-  public OffsetDateTime getStartedAt() {
-    return startedAt;
-  }
-
-  @JsonProperty("startedAt")
-  public void setStartedAt(OffsetDateTime startedAt) {
-    this.startedAt = startedAt;
-  }
-
-  public TrialStep durationMillis(Long durationMillis) {
+  public Step durationMillis(Long durationMillis) {
     this.durationMillis = durationMillis;
     return this;
   }
@@ -342,35 +342,35 @@ public class TrialStep {
     if (o == null || getClass() != o.getClass()) {
       return false;
     }
-    TrialStep trialStep = (TrialStep) o;
-    return Objects.equals(this.requestId, trialStep.requestId) &&
-        Objects.equals(this.runId, trialStep.runId) &&
-        Objects.equals(this.mode, trialStep.mode) &&
-        Objects.equals(this.method, trialStep.method) &&
-        Objects.equals(this.route, trialStep.route) &&
-        Objects.equals(this.status, trialStep.status) &&
-        Objects.equals(this.outcome, trialStep.outcome) &&
-        Objects.equals(this.startedAt, trialStep.startedAt) &&
-        Objects.equals(this.durationMillis, trialStep.durationMillis);
+    Step step = (Step) o;
+    return Objects.equals(this.requestId, step.requestId) &&
+        Objects.equals(this.runId, step.runId) &&
+        Objects.equals(this.mode, step.mode) &&
+        Objects.equals(this.startedAt, step.startedAt) &&
+        Objects.equals(this.method, step.method) &&
+        Objects.equals(this.route, step.route) &&
+        Objects.equals(this.status, step.status) &&
+        Objects.equals(this.outcome, step.outcome) &&
+        Objects.equals(this.durationMillis, step.durationMillis);
   }
 
   @Override
   public int hashCode() {
-    return Objects.hash(requestId, runId, mode, method, route, status, outcome, startedAt, durationMillis);
+    return Objects.hash(requestId, runId, mode, startedAt, method, route, status, outcome, durationMillis);
   }
 
   @Override
   public String toString() {
     StringBuilder sb = new StringBuilder();
-    sb.append("class TrialStep {\n");
+    sb.append("class Step {\n");
     sb.append("    requestId: ").append(toIndentedString(requestId)).append("\n");
     sb.append("    runId: ").append(toIndentedString(runId)).append("\n");
     sb.append("    mode: ").append(toIndentedString(mode)).append("\n");
+    sb.append("    startedAt: ").append(toIndentedString(startedAt)).append("\n");
     sb.append("    method: ").append(toIndentedString(method)).append("\n");
     sb.append("    route: ").append(toIndentedString(route)).append("\n");
     sb.append("    status: ").append(toIndentedString(status)).append("\n");
     sb.append("    outcome: ").append(toIndentedString(outcome)).append("\n");
-    sb.append("    startedAt: ").append(toIndentedString(startedAt)).append("\n");
     sb.append("    durationMillis: ").append(toIndentedString(durationMillis)).append("\n");
     sb.append("}");
     return sb.toString();

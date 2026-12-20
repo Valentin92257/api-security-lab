@@ -8,11 +8,11 @@ import java.util.stream.Collectors;
 
 import lab.contracts.control.api.DefaultApi;
 import lab.contracts.control.model.CreateTrialRequest;
+import lab.contracts.control.model.Step;
+import lab.contracts.control.model.StepPage;
 import lab.contracts.control.model.Trial;
 import lab.contracts.control.model.TrialPage;
 import lab.contracts.control.model.TrialReport;
-import lab.contracts.control.model.TrialStep;
-import lab.contracts.control.model.TrialStepPage;
 import lab.control.runner.StepResult;
 import lab.control.trial.TrialService;
 import lab.control.trial.TrialSnapshot;
@@ -82,16 +82,16 @@ public class TrialController implements DefaultApi {
     }
 
     @Override
-    public ResponseEntity<TrialStepPage> listTrialSteps(UUID trialId, Integer limit, Integer offset) {
+    public ResponseEntity<StepPage> listTrialSteps(UUID trialId, Integer limit, Integer offset) {
         var page = trials.steps(trialId, limit, offset);
         return ResponseEntity.ok().contentType(MediaType.APPLICATION_JSON)
-                .body(new TrialStepPage(page.items().stream().map(TrialController::toResponse).toList(), page.total()));
+                .body(new StepPage(page.items().stream().map(TrialController::toResponse).toList(), page.total()));
     }
 
-    private static TrialStep toResponse(StepResult step) {
-        return new TrialStep(step.requestId(), step.runId(), TrialStep.ModeEnum.valueOf(step.target().name()),
-                step.method(), step.route(), step.status(), TrialStep.OutcomeEnum.valueOf(step.outcome().name()),
-                step.startedAt(), step.durationMillis());
+    private static Step toResponse(StepResult step) {
+        return new Step(step.requestId(), step.runId(), Step.ModeEnum.valueOf(step.target().name()),
+                step.startedAt(), step.method(), step.route(), step.status(),
+                Step.OutcomeEnum.valueOf(step.outcome().name()), step.durationMillis());
     }
 
     private static Trial toResponse(TrialSnapshot trial) {
