@@ -7,6 +7,7 @@ import lab.contracts.control.model.TrialReport;
 import lab.contracts.detector.model.Incident;
 import lab.control.evaluation.BolaAssessment;
 import lab.control.evaluation.CsAssessment;
+import lab.control.evaluation.FamilyCase;
 import lab.control.runner.BenignSession;
 import lab.control.runner.BenignUserScenario;
 import lab.control.runner.StepOutcome;
@@ -51,11 +52,28 @@ final class BenignTrialReport {
                 benignEpisodes.put(assessment.requestId(), bolaCaseId(assessment));
             }
         }
-        for (var attempt : result.csAttempts().attempts()) {
+        var csAttempts = result.attacks().cs();
+        for (var attempt : csAttempts.attempts()) {
             attackFamilies.put(CS_EPISODE, "CREDENTIAL_STUFFING");
             attackEpisodes.putIfAbsent(attempt.loginRequestId(), CS_EPISODE);
             if (attempt.profileRequestId() != null) {
                 attackEpisodes.put(attempt.profileRequestId(), CS_EPISODE);
+            }
+        }
+        // Проверки новых семейств: атакующие шаги подтверждают detection эпизода,
+        // контрольные шаги расцениваются как обычные (false positive) запросы.
+        // Подготовительные login/cart-шаги не входят в requestIds проверок
+        // и не подтверждают обнаружение атаки.
+        for (FamilyCase assessment : result.familyCases()) {
+            if (assessment.attack()) {
+                attackFamilies.put(assessment.episodeId(), assessment.family());
+            }
+            for (UUID requestId : assessment.requestIds()) {
+                if (assessment.attack()) {
+                    attackEpisodes.putIfAbsent(requestId, episodeOfFamily(assessment));
+                } else {
+                    benignEpisodes.putIfAbsent(requestId, episodeOfFamily(assessment));
+                }
             }
         }
 
@@ -123,7 +141,7 @@ final class BenignTrialReport {
         for (CsAssessment assessment : result.cs()) {
             assessedByVictim.putIfAbsent(assessment.victimId(), assessment);
         }
-        Set<Long> plannedVictims = new LinkedHashSet<>(result.csAttempts().plannedVictims());
+        Set<Long> plannedVictims = new LinkedHashSet<>(result.attacks().cs().plannedVictims());
         for (long victimId : plannedVictims) {
             CsAssessment assessment = assessedByVictim.remove(victimId);
             cases.add(csCase(victimId, assessment, detectedAttackEpisodes, benignProvenEpisodes,
@@ -132,6 +150,16 @@ final class BenignTrialReport {
         for (CsAssessment assessment : assessedByVictim.values()) {
             cases.add(csCase(assessment.victimId(), assessment, detectedAttackEpisodes, benignProvenEpisodes,
                     uncertainEpisodes, unknownEpisode, incompleteEpisodes, analysisComplete));
+        }
+        for (FamilyCase assessment : result.familyCases()) {
+            cases.add(new CaseResult(assessment.caseId(), assessment.episodeId(),
+                    CaseResult.FamilyEnum.valueOf(assessment.family()),
+                    assessment.attack() ? CaseResult.LabelEnum.ATTACK : CaseResult.LabelEnum.BENIGN,
+                    CaseResult.EffectEnum.valueOf(assessment.effect().name()),
+                    Set.copyOf(assessment.requestIds()), assessment.reason(),
+                    detection(assessment.attack(), episodeOfFamily(assessment), detectedAttackEpisodes,
+                            benignProvenEpisodes, uncertainEpisodes, unknownEpisode, incompleteEpisodes,
+                            analysisComplete)));
         }
 
         return new RunReport(result.id(), RunReport.ModeEnum.valueOf(result.target().name()),
@@ -195,7 +223,7 @@ final class BenignTrialReport {
                 incomplete.add(bolaCaseId(assessment));
             }
         }
-        for (var attempt : result.csAttempts().attempts()) {
+        for (var attempt : result.attacks().cs().attempts()) {
             if (attempt.loginStatus() != null && attempt.loginStatus() == 200
                     && attempt.profileRequestId() == null) {
                 incomplete.add(CS_EPISODE);
@@ -203,11 +231,17 @@ final class BenignTrialReport {
         }
         Set<Long> assessedVictims = result.cs().stream().map(CsAssessment::victimId)
                 .collect(Collectors.toSet());
-        if (!assessedVictims.containsAll(result.csAttempts().plannedVictims())) {
+        if (!assessedVictims.containsAll(result.attacks().cs().plannedVictims())) {
             incomplete.add(CS_EPISODE);
         }
-        if (result.csAttempts().attempts().size() != result.csAttempts().plannedAttempts()) {
+        if (result.attacks().cs().attempts().size() != result.attacks().cs().plannedAttempts()) {
             incomplete.add(CS_EPISODE);
+        }
+        for (FamilyCase assessment : result.familyCases()) {
+            if (assessment.effect() == lab.control.evaluation.FamilyCase.Effect.INCONCLUSIVE
+                    && assessment.requestIds().isEmpty()) {
+                incomplete.add(assessment.episodeId());
+            }
         }
         return incomplete;
     }
@@ -263,6 +297,15 @@ final class BenignTrialReport {
 
     private static String csCaseId(long userId) {
         return "cs-victim-" + userId;
+    }
+
+    /**
+     * Detection вычисляется на уровне episode: все проверки одного семейства (ATTACK и BENIGN)
+     * используют общий episodeId, поэтому инцидент на атакующем шаге даёт DETECTED/MISSED,
+     * а инцидент на контрольном - FALSE_POSITIVE/CLEAN.
+     */
+    private static String episodeOfFamily(FamilyCase assessment) {
+        return assessment.episodeId();
     }
 
     private static List<BenignEpisode> benignEpisodes(List<BenignUserScenario.SessionEvidence> sessions,

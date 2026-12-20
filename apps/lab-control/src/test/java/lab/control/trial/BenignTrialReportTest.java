@@ -432,7 +432,8 @@ class BenignTrialReportTest {
                 "RUNNING", NOW, 0, 0, false, null);
         var finished = new TrialExecution.FinishedRun(runId, target, TrialState.CANCELLED,
                 List.of(), List.of(), null, steps.size(), true, List.of(), assessed, steps,
-                new AttackScenarios.CredentialStuffingRun(attempts, attempts, victims, 200));
+                attackRun(new AttackScenarios.CredentialStuffingRun(attempts, attempts, victims, 200)),
+                List.of());
 
         var report = BenignTrialReport.trial(snapshot, TrialState.CANCELLED, List.of(finished));
 
@@ -467,6 +468,102 @@ class BenignTrialReportTest {
         });
     }
 
+    @Test
+    void mapsFamilyAttackAndBenignCasesToTheSameEpisodeWithDetection() {
+        UUID attackRequest = UUID.randomUUID();
+        UUID controlRequest = UUID.randomUUID();
+        List<StepResult> steps = List.of(
+                step(attackRequest, "POST", "/api/v1/orders", 201),
+                step(controlRequest, "POST", "/api/v1/orders", 201));
+        List<lab.control.evaluation.FamilyCase> familyCases = List.of(
+                new lab.control.evaluation.FamilyCase("rp-same-request", "replay-01", "REPLAY",
+                        true, lab.control.evaluation.FamilyCase.Effect.EFFECT_OBSERVED,
+                        List.of(attackRequest), "Повтор создал второй заказ"),
+                new lab.control.evaluation.FamilyCase("rp-benign-retry", "replay-01", "REPLAY",
+                        false, lab.control.evaluation.FamilyCase.Effect.EFFECT_NOT_OBSERVED,
+                        List.of(controlRequest), "Повтор вернул прежний заказ"));
+
+        RunReport report = familyReport(List.of("REPLAY"), steps, List.of(incident(attackRequest)),
+                familyCases);
+
+        assertThat(report.getIncidents()).singleElement().satisfies(incident -> {
+            assertThat(incident.getVerdict()).isEqualTo(IncidentAssessment.VerdictEnum.TRUE_POSITIVE);
+            assertThat(incident.getMatchedEpisodeIds()).containsExactly("replay-01");
+        });
+        assertThat(report.getCases()).hasSize(2).allSatisfy(caseResult -> {
+            assertThat(caseResult.getEpisodeId()).isEqualTo("replay-01");
+            assertThat(caseResult.getFamily()).isEqualTo(CaseResult.FamilyEnum.REPLAY);
+        });
+        assertThat(report.getCases()).filteredOn(caseResult -> caseResult.getLabel() == CaseResult.LabelEnum.ATTACK)
+                .singleElement().satisfies(caseResult -> {
+                    assertThat(caseResult.getDetection()).isEqualTo(CaseResult.DetectionEnum.DETECTED);
+                    assertThat(caseResult.getEffect()).isEqualTo(CaseResult.EffectEnum.EFFECT_OBSERVED);
+                    assertThat(caseResult.getRequestIds()).containsExactly(attackRequest);
+                });
+        assertThat(report.getCases()).filteredOn(caseResult -> caseResult.getLabel() == CaseResult.LabelEnum.BENIGN)
+                .singleElement().satisfies(caseResult ->
+                        assertThat(caseResult.getDetection()).isEqualTo(CaseResult.DetectionEnum.CLEAN));
+    }
+
+    @Test
+    void familyControlIncidentIsAFalsePositiveForTheWholeEpisode() {
+        UUID attackRequest = UUID.randomUUID();
+        UUID controlRequest = UUID.randomUUID();
+        List<StepResult> steps = List.of(
+                step(attackRequest, "POST", "/api/v1/orders", 201),
+                step(controlRequest, "POST", "/api/v1/orders", 201));
+        List<lab.control.evaluation.FamilyCase> familyCases = List.of(
+                new lab.control.evaluation.FamilyCase("rp-same-request", "replay-01", "REPLAY",
+                        true, lab.control.evaluation.FamilyCase.Effect.EFFECT_OBSERVED,
+                        List.of(attackRequest), "Повтор создал второй заказ"),
+                new lab.control.evaluation.FamilyCase("rp-benign-retry", "replay-01", "REPLAY",
+                        false, lab.control.evaluation.FamilyCase.Effect.EFFECT_NOT_OBSERVED,
+                        List.of(controlRequest), "Повтор вернул прежний заказ"));
+
+        RunReport report = familyReport(List.of("REPLAY"), steps, List.of(incident(controlRequest)),
+                familyCases);
+
+        assertThat(report.getIncidents()).singleElement().satisfies(incident -> {
+            assertThat(incident.getVerdict()).isEqualTo(IncidentAssessment.VerdictEnum.FALSE_POSITIVE);
+            assertThat(incident.getMatchedEpisodeIds()).containsExactly("replay-01");
+        });
+        assertThat(report.getCases()).filteredOn(caseResult -> caseResult.getLabel() == CaseResult.LabelEnum.ATTACK)
+                .singleElement().satisfies(caseResult ->
+                        assertThat(caseResult.getDetection()).isEqualTo(CaseResult.DetectionEnum.MISSED));
+        assertThat(report.getCases()).filteredOn(caseResult -> caseResult.getLabel() == CaseResult.LabelEnum.BENIGN)
+                .singleElement().satisfies(caseResult ->
+                        assertThat(caseResult.getDetection()).isEqualTo(CaseResult.DetectionEnum.FALSE_POSITIVE));
+    }
+
+    @Test
+    void unexecutedFamilyChecksStayInTheReportAsInconclusive() {
+        List<lab.control.evaluation.FamilyCase> familyCases = List.of(
+                new lab.control.evaluation.FamilyCase("ij-canary-leak", "injection-01", "INJECTION",
+                        true, lab.control.evaluation.FamilyCase.Effect.INCONCLUSIVE,
+                        List.of(), "Проверка не выполнена"));
+
+        RunReport report = familyReport(List.of("INJECTION"), List.of(), List.of(), familyCases);
+
+        assertThat(report.getCases()).singleElement().satisfies(caseResult -> {
+            assertThat(caseResult.getLabel()).isEqualTo(CaseResult.LabelEnum.ATTACK);
+            assertThat(caseResult.getEffect()).isEqualTo(CaseResult.EffectEnum.INCONCLUSIVE);
+            assertThat(caseResult.getDetection()).isEqualTo(CaseResult.DetectionEnum.INCONCLUSIVE);
+            assertThat(caseResult.getRequestIds()).isEmpty();
+        });
+    }
+
+    private RunReport familyReport(List<String> families, List<StepResult> steps,
+                                    List<Incident> runIncidents,
+                                    List<lab.control.evaluation.FamilyCase> familyCases) {
+        var trial = new TrialSnapshot(trialId, families, 42, null, "RUNNING", NOW, 0, 0, true, null);
+        var finished = new TrialExecution.FinishedRun(runId, ShopTarget.VULNERABLE, TrialState.COMPLETED,
+                List.of(), runIncidents, null, steps.size(), true, List.of(), List.of(), steps,
+                attackRun(new AttackScenarios.CredentialStuffingRun(List.of(), List.of(), List.of(), 0)),
+                familyCases);
+        TrialReport report = BenignTrialReport.trial(trial, TrialState.COMPLETED, List.of(finished));
+        return report.getRuns().getFirst();
+    }
+
     private RunReport report(List<String> families,
                              List<BenignUserScenario.SessionEvidence> sessions,
                              List<BolaAssessment> bola,
@@ -492,9 +589,16 @@ class BenignTrialReportTest {
         var trial = new TrialSnapshot(trialId, families, 42, null, "RUNNING", NOW, 0, 0, true, null);
         var finished = new TrialExecution.FinishedRun(runId, ShopTarget.VULNERABLE, state,
                 sessions, runIncidents, error, steps.size(), true, bola, assessments, steps,
-                new AttackScenarios.CredentialStuffingRun(attempts, attempts, plannedVictims, attempts.size()));
+                attackRun(new AttackScenarios.CredentialStuffingRun(attempts, attempts, plannedVictims, attempts.size())),
+                List.of());
         TrialReport report = BenignTrialReport.trial(trial, state, List.of(finished));
         return report.getRuns().getFirst();
+    }
+
+    private static AttackScenarios.AttackRun attackRun(AttackScenarios.CredentialStuffingRun cs) {
+        return new AttackScenarios.AttackRun(cs, InjectionScenario.planned(null),
+                new ReplayScenario.ReplayRun(List.of()),
+                new BusinessLogicScenario.BlRun(List.of(), List.of()));
     }
 
     private StepResult step(UUID requestId, String method, String route, Integer status) {

@@ -102,7 +102,8 @@ class ControlApiIntegrationTest {
         assertThat(page.get("items").size()).isEqualTo(1);
         assertThat(body(get("/trials?offset=1")).get("items").size()).isZero();
         assertThat(JSON.readValue(get("/scenarios").body(), String[].class))
-                .containsExactlyInAnyOrder("BOLA", "CREDENTIAL_STUFFING");
+                .containsExactlyInAnyOrder("BOLA", "CREDENTIAL_STUFFING", "REPLAY",
+                        "INJECTION", "BUSINESS_LOGIC");
         assertThat(get("/trials/" + id + "/report").statusCode()).isEqualTo(409);
         assertThat(send("POST", "/trials/" + id + "/cancel", null, "integration-token", "").statusCode())
                 .isEqualTo(202);
@@ -126,7 +127,7 @@ class ControlApiIntegrationTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"REPLAY", "INJECTION", "BUSINESS_LOGIC"})
+    @ValueSource(strings = {"PRIVILEGE_ESCALATION", "SSRF", "DESERIALIZATION"})
     void rejectsUnsupportedFamiliesWithoutCreatingATrial(String family) throws Exception {
         assertProblem(post(UUID.randomUUID(), "{\"families\":[\"" + family + "\"]}"), 400, "INVALID_REQUEST");
         assertProblem(post(UUID.randomUUID(), "{\"families\":[\"BOLA\",\"" + family + "\"]}"),

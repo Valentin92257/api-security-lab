@@ -8,7 +8,10 @@ import lab.contracts.detector.model.IncidentPage;
 import lab.contracts.json.ContractJsonCodec;
 import lab.contracts.runtime.model.RuntimeStatus;
 import lab.control.evaluation.BolaEvaluator;
+import lab.control.evaluation.BusinessLogicEvaluator;
 import lab.control.evaluation.CredentialStuffingEvaluator;
+import lab.control.evaluation.InjectionEvaluator;
+import lab.control.evaluation.ReplayEvaluator;
 import lab.control.fixture.FixtureGenerator;
 import lab.control.fixture.PreparedFixture;
 import lab.control.fixture.ShopFixtureManager;
@@ -60,7 +63,8 @@ class TrialExecutionTest {
         var fixtures = mock(ShopFixtureManager.class);
         var runner = mock(ScenarioRunner.class);
         var scenario = mock(BenignUserScenario.class);
-        var attacks = new AttackScenarios(mock(BolaScenario.class), mock(CredentialStuffingScenario.class));
+        var attacks = new AttackScenarios(mock(BolaScenario.class), mock(CredentialStuffingScenario.class),
+                mock(InjectionScenario.class), mock(ReplayScenario.class), mock(BusinessLogicScenario.class));
         var endpoints = mock(TrialEndpoints.class);
         var gateway = runtime();
         var shop = runtime();
@@ -115,7 +119,9 @@ class TrialExecutionTest {
 
         var execution = new TrialExecution(trials, steps, fixtures, runner, scenario, new BenignSessionGenerator(),
                 attacks, new BolaEvaluator(steps, codec), assessments,
-                new CredentialStuffingEvaluator(), endpoints, Duration.ofMinutes(1));
+                new CredentialStuffingEvaluator(),
+                new InjectionEvaluator(), new ReplayEvaluator(), new BusinessLogicEvaluator(),
+                endpoints, Duration.ofMinutes(1));
         try {
             execution.start(trial);
 

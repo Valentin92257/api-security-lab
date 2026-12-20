@@ -8,8 +8,12 @@ import lab.contracts.runtime.model.RunSetup;
 import lab.contracts.runtime.model.RuntimeStatus;
 import lab.control.evaluation.BolaAssessment;
 import lab.control.evaluation.BolaEvaluator;
+import lab.control.evaluation.BusinessLogicEvaluator;
 import lab.control.evaluation.CredentialStuffingEvaluator;
 import lab.control.evaluation.CsAssessment;
+import lab.control.evaluation.FamilyCase;
+import lab.control.evaluation.InjectionEvaluator;
+import lab.control.evaluation.ReplayEvaluator;
 import lab.control.fixture.PreparedFixture;
 import lab.control.fixture.ShopFixtureManager;
 import lab.control.fixture.ShopTarget;
@@ -46,6 +50,9 @@ public class TrialExecution {
     private final BolaEvaluator bolaEvaluator;
     private final BolaAssessmentRepository bolaAssessments;
     private final CredentialStuffingEvaluator csEvaluator;
+    private final InjectionEvaluator injectionEvaluator;
+    private final ReplayEvaluator replayEvaluator;
+    private final BusinessLogicEvaluator businessLogicEvaluator;
     private final TrialEndpoints endpoints;
     private final Duration runTimeout;
     private final ExecutorService executor = Executors.newSingleThreadExecutor(
@@ -56,6 +63,8 @@ public class TrialExecution {
                    ScenarioRunner runner, BenignUserScenario scenario, BenignSessionGenerator benignGenerator,
                    AttackScenarios attacks, BolaEvaluator bolaEvaluator, BolaAssessmentRepository bolaAssessments,
                    CredentialStuffingEvaluator csEvaluator,
+                   InjectionEvaluator injectionEvaluator, ReplayEvaluator replayEvaluator,
+                   BusinessLogicEvaluator businessLogicEvaluator,
                    TrialEndpoints endpoints,
                    @Value("${lab.runner.run-timeout:PT5M}") Duration runTimeout) {
         this.trials = trials;
@@ -68,6 +77,9 @@ public class TrialExecution {
         this.bolaEvaluator = bolaEvaluator;
         this.bolaAssessments = bolaAssessments;
         this.csEvaluator = csEvaluator;
+        this.injectionEvaluator = injectionEvaluator;
+        this.replayEvaluator = replayEvaluator;
+        this.businessLogicEvaluator = businessLogicEvaluator;
         this.endpoints = endpoints;
         this.runTimeout = runTimeout;
     }
@@ -249,7 +261,7 @@ public class TrialExecution {
         List<CsAssessment> cs = List.of();
         if (attackPlan.credentialStuffing() != null) {
             try {
-                cs = csEvaluator.assess(attackEvidence.get().validAttempts());
+                cs = csEvaluator.assess(attackEvidence.get().cs().validAttempts());
             } catch (RuntimeException failure) {
                 LOG.error("Не удалось оценить CS-кейсы прогона {}", runId, failure);
                 state = TrialState.INCONCLUSIVE;
@@ -257,14 +269,25 @@ public class TrialExecution {
             }
         }
 
+        List<FamilyCase> cases = List.of();
+        if (attackPlan.injection() != null || attackPlan.replay() != null
+                || attackPlan.businessLogic() != null) {
+            try {
+                cases = evaluateFamilies(trial.id(), runId, target, attackPlan, attackEvidence.get(), fixture);
+            } catch (RuntimeException failure) {
+                LOG.error("Не удалось оценить новые семейства прогона {}", runId, failure);
+                state = TrialState.INCONCLUSIVE;
+                error = error == null ? "Не удалось оценить кейсы attack-семейств" : error;
+            }
+        }
         return new FinishedRun(runId, target, state, evidence.get(), incidents, error, saved.size(), cleanupSafe,
-                bola, cs, saved, attackEvidence.get());
+                bola, cs, saved, attackEvidence.get(), cases);
     }
 
     private RunResult run(UUID trialId, UUID runId, GatewayTarget target, List<BenignSession> sessions,
                           AttackScenarios.Plan attackPlan,
                           AtomicReference<List<BenignUserScenario.SessionEvidence>> evidence,
-                          AtomicReference<AttackScenarios.CredentialStuffingRun> attackEvidence) {
+                          AtomicReference<AttackScenarios.AttackRun> attackEvidence) {
         checkCancellation(trialId);
         var handle = runner.start(trialId, runId, context -> {
             evidence.set(scenario.run(context, target, sessions));
@@ -292,6 +315,45 @@ public class TrialExecution {
         } finally {
             handles.remove(trialId, handle);
         }
+    }
+
+    /**
+     * Оценка INJECTION, REPLAY и BUSINESS_LOGIC по evidence сценариев и снимку
+     * бизнес-состояния БД, прочитанному после остановки отправок
+     * и подтверждённого завершения запросов Shop.
+     */
+    private List<FamilyCase> evaluateFamilies(UUID trialId, UUID runId, ShopTarget target,
+                                              AttackScenarios.Plan plan,
+                                              AttackScenarios.AttackRun attacks, PreparedFixture fixture) {
+        List<FamilyCase> result = new ArrayList<>();
+        if (plan.injection() != null) {
+            try {
+                result.addAll(injectionEvaluator.assess(plan.injection(), attacks.injection()));
+            } catch (RuntimeException failure) {
+                LOG.error("Не удалось оценить INJECTION-кейсы прогона {}", runId, failure);
+                throw failure;
+            }
+        }
+        if (plan.replay() != null) {
+            try {
+                var snapshot = fixtures.businessSnapshot(target, fixture.manifest().oracleBaseline());
+                result.addAll(replayEvaluator.assess(plan.replay(), attacks.replay(), snapshot));
+            } catch (RuntimeException failure) {
+                LOG.error("Не удалось оценить REPLAY-кейсы прогона {}", runId, failure);
+                throw failure;
+            }
+        }
+        if (plan.businessLogic() != null) {
+            try {
+                var snapshot = fixtures.businessSnapshot(target, fixture.manifest().oracleBaseline());
+                result.addAll(businessLogicEvaluator.assess(plan.businessLogic(), attacks.businessLogic(),
+                        snapshot, fixture.manifest()));
+            } catch (RuntimeException failure) {
+                LOG.error("Не удалось оценить BUSINESS_LOGIC-кейсы прогона {}", runId, failure);
+                throw failure;
+            }
+        }
+        return List.copyOf(result);
     }
 
     private List<Incident> finishAnalysis(UUID runId, UUID instanceId, int gatewaySequence, int shopSequence,
@@ -439,7 +501,8 @@ public class TrialExecution {
                        List<BenignUserScenario.SessionEvidence> sessions, List<Incident> incidents,
                        String error, int finished, boolean cleanupSafe,
                        List<BolaAssessment> bola, List<CsAssessment> cs,
-                       List<StepResult> steps, AttackScenarios.CredentialStuffingRun csAttempts) {
+                       List<StepResult> steps, AttackScenarios.AttackRun attacks,
+                       List<FamilyCase> familyCases) {
     }
 
     private static final class TrialCancelled extends RuntimeException {

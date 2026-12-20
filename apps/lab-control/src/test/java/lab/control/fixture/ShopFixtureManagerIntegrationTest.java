@@ -116,6 +116,66 @@ class ShopFixtureManagerIntegrationTest {
     }
 
     @Test
+    void businessSnapshotReportsOnlyNewOrdersCartItemsAndCouponCounters() {
+        FixtureManifest manifest = manager.generate(42, BASE_TIME);
+        manager.load(ShopTarget.VULNERABLE, manifest);
+        JdbcClient jdbc = connections.forTarget(ShopTarget.VULNERABLE).jdbc();
+        long baselineCoupon = manifest.oracleBaseline().coupons().getFirst().couponId();
+        long baselineUsedCount = jdbc.sql("SELECT used_count FROM coupons WHERE id = :couponId")
+                .param("couponId", baselineCoupon).query(Long.class).single();
+
+        lab.control.fixture.model.BusinessSnapshot before =
+                manager.businessSnapshot(ShopTarget.VULNERABLE, manifest.oracleBaseline());
+        assertThat(before.orders()).isEmpty();
+
+        long orderId = jdbc.sql("""
+                INSERT INTO orders (user_id, cart_id, cart_revision, subtotal, discount, total,
+                        coupon_id, created_at, idempotency_key_hash, request_fingerprint, response_body)
+                SELECT user_id, cart_id, cart_revision + 1, subtotal, discount, total,
+                        coupon_id, created_at, idempotency_key_hash, request_fingerprint, response_body
+                FROM orders
+                LIMIT 1
+                RETURNING id
+                """).query(Long.class).single();
+        long attackUserId = jdbc.sql("""
+                SELECT user_id FROM orders WHERE id = :orderId
+                """).param("orderId", orderId).query(Long.class).single();
+        long cartId = jdbc.sql("SELECT cart_id FROM orders WHERE id = :orderId")
+                .param("orderId", orderId).query(Long.class).single();
+        jdbc.sql("""
+                INSERT INTO order_items (order_id, product_id, quantity, unit_price)
+                VALUES (:orderId, 1, 2, 5_000)
+                """).param("orderId", orderId).update();
+        jdbc.sql("""
+                INSERT INTO cart_items (cart_id, product_id, quantity)
+                VALUES (:cartId, 1, 3)
+                ON CONFLICT (cart_id, product_id) DO UPDATE SET quantity = 3
+                """).param("cartId", cartId).update();
+        jdbc.sql("UPDATE coupons SET used_count = used_count + 1 WHERE id = :couponId")
+                .param("couponId", baselineCoupon).update();
+
+        lab.control.fixture.model.BusinessSnapshot snapshot =
+                manager.businessSnapshot(ShopTarget.VULNERABLE, manifest.oracleBaseline());
+
+        assertThat(snapshot.orders()).singleElement().satisfies(order -> {
+            assertThat(order.id()).isEqualTo(orderId);
+            assertThat(order.userId()).isEqualTo(attackUserId);
+            assertThat(order.cartId()).isEqualTo(cartId);
+            assertThat(order.items()).singleElement().satisfies(item -> {
+                assertThat(item.productId()).isEqualTo(1);
+                assertThat(item.quantity()).isEqualTo(2);
+                assertThat(item.unitPrice()).isEqualTo(5_000);
+            });
+        });
+        assertThat(snapshot.ordersOfUser(attackUserId)).hasSize(1);
+        assertThat(snapshot.ordersOfCartRevision(cartId,
+                snapshot.orders().getFirst().cartRevision())).hasSize(1);
+        assertThat(snapshot.cartItem(cartId, 1).quantity()).isEqualTo(3);
+        assertThat(snapshot.couponCounter(baselineCoupon).usedCount())
+                .isEqualTo(baselineUsedCount + 1);
+    }
+
+    @Test
     void resetsDatabaseCleanlyAndKeepsIdentitySequencesMonotonic() {
         manager.load(ShopTarget.PROTECTED, manager.generate(42, BASE_TIME));
         JdbcClient jdbc = connections.forTarget(ShopTarget.PROTECTED).jdbc();
