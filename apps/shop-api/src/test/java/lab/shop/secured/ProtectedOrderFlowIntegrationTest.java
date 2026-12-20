@@ -1,9 +1,14 @@
 package lab.shop.secured;
 
 import lab.shop.api.OrderFlowIntegrationTest;
+import lab.shop.application.model.NewOrder;
+import lab.shop.application.repository.CartRepository;
+import lab.shop.application.repository.OrderRepository;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import tools.jackson.databind.JsonNode;
 
 import java.net.http.HttpResponse;
@@ -16,9 +21,18 @@ import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.*;
 
 @ActiveProfiles("protected")
 class ProtectedOrderFlowIntegrationTest extends OrderFlowIntegrationTest {
+
+    @MockitoSpyBean
+    private OrderRepository orderRepository;
+
+    @MockitoSpyBean
+    private CartRepository cartRepository;
 
     @Override
     protected boolean isProtected() {
@@ -226,6 +240,48 @@ class ProtectedOrderFlowIntegrationTest extends OrderFlowIntegrationTest {
         assertThat(raceResponses.stream().filter(r -> r.statusCode() == 409).count()).isEqualTo(3);
 
         // 4. Независимый SQL-оракул check_business_invariants должен вернуть 0 нарушений
+        assertBusinessInvariantsHold(baselineJson);
+    }
+
+    @Test
+    @DisplayName("Protected (rollback): сбой при вставке заказа или очистке корзины откатывает списание купона и заказ")
+    void checkoutRollsBackCouponAndOrderOnCriticalStepFailure() throws Exception {
+        long couponId = insertCoupon("ROLLBACK10", 10, Instant.now().plusSeconds(3600), 1, 0);
+        String baselineJson = snapshotBaselineJson();
+
+        Account user = registerAndLogin();
+        assertThat(put("/cart/items/" + lampId, Map.of("quantity", 2), user.token()).statusCode()).isEqualTo(200);
+        assertThat(put("/cart/coupon", Map.of("code", "ROLLBACK10"), user.token()).statusCode()).isEqualTo(200);
+        String key = newKey();
+
+        // 1. Сбой при сохранении заказа после tryConsume купона -> полный откат в PostgreSQL
+        doThrow(new DataAccessResourceFailureException("Сбой сохранения заказа"))
+                .when(orderRepository).insert(any(NewOrder.class));
+        HttpResponse<String> insertFailed = checkout(user.token(), key, 2L, 2700L);
+        assertThat(insertFailed.statusCode()).isEqualTo(500);
+        assertCheckoutRolledBack(user, couponId);
+
+        // 2. Сбой сразу после очистки корзины -> полный откат списания купона, заказа и очистки корзины
+        reset(orderRepository);
+        doAnswer(invocation -> {
+            invocation.callRealMethod();
+            throw new DataAccessResourceFailureException("Сбой после очистки корзины");
+        }).when(cartRepository).clear(anyLong(), any(Instant.class));
+        HttpResponse<String> clearFailed = checkout(user.token(), key, 2L, 2700L);
+        assertThat(clearFailed.statusCode()).isEqualTo(500);
+        assertCheckoutRolledBack(user, couponId);
+
+        // 3. После восстановления повтор с тем же Idempotency-Key успешно оформляет ровно один заказ
+        reset(orderRepository, cartRepository);
+        HttpResponse<String> recovered = checkout(user.token(), key, 2L, 2700L);
+        assertThat(recovered.statusCode()).isEqualTo(201);
+        assertThat(recovered.headers().firstValue("Idempotency-Replayed")).contains("false");
+        assertThat(couponUsedCount(couponId)).isEqualTo(1L);
+        assertThat(ordersCountForUser(user.id())).isEqualTo(1);
+        assertBusinessInvariantsHold(baselineJson);
+    }
+
+    private void assertBusinessInvariantsHold(String baselineJson) {
         List<String> violations = adminJdbc.sql("""
                         SELECT invariant_id || ':' || entity || ':' || entity_id || ':' || details::text
                         FROM check_business_invariants(CAST(:baseline AS jsonb))
@@ -234,6 +290,22 @@ class ProtectedOrderFlowIntegrationTest extends OrderFlowIntegrationTest {
                 .query(String.class)
                 .list();
         assertThat(violations).isEmpty();
+    }
+
+    private void assertCheckoutRolledBack(Account user, long couponId) throws Exception {
+        assertThat(couponUsedCount(couponId)).isZero();
+        assertThat(ordersCountForUser(user.id())).isZero();
+        Integer orderItemsCount = jdbc.sql("SELECT count(*) FROM order_items")
+                .query(Integer.class)
+                .single();
+        assertThat(orderItemsCount).isZero();
+
+        JsonNode cart = json(get("/cart", user.token()));
+        assertThat(cart.get("revision").asLong()).isEqualTo(2L);
+        assertThat(cart.get("items").size()).isOne();
+        assertThat(cart.get("items").get(0).get("productId").asLong()).isEqualTo(lampId);
+        assertThat(cart.get("items").get(0).get("quantity").asInt()).isEqualTo(2);
+        assertThat(cart.get("coupon").get("code").asString()).isEqualTo("ROLLBACK10");
     }
 
     private String snapshotBaselineJson() {
