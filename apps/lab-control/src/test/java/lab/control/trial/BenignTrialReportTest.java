@@ -13,12 +13,14 @@ import lab.control.runner.*;
 import lab.control.runner.CredentialStuffingScenario.AttemptEvidence;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 
 import java.time.OffsetDateTime;
 import java.util.*;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.tuple;
 
 class BenignTrialReportTest {
     private static final OffsetDateTime NOW = OffsetDateTime.parse("2026-12-14T12:00:00Z");
@@ -469,52 +471,31 @@ class BenignTrialReportTest {
         });
     }
 
-    @Test
-    void mapsFamilyAttackAndBenignCasesToSeparateEpisodesWithDetection() {
-        UUID attackRequest = UUID.randomUUID();
-        UUID controlRequest = UUID.randomUUID();
-        RunReport report = pairedReport(attackRequest, controlRequest, "replay-01-control",
-                List.of(incident(attackRequest))).getRuns().getFirst();
+    @ParameterizedTest
+    @CsvSource({
+            "replay-01,         TRUE_POSITIVE,  DETECTED, CLEAN",
+            "replay-01-control, FALSE_POSITIVE, MISSED,   FALSE_POSITIVE"
+    })
+    void mapsIncidentToItsEpisode(String episode, IncidentAssessment.VerdictEnum verdict,
+                                  CaseResult.DetectionEnum attackDetection, CaseResult.DetectionEnum controlDetection) {
+        UUID attack = UUID.randomUUID();
+        UUID control = UUID.randomUUID();
+        UUID matched = episode.equals("replay-01") ? attack : control;
+        RunReport report = pairedReport(attack, control, "replay-01-control", List.of(incident(matched)))
+                .getRuns().getFirst();
 
-        assertThat(report.getIncidents()).singleElement().satisfies(incident -> {
-            assertThat(incident.getVerdict()).isEqualTo(IncidentAssessment.VerdictEnum.TRUE_POSITIVE);
-            assertThat(incident.getMatchedEpisodeIds()).containsExactly("replay-01");
+        assertThat(report.getIncidents()).singleElement().satisfies(item -> {
+            assertThat(item.getVerdict()).isEqualTo(verdict);
+            assertThat(item.getMatchedEpisodeIds()).containsExactly(episode);
         });
-        assertThat(report.getCases()).hasSize(2).allSatisfy(caseResult -> {
-            assertThat(caseResult.getFamily()).isEqualTo(CaseResult.FamilyEnum.REPLAY);
-        });
-        assertThat(report.getCases()).filteredOn(caseResult -> caseResult.getLabel() == CaseResult.LabelEnum.ATTACK)
-                .singleElement().satisfies(caseResult -> {
-                    assertThat(caseResult.getEpisodeId()).isEqualTo("replay-01");
-                    assertThat(caseResult.getDetection()).isEqualTo(CaseResult.DetectionEnum.DETECTED);
-                    assertThat(caseResult.getEffect()).isEqualTo(CaseResult.EffectEnum.EFFECT_OBSERVED);
-                    assertThat(caseResult.getRequestIds()).containsExactly(attackRequest);
-                });
-        assertThat(report.getCases()).filteredOn(caseResult -> caseResult.getLabel() == CaseResult.LabelEnum.BENIGN)
-                .singleElement().satisfies(caseResult -> {
-                    assertThat(caseResult.getEpisodeId()).isEqualTo("replay-01-control");
-                    assertThat(caseResult.getDetection()).isEqualTo(CaseResult.DetectionEnum.CLEAN);
-                    assertThat(caseResult.getRequestIds()).containsExactly(controlRequest);
-                });
-    }
-
-    @Test
-    void familyControlIncidentIsAFalsePositiveForTheControlEpisode() {
-        UUID attackRequest = UUID.randomUUID();
-        UUID controlRequest = UUID.randomUUID();
-        RunReport report = pairedReport(attackRequest, controlRequest, "replay-01-control",
-                List.of(incident(controlRequest))).getRuns().getFirst();
-
-        assertThat(report.getIncidents()).singleElement().satisfies(incident -> {
-            assertThat(incident.getVerdict()).isEqualTo(IncidentAssessment.VerdictEnum.FALSE_POSITIVE);
-            assertThat(incident.getMatchedEpisodeIds()).containsExactly("replay-01-control");
-        });
-        assertThat(report.getCases()).filteredOn(caseResult -> caseResult.getLabel() == CaseResult.LabelEnum.ATTACK)
-                .singleElement().satisfies(caseResult ->
-                        assertThat(caseResult.getDetection()).isEqualTo(CaseResult.DetectionEnum.MISSED));
-        assertThat(report.getCases()).filteredOn(caseResult -> caseResult.getLabel() == CaseResult.LabelEnum.BENIGN)
-                .singleElement().satisfies(caseResult ->
-                        assertThat(caseResult.getDetection()).isEqualTo(CaseResult.DetectionEnum.FALSE_POSITIVE));
+        assertThat(report.getCases()).allMatch(c -> c.getFamily() == CaseResult.FamilyEnum.REPLAY)
+                .extracting(CaseResult::getLabel, CaseResult::getEpisodeId, CaseResult::getDetection,
+                        CaseResult::getEffect, CaseResult::getRequestIds)
+                .containsExactlyInAnyOrder(
+                        tuple(CaseResult.LabelEnum.ATTACK, "replay-01", attackDetection,
+                                CaseResult.EffectEnum.EFFECT_OBSERVED, Set.of(attack)),
+                        tuple(CaseResult.LabelEnum.BENIGN, "replay-01-control", controlDetection,
+                                CaseResult.EffectEnum.EFFECT_NOT_OBSERVED, Set.of(control)));
     }
 
     @Test

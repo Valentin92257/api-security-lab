@@ -17,11 +17,12 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Flow;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -318,7 +319,10 @@ class BenignUserScenarioTest {
         var loginCalls = new AtomicInteger();
         var couponCalls = new AtomicInteger();
         var checkoutCalls = new AtomicInteger();
-        var readOrderId = new AtomicLong(101L);
+        var firstOrder = orderBody(101L, 3, 3000L);
+        var secondOrder = orderBody(102L, 4, 4000L);
+        var orders = Map.of("/api/v1/orders/101", firstOrder, "/api/v1/orders/102", secondOrder);
+        var readOrder = new AtomicReference<JsonNode>();
         when(client.<byte[]>sendAsync(any(), any())).thenAnswer(call -> {
             HttpRequest req = call.getArgument(0);
             String path = req.uri().getRawPath();
@@ -331,13 +335,9 @@ class BenignUserScenarioTest {
                 };
                 case "/api/v1/cart/coupon" -> couponCalls.incrementAndGet() == 1 ? 404 : 200;
                 case "/api/v1/orders" -> 201;
-                default -> {
-                    if (path.startsWith("/api/v1/orders/")) {
-                        readOrderId.set(Long.parseLong(path.substring("/api/v1/orders/".length())));
-                    }
-                    yield 200;
-                }
+                default -> 200;
             };
+            readOrder.set(orders.get(path));
             return CompletableFuture.completedFuture(httpResponse(status));
         });
         var cartRevision = new AtomicInteger();
@@ -356,12 +356,10 @@ class BenignUserScenarioTest {
                 return json.jsonMapper().createObjectNode().put("revision", rev).put("total", rev * 1000L);
             }
             if (route == ShopRoute.CHECKOUT && status == 201) {
-                int n = checkoutCalls.incrementAndGet();
-                return n <= 2 ? orderBody(101L, 3, 3000L) : orderBody(102L, 4, 4000L);
+                return checkoutCalls.incrementAndGet() <= 2 ? firstOrder : secondOrder;
             }
             if (route == ShopRoute.ORDER && status == 200) {
-                return readOrderId.get() == 102L
-                        ? orderBody(102L, 4, 4000L) : orderBody(101L, 3, 3000L);
+                return readOrder.get();
             }
             return json.jsonMapper().createObjectNode();
         });
