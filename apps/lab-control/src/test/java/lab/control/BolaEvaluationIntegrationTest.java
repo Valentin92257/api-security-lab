@@ -78,6 +78,7 @@ class BolaEvaluationIntegrationTest {
         runScenario(trialId, runId, target, manifest, false);
 
         var results = evaluator.evaluate(trialId, runId, target, manifest.bola());
+        assessments.save(trialId, runId, target, results);
 
         assertThat(new BolaAssessmentRepository(jdbc, codec).findByRun(trialId, runId, target))
                 .containsExactlyElementsOf(results);
@@ -118,6 +119,7 @@ class BolaEvaluationIntegrationTest {
         runScenario(trialId, runId, GatewayTarget.PROTECTED, manifest, true);
 
         var results = evaluator.evaluate(trialId, runId, GatewayTarget.PROTECTED, manifest.bola());
+        assessments.save(trialId, runId, GatewayTarget.PROTECTED, results);
 
         assertThat(results).filteredOn(result -> result.kind() == BolaAssessment.CaseKind.OWN_ORDER)
                 .singleElement().satisfies(result -> {
@@ -138,7 +140,8 @@ class BolaEvaluationIntegrationTest {
                 BolaAssessment.Effect.INCONCLUSIVE, null, "Existing result", null);
         assessments.save(trialId, runId, GatewayTarget.PROTECTED, List.of(existing));
 
-        assertThatThrownBy(() -> evaluator.evaluate(trialId, runId, GatewayTarget.PROTECTED, baseline))
+        var results = evaluator.evaluate(trialId, runId, GatewayTarget.PROTECTED, baseline);
+        assertThatThrownBy(() -> assessments.save(trialId, runId, GatewayTarget.PROTECTED, results))
                 .isInstanceOf(DataIntegrityViolationException.class);
 
         assertThat(assessments.findByRun(trialId, runId, GatewayTarget.PROTECTED)).containsExactly(existing);

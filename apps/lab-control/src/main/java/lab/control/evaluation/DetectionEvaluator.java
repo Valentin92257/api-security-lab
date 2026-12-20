@@ -94,9 +94,8 @@ public final class DetectionEvaluator {
 
     private static IncidentAssessment assess(Incident incident, Map<UUID, Episode> requests, Set<UUID> observed) {
         Set<String> matched = new LinkedHashSet<>();
-        boolean attack = false;
+        Set<String> attackFamilies = new LinkedHashSet<>();
         boolean unknown = false;
-        boolean familyMatches = false;
         for (UUID id : incident.getRequestIds()) {
             Episode episode = requests.get(id);
             if (episode == null || !observed.contains(id)) {
@@ -105,18 +104,18 @@ public final class DetectionEvaluator {
             }
             matched.add(episode.id());
             if (episode.label() == LabelEnum.ATTACK) {
-                attack = true;
-                familyMatches |= incident.getFamily() != null && incident.getFamily().name().equals(episode.family().name());
+                attackFamilies.add(episode.family().name());
             }
         }
         if (unknown) {
             return new IncidentAssessment(incident, VerdictEnum.UNASSESSED, matched,
                     "Часть запросов инцидента не удалось сопоставить с наблюдаемыми действиями");
         }
-        if (attack) {
+        if (!attackFamilies.isEmpty()) {
             String reason = "Инцидент связан с проверяемой попыткой атаки";
-            if (incident.getFamily() != null && !familyMatches) {
-                reason += ", семейство определено неверно";
+            if (incident.getFamily() != null && !attackFamilies.contains(incident.getFamily().name())) {
+                reason += ". Ошибка классификации: семейство определено неверно, Detector указал "
+                        + incident.getFamily().name() + ", подтверждены " + String.join(", ", attackFamilies);
             }
             return new IncidentAssessment(incident, VerdictEnum.TRUE_POSITIVE, matched, reason);
         }

@@ -228,7 +228,7 @@ class RequestLoggingTest {
 
     @TestConfiguration(proxyBeanMethods = false)
     @RestController
-    static class ProbeController {
+    static final class ProbeController {
         @PostMapping("/api/v1/probe")
         ResponseEntity<String> probe(@RequestBody byte[] body) {
             return ResponseEntity.status(201).body("ok");

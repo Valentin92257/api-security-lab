@@ -41,6 +41,7 @@ import java.util.concurrent.ConcurrentHashMap;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.when;
 
 @ActiveProfiles("protected")
@@ -186,7 +187,7 @@ class DetectorLogDeliveryTest {
         prepareAndOpen(runId);
 
         // 1. Неаутентифицированный login -> 401; пароль не должен попасть в запись, req_hash считается по телу.
-        when(authService.login(any(LoginRequest.class)))
+        when(authService.login(any(LoginRequest.class), anyString(), any()))
                 .thenThrow(new UnauthorizedException("Неверный логин или пароль"));
         UUID loginRequestId = UUID.randomUUID();
         String loginBody = "{\"login\":\"alice\",\"password\":\"super-secret-password\"}";
@@ -199,7 +200,9 @@ class DetectorLogDeliveryTest {
                 HttpResponse.BodyHandlers.ofString());
         assertThat(loginResponse.statusCode()).isEqualTo(401);
 
-        // 2. Аутентифицированный GET /orders/{orderId} с секретами в query и User-Agent -> 200.
+        // 2. Аутентифицированный GET /orders/{orderId} с секретами в query и User-Agent:
+        // в protected неизвестные query отклоняются с 400, в vulnerable возвращается 200; секреты маскируются в обоих режимах.
+        int expectedOrderStatus = mode() == RunSetup.ModeEnum.PROTECTED ? 400 : 200;
         long userId = 7L;
         long orderId = 50L;
         String userJwt = jwtService.issue(userId);
@@ -213,7 +216,7 @@ class DetectorLogDeliveryTest {
                         .GET()
                         .build(),
                 HttpResponse.BodyHandlers.ofString());
-        assertThat(orderResponse.statusCode()).isEqualTo(200);
+        assertThat(orderResponse.statusCode()).isEqualTo(expectedOrderStatus);
 
         // 3. Необработанное исключение -> 500; секрет из текста исключения не утекает.
         when(orderService.getOrder(999L)).thenThrow(new IllegalStateException("internal-db-secret"));
@@ -259,7 +262,7 @@ class DetectorLogDeliveryTest {
         assertThat(orderLog.getMethod()).isEqualTo("GET");
         assertThat(orderLog.getPath()).isEqualTo("/api/v1/orders/50?password=***&token=***");
         assertThat(orderLog.getRoute()).isEqualTo("/api/v1/orders/{orderId}");
-        assertThat(orderLog.getStatus()).isEqualTo(200);
+        assertThat(orderLog.getStatus()).isEqualTo(expectedOrderStatus);
         assertThat(orderLog.getBytes()).isEqualTo(orderResponse.body().getBytes(StandardCharsets.UTF_8).length);
         assertThat(orderLog.getUserAgent()).doesNotContain("ua-secret-token").contains("***");
         assertThat(orderLog.getReqHash()).isNotNull().hasSize(64);

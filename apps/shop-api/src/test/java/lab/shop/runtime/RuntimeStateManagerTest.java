@@ -16,6 +16,7 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -25,6 +26,31 @@ class RuntimeStateManagerTest {
     private static final Instant T0 = Instant.parse("2026-01-01T10:00:00Z");
     private static final Instant BUSINESS_BASE = Instant.parse("2026-05-01T12:00:00Z");
     private static final Instant DEADLINE = Instant.parse("2026-05-01T13:00:00Z");
+
+    @Test
+    @DisplayName("Listener создания прогона вызывается только при первом prepare")
+    void runLifecycleListenerCalledOnlyOnCreatedRun() {
+        AtomicInteger prepared = new AtomicInteger();
+        AtomicReference<UUID> preparedRunId = new AtomicReference<>();
+        RunLifecycleListener listener = runId -> {
+            prepared.incrementAndGet();
+            preparedRunId.set(runId);
+        };
+        RuntimeStateManager manager = createManager(
+                ShopMode.PROTECTED, false, Duration.ofSeconds(2), new BusinessClock(Clock.fixed(T0, ZoneOffset.UTC)));
+        manager.addRunLifecycleListener(listener);
+        UUID runId = UUID.randomUUID();
+        RuntimeStateManager.RunContext context = runContext(ShopMode.PROTECTED);
+
+        RuntimeStateManager.PrepareResult created = manager.prepare(runId, context);
+        assertThat(created.created()).isTrue();
+        assertThat(prepared).hasValue(1);
+        assertThat(preparedRunId).hasValue(runId);
+
+        RuntimeStateManager.PrepareResult replayed = manager.prepare(runId, context);
+        assertThat(replayed.created()).isFalse();
+        assertThat(prepared).hasValue(1);
+    }
 
     @Test
     @DisplayName("Выполняет полный жизненный цикл PREPARED -> OPEN -> CLOSED и обновляет BusinessClock")

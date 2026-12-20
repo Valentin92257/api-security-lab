@@ -18,6 +18,7 @@ import lab.control.evaluation.DetectionEvaluator;
 import lab.control.evaluation.DetectionEvaluator.Analysis;
 import lab.control.evaluation.DetectionEvaluator.Episode;
 import lab.control.fixture.ShopTarget;
+import lab.control.runner.BenignSession;
 import lab.control.runner.BenignUserScenario.SessionEvidence;
 import lab.control.runner.GatewayTarget;
 import lab.control.runner.StepOutcome;
@@ -33,6 +34,8 @@ class ReportAssemblerTest {
     private final UUID run = UUID.randomUUID();
     private final UUID request = UUID.randomUUID();
     private final StepResult step = step(request, 401);
+    private static final AttackScenarios.CredentialStuffingRun NO_CAMPAIGN =
+            new AttackScenarios.CredentialStuffingRun(List.of(), List.of(), List.of(), 0);
 
     @ParameterizedTest
     @CsvSource(nullValues = "UNAVAILABLE", value = {
@@ -66,7 +69,7 @@ class ReportAssemblerTest {
                 : new GatewayDecisionMapper.Snapshot(Map.of(request, decision), null);
         var state = !snapshot.complete() || analysis == null ? TrialState.INCONCLUSIVE : TrialState.COMPLETED;
         var result = new TrialExecution.FinishedRun(run, ShopTarget.PROTECTED, state, List.of(),
-                snapshot, analysis, snapshot.error(), 1, true);
+                snapshot, analysis, snapshot.error(), 1, true, List.of(), List.of(), episode.steps(), NO_CAMPAIGN);
         var report = ReportAssembler.run(result, List.of(check));
         assertThat(report.getCases().getFirst().getEffect()).isEqualTo(effect);
         assertThat(report.getCases().getFirst().getGatewayDecision())
@@ -84,12 +87,14 @@ class ReportAssemblerTest {
 
     @Test
     void aCompleteNonSuccessfulHttpResponseCanStillBeClean() {
-        var session = new SessionEvidence("192.0.2.1", "private-login", 1, List.of(step));
+        var session = new SessionEvidence(BenignSession.CUSTOM_PROFILE, "BOLA",
+                "192.0.2.1", "private-login", 1, List.of(step), false, false);
         var trialSnapshot = new TrialSnapshot(trial, List.of("BOLA"), 42, null, "RUNNING",
                 OffsetDateTime.now(), 1, 1, false, null);
         var result = new TrialExecution.FinishedRun(run, ShopTarget.PROTECTED, TrialState.INCONCLUSIVE,
                 List.of(session), GatewayDecisionMapper.Snapshot.unavailable("unavailable"),
-                new Analysis(List.of(), Set.of(request)), null, 1, true);
+                new Analysis(List.of(), Set.of(request)), null, 1, true, List.of(), List.of(),
+                session.steps(), NO_CAMPAIGN);
         var report = BenignTrialReport.trial(trialSnapshot, TrialState.INCONCLUSIVE, List.of(result));
         var check = report.getRuns().getFirst().getCases().getFirst();
         assertThat(check.getEffect()).isEqualTo(EffectEnum.INCONCLUSIVE);
@@ -106,7 +111,8 @@ class ReportAssemblerTest {
         var analysis = new Analysis(List.of(incident), Set.of(request));
         assertThat(analysis.coversResponses(episode.steps())).isFalse();
         var result = new TrialExecution.FinishedRun(run, ShopTarget.PROTECTED, TrialState.INCONCLUSIVE, List.of(),
-                GatewayDecisionMapper.Snapshot.unavailable("missing"), analysis, null, 2, true);
+                GatewayDecisionMapper.Snapshot.unavailable("missing"), analysis, null, 2, true,
+                List.of(), List.of(), episode.steps(), NO_CAMPAIGN);
         var report = ReportAssembler.run(result, List.of(
                 new ReportAssembler.Check("one", episode, Set.of(request), EffectEnum.INCONCLUSIVE, "Unknown"),
                 new ReportAssembler.Check("two", episode, Set.of(second), EffectEnum.EFFECT_OBSERVED, "Confirmed")));

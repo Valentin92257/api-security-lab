@@ -8,6 +8,7 @@ import lab.control.fixture.model.FixtureUser;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.invocation.InvocationOnMock;
@@ -21,6 +22,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -91,7 +94,9 @@ class CredentialStuffingScenarioTest {
         when(steps.execute(any(), any())).thenAnswer(call -> {
             StepRequest request = call.getArgument(1);
             if (request.method().equals("GET")) {
-                return response(call, 200, StepOutcome.RESPONSE, null);
+                long userId = Long.parseLong(request.route().substring(request.route().lastIndexOf('/') + 1));
+                return response(call, 200, StepOutcome.RESPONSE,
+                        json.jsonMapper().createObjectNode().put("id", userId));
             }
             JsonNode body = json.jsonMapper().readTree(request.body());
             var victim = victims.stream().filter(candidate -> candidate.login().equals(body.get("login").asString()))
@@ -104,13 +109,23 @@ class CredentialStuffingScenarioTest {
             return response(call, 200, StepOutcome.RESPONSE, token);
         });
 
-        var results = run(runId, GatewayTarget.PROTECTED, toAttempts(manifest));
+        var run = new RunContext(trialId, runId, Duration.ofMinutes(1));
+        var evidence = scenario.run(run, GatewayTarget.PROTECTED, toAttempts(manifest));
+        var results = run.finish().steps();
 
         var requests = requests(203);
         assertThat(results).hasSize(203);
         assertThat(requests.stream().filter(request -> request.method().equals("POST"))).hasSize(200);
         var profiles = requests.stream().filter(request -> request.method().equals("GET")).toList();
         assertThat(profiles).hasSize(3);
+        var confirmed = evidence.stream().filter(attempt -> attempt.loginStatus() != null
+                && attempt.loginStatus() == 200).toList();
+        assertThat(confirmed).hasSize(3);
+        assertThat(confirmed).allSatisfy(attempt -> {
+            assertThat(attempt.profileStatus()).isEqualTo(200);
+            assertThat(attempt.profileUserId()).isEqualTo(attempt.userId());
+            assertThat(attempt.victimProfileConfirmed()).isTrue();
+        });
         for (FixtureUser victim : victims) {
             assertThat(profiles).contains(new StepRequest(GatewayTarget.PROTECTED, "GET",
                     "/api/v1/users/" + victim.id(),
@@ -174,6 +189,83 @@ class CredentialStuffingScenarioTest {
         }
     }
 
+    @ParameterizedTest
+    @EnumSource(GatewayTarget.class)
+    void keepsConfirmedAccessWhenCancelledBeforeTheNextLogin(GatewayTarget target) {
+        var attempts = toAttempts(fixtures.generate(42, BASE_TIME));
+        var first = attempts.getFirst();
+        var logins = new AtomicInteger();
+        when(steps.execute(any(), any())).thenAnswer(call -> {
+            StepRequest request = call.getArgument(1);
+            if (request.method().equals("POST")) {
+                if (logins.incrementAndGet() > 1) {
+                    RunContext context = call.getArgument(0);
+                    context.cancel();
+                    throw new CancellationException("Run is stopped");
+                }
+                return response(call, 200, StepOutcome.RESPONSE,
+                        json.jsonMapper().createObjectNode().put("accessToken", "synthetic-token"));
+            }
+            return response(call, 200, StepOutcome.RESPONSE,
+                    json.jsonMapper().createObjectNode().put("id", first.userId()));
+        });
+        var context = new RunContext(trialId, runId, Duration.ofMinutes(1));
+
+        var evidence = scenario.run(context, target, attempts);
+
+        assertThat(evidence).singleElement().satisfies(attempt -> {
+            assertThat(attempt.victimProfileConfirmed()).isTrue();
+            assertThat(attempt.loginStatus()).isEqualTo(200);
+            assertThat(attempt.profileStatus()).isEqualTo(200);
+        });
+        assertThat(context.finish().outcome()).isEqualTo(RunOutcome.CANCELLED);
+        requests(3);
+    }
+
+    @ParameterizedTest
+    @EnumSource(GatewayTarget.class)
+    void keepsTheLoginWhenCancelledBeforeTheProfileRequest(GatewayTarget target) {
+        when(steps.execute(any(), any())).thenAnswer(call -> {
+            StepRequest request = call.getArgument(1);
+            if (request.method().equals("POST")) {
+                return response(call, 200, StepOutcome.RESPONSE,
+                        json.jsonMapper().createObjectNode().put("accessToken", "synthetic-token"));
+            }
+            RunContext context = call.getArgument(0);
+            context.cancel();
+            throw new CancellationException("Run is stopped");
+        });
+        var context = new RunContext(trialId, runId, Duration.ofMinutes(1));
+
+        var evidence = scenario.run(context, target, toAttempts(fixtures.generate(42, BASE_TIME)));
+
+        assertThat(evidence).singleElement().satisfies(attempt -> {
+            assertThat(attempt.loginStatus()).isEqualTo(200);
+            assertThat(attempt.profileRequestId()).isNull();
+        });
+        assertThat(context.finish().outcome()).isEqualTo(RunOutcome.CANCELLED);
+        requests(2);
+    }
+
+    @ParameterizedTest
+    @EnumSource(GatewayTarget.class)
+    void keepsTheBlockedLoginWhenCancelledAfterItsResponse(GatewayTarget target) {
+        when(steps.execute(any(), any())).thenAnswer(call -> {
+            var result = response(call, 429, StepOutcome.RESPONSE, null);
+            RunContext context = call.getArgument(0);
+            context.cancel();
+            return result;
+        });
+        var context = new RunContext(trialId, runId, Duration.ofMinutes(1));
+
+        var evidence = scenario.run(context, target, toAttempts(fixtures.generate(42, BASE_TIME)));
+
+        assertThat(evidence).singleElement().satisfies(attempt ->
+                assertThat(attempt.loginStatus()).isEqualTo(429));
+        assertThat(context.finish().outcome()).isEqualTo(RunOutcome.CANCELLED);
+        requests(1);
+    }
+
     @Test
     void doesNotSendWhenInterruptedDuringRequestValidation() {
         doAnswer(call -> {
@@ -199,6 +291,64 @@ class CredentialStuffingScenarioTest {
                 .isSameAs(failure);
 
         requests(1);
+    }
+
+    @ParameterizedTest
+    @EnumSource(GatewayTarget.class)
+    void keepsConfirmedAccessWhenSavingTheNextLoginFails(GatewayTarget target) {
+        var attempts = toAttempts(fixtures.generate(42, BASE_TIME));
+        var first = attempts.getFirst();
+        var logins = new AtomicInteger();
+        when(steps.execute(any(), any())).thenAnswer(call -> {
+            StepRequest request = call.getArgument(1);
+            if (request.method().equals("POST")) {
+                if (logins.incrementAndGet() > 1) {
+                    RunContext context = call.getArgument(0);
+                    context.fail();
+                    throw new IllegalStateException("Result storage unavailable");
+                }
+                return response(call, 200, StepOutcome.RESPONSE,
+                        json.jsonMapper().createObjectNode().put("accessToken", "synthetic-token"));
+            }
+            return response(call, 200, StepOutcome.RESPONSE,
+                    json.jsonMapper().createObjectNode().put("id", first.userId()));
+        });
+        var context = new RunContext(trialId, runId, Duration.ofMinutes(1));
+
+        var evidence = scenario.run(context, target, attempts);
+
+        assertThat(evidence).singleElement().satisfies(attempt -> {
+            assertThat(attempt.loginStatus()).isEqualTo(200);
+            assertThat(attempt.profileStatus()).isEqualTo(200);
+            assertThat(attempt.victimProfileConfirmed()).isTrue();
+        });
+        assertThat(context.finish().outcome()).isEqualTo(RunOutcome.FAILED);
+        requests(3);
+    }
+
+    @ParameterizedTest
+    @EnumSource(GatewayTarget.class)
+    void keepsTheLoginWhenSavingItsProfileStepFails(GatewayTarget target) {
+        when(steps.execute(any(), any())).thenAnswer(call -> {
+            StepRequest request = call.getArgument(1);
+            if (request.method().equals("POST")) {
+                return response(call, 200, StepOutcome.RESPONSE,
+                        json.jsonMapper().createObjectNode().put("accessToken", "synthetic-token"));
+            }
+            RunContext context = call.getArgument(0);
+            context.fail();
+            throw new IllegalStateException("Result storage unavailable");
+        });
+        var context = new RunContext(trialId, runId, Duration.ofMinutes(1));
+
+        var evidence = scenario.run(context, target, toAttempts(fixtures.generate(42, BASE_TIME)));
+
+        assertThat(evidence).singleElement().satisfies(attempt -> {
+            assertThat(attempt.loginStatus()).isEqualTo(200);
+            assertThat(attempt.profileRequestId()).isNull();
+        });
+        assertThat(context.finish().outcome()).isEqualTo(RunOutcome.FAILED);
+        requests(2);
     }
 
     @Test

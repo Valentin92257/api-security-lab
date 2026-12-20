@@ -1,54 +1,40 @@
 package lab.control.trial;
 
-import java.time.Duration;
-import java.time.Instant;
-import java.time.OffsetDateTime;
-import java.time.ZoneOffset;
-import java.util.ArrayList;
-import java.util.HashSet;
-import java.util.List;
-import java.util.Map;
-import java.util.Objects;
-import java.util.Set;
-import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
-import java.util.concurrent.atomic.AtomicReference;
-
 import jakarta.annotation.PreDestroy;
 import lab.contracts.detector.model.AnalysisStatus;
 import lab.contracts.detector.model.FinishAnalysisRequest;
 import lab.contracts.detector.model.Incident;
 import lab.contracts.runtime.model.RunSetup;
 import lab.contracts.runtime.model.RuntimeStatus;
+import lab.control.evaluation.BolaAssessment;
+import lab.control.evaluation.BolaEvaluator;
+import lab.control.evaluation.CredentialStuffingEvaluator;
+import lab.control.evaluation.CsAssessment;
 import lab.control.evaluation.DetectionEvaluator.Analysis;
 import lab.control.fixture.PreparedFixture;
 import lab.control.fixture.ShopFixtureManager;
 import lab.control.fixture.ShopTarget;
-import lab.control.fixture.model.FixtureProduct;
-import lab.control.fixture.model.FixtureUserRole;
+import lab.control.result.BolaAssessmentRepository;
 import lab.control.result.StepResultRepository;
-import lab.control.runner.BenignSession;
-import lab.control.runner.BenignUserScenario;
-import lab.control.runner.GatewayTarget;
-import lab.control.runner.RunHandle;
-import lab.control.runner.RunOutcome;
-import lab.control.runner.RunResult;
-import lab.control.runner.ScenarioRunner;
-import lab.control.runner.StepResult;
+import lab.control.runner.*;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
+import java.time.Duration;
+import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicReference;
+
 @Component
 public class TrialExecution {
     private static final Logger LOG = LoggerFactory.getLogger(TrialExecution.class);
     private static final Duration FINALIZATION_TIMEOUT = Duration.ofSeconds(30);
+    private static final int DEFAULT_BENIGN_STEP_BUDGET = 120;
     private static final List<ShopTarget> TARGETS = List.of(ShopTarget.VULNERABLE, ShopTarget.PROTECTED);
 
     private final TrialRepository trials;
@@ -56,6 +42,11 @@ public class TrialExecution {
     private final ShopFixtureManager fixtures;
     private final ScenarioRunner runner;
     private final BenignUserScenario scenario;
+    private final BenignSessionGenerator benignGenerator;
+    private final AttackScenarios attacks;
+    private final BolaEvaluator bolaEvaluator;
+    private final BolaAssessmentRepository bolaAssessments;
+    private final CredentialStuffingEvaluator csEvaluator;
     private final TrialEndpoints endpoints;
     private final Duration runTimeout;
     private final ExecutorService executor = Executors.newSingleThreadExecutor(
@@ -63,13 +54,21 @@ public class TrialExecution {
     private final Map<UUID, RunHandle> handles = new ConcurrentHashMap<>();
 
     TrialExecution(TrialRepository trials, StepResultRepository steps, ShopFixtureManager fixtures,
-                   ScenarioRunner runner, BenignUserScenario scenario, TrialEndpoints endpoints,
+                   ScenarioRunner runner, BenignUserScenario scenario, BenignSessionGenerator benignGenerator,
+                   AttackScenarios attacks, BolaEvaluator bolaEvaluator, BolaAssessmentRepository bolaAssessments,
+                   CredentialStuffingEvaluator csEvaluator,
+                   TrialEndpoints endpoints,
                    @Value("${lab.runner.run-timeout:PT5M}") Duration runTimeout) {
         this.trials = trials;
         this.steps = steps;
         this.fixtures = fixtures;
         this.runner = runner;
         this.scenario = scenario;
+        this.benignGenerator = benignGenerator;
+        this.attacks = attacks;
+        this.bolaEvaluator = bolaEvaluator;
+        this.bolaAssessments = bolaAssessments;
+        this.csEvaluator = csEvaluator;
         this.endpoints = endpoints;
         this.runTimeout = runTimeout;
     }
@@ -94,12 +93,22 @@ public class TrialExecution {
             checkCancellation(trial.id());
             endpoints.requireCredentials();
             var fixture = fixtures.prepare(fixtures.generate(trial.seed(), trial.createdAt().toInstant()));
-            var sessions = sessions(trial.families().size(), fixture);
-            long planned = sessions.stream().mapToLong(session -> session.actions().size()).sum() * TARGETS.size();
+            var attackPlan = attacks.plan(trial.families(), fixture.manifest());
+            long remainingSteps = RunContext.maxSteps() - attackPlan.plannedSteps();
+            int benignBudget = (int) Math.min(remainingSteps, DEFAULT_BENIGN_STEP_BUDGET);
+            if (benignBudget < BenignSessionGenerator.MIN_STEP_BUDGET) {
+                throw new IllegalArgumentException("План прогона превышает бюджет шагов");
+            }
+            var sessions = benignGenerator.generate(fixture.manifest(), trial.families(), trial.seed(), benignBudget);
+            long benignSteps = sessions.stream().mapToLong(session -> session.actions().size()).sum();
+            if (benignSteps + attackPlan.plannedSteps() > RunContext.maxSteps()) {
+                throw new IllegalArgumentException("План прогона превышает бюджет шагов");
+            }
+            long planned = (benignSteps + attackPlan.plannedSteps()) * TARGETS.size();
             long finished = 0;
             for (ShopTarget target : TARGETS) {
                 checkCancellation(trial.id());
-                var run = executeRun(trial, target, fixture, sessions, planned, finished);
+                var run = executeRun(trial, target, fixture, sessions, attackPlan, planned, finished);
                 reports.add(run);
                 finished += run.finished();
                 trials.progress(trial.id(), TrialState.FINALIZING, planned, finished);
@@ -130,7 +139,8 @@ public class TrialExecution {
     }
 
     private FinishedRun executeRun(TrialSnapshot trial, ShopTarget target, PreparedFixture fixture,
-                                   List<BenignSession> sessions, long planned, long finished) {
+                                   List<BenignSession> sessions, AttackScenarios.Plan attackPlan,
+                                   long planned, long finished) {
         UUID runId = UUID.randomUUID();
         var gateway = new RunRuntime(endpoints.gateway(runId));
         var shop = new RunRuntime(endpoints.shop(target, runId));
@@ -138,6 +148,7 @@ public class TrialExecution {
         var setup = new RunSetup(RunSetup.ModeEnum.valueOf(target.name()),
                 utc(fixture.manifest().businessTimeBase()), utc(Instant.now().plus(runTimeout).plus(FINALIZATION_TIMEOUT)));
         var evidence = new AtomicReference<List<BenignUserScenario.SessionEvidence>>(List.of());
+        var attackEvidence = new AtomicReference<>(AttackScenarios.planned(attackPlan));
         TrialState state = TrialState.COMPLETED;
         String error = null;
         UUID detectorInstance = null;
@@ -157,7 +168,7 @@ public class TrialExecution {
             shop.open();
             gateway.open();
             trials.progress(trial.id(), TrialState.RUNNING, planned, finished);
-            RunResult result = run(trial.id(), runId, gatewayTarget, sessions, evidence);
+            RunResult result = run(trial.id(), runId, gatewayTarget, sessions, attackPlan, evidence, attackEvidence);
             if (result.outcome() == RunOutcome.CANCELLED || trials.cancellationRequested(trial.id())) {
                 state = TrialState.CANCELLED;
             } else if (result.outcome() != RunOutcome.COMPLETED || result.startedSteps() != result.steps().size()) {
@@ -244,13 +255,42 @@ public class TrialExecution {
             }
         }
 
-        return new FinishedRun(runId, target, state, evidence.get(), decisions, analysis, error, saved.size(), cleanupSafe);
+        List<BolaAssessment> bola = List.of();
+        if (attackPlan.bola() != null) {
+            try {
+                bola = bolaEvaluator.evaluate(trial.id(), runId, gatewayTarget, fixture.manifest().bola());
+                bolaAssessments.save(trial.id(), runId, gatewayTarget, bola);
+            } catch (RuntimeException failure) {
+                LOG.error("Не удалось оценить или сохранить BOLA-кейсы прогона {}", runId, failure);
+                state = TrialState.INCONCLUSIVE;
+                error = error == null ? "Не удалось оценить или сохранить BOLA-кейсы" : error;
+            }
+        }
+
+        List<CsAssessment> cs = List.of();
+        if (attackPlan.credentialStuffing() != null) {
+            try {
+                cs = csEvaluator.assess(attackEvidence.get().validAttempts());
+            } catch (RuntimeException failure) {
+                LOG.error("Не удалось оценить CS-кейсы прогона {}", runId, failure);
+                state = TrialState.INCONCLUSIVE;
+                error = error == null ? "Не удалось оценить CS-кейсы" : error;
+            }
+        }
+
+        return new FinishedRun(runId, target, state, evidence.get(), decisions, analysis, error, saved.size(), cleanupSafe,
+                bola, cs, saved, attackEvidence.get());
     }
 
     private RunResult run(UUID trialId, UUID runId, GatewayTarget target, List<BenignSession> sessions,
-                          AtomicReference<List<BenignUserScenario.SessionEvidence>> evidence) {
+                          AttackScenarios.Plan attackPlan,
+                          AtomicReference<List<BenignUserScenario.SessionEvidence>> evidence,
+                          AtomicReference<AttackScenarios.CredentialStuffingRun> attackEvidence) {
         checkCancellation(trialId);
-        var handle = runner.start(trialId, runId, context -> evidence.set(scenario.run(context, target, sessions)));
+        var handle = runner.start(trialId, runId, context -> {
+            evidence.set(scenario.run(context, target, sessions));
+            attackEvidence.set(attacks.run(context, target, attackPlan));
+        });
         handles.put(trialId, handle);
         try {
             try {
@@ -332,18 +372,9 @@ public class TrialExecution {
         }
     }
 
-    private static List<BenignSession> sessions(int count, PreparedFixture fixture) {
-        var user = fixture.manifest().usersByRole(FixtureUserRole.EMPTY_CART_USER).getFirst();
-        var product = fixture.manifest().products().stream().filter(FixtureProduct::published).findFirst().orElseThrow();
-        List<BenignSession> plan = new ArrayList<>(count);
-        for (int i = 0; i < count; i++) {
-            plan.add(BenignSession.shopper("198.51.100." + (i + 1), user.login(), user.password(), "", product.id(), 1));
-        }
-        return List.copyOf(plan);
-    }
-
     private static boolean successful(List<BenignSession> sessions, List<BenignUserScenario.SessionEvidence> evidence) {
-        return sessions.size() == evidence.size() && evidence.stream().allMatch(BenignTrialReport::successful);
+        return sessions.size() == evidence.size()
+                && evidence.stream().allMatch(BenignUserScenario.SessionEvidence::isSuccessful);
     }
 
     private static OffsetDateTime utc(Instant instant) {
@@ -449,7 +480,9 @@ public class TrialExecution {
 
     record FinishedRun(UUID id, ShopTarget target, TrialState state,
                        List<BenignUserScenario.SessionEvidence> sessions, GatewayDecisionMapper.Snapshot decisions,
-                       Analysis analysis, String error, int finished, boolean cleanupSafe) {
+                       Analysis analysis, String error, int finished, boolean cleanupSafe,
+                       List<BolaAssessment> bola, List<CsAssessment> cs,
+                       List<StepResult> steps, AttackScenarios.CredentialStuffingRun csAttempts) {
     }
 
     private static final class TrialCancelled extends RuntimeException {
