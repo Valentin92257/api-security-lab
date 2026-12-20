@@ -4,11 +4,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import lab.contracts.common.model.Problem;
 import lab.contracts.json.ContractPayloadTooLargeException;
-import lab.shop.api.exception.BadRequestException;
-import lab.shop.api.exception.ConflictException;
-import lab.shop.api.exception.NotFoundException;
-import lab.shop.api.exception.UnauthorizedException;
-import lab.shop.runtime.RuntimeServiceAccessFilter;
+import lab.shop.api.exception.*;
 import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
@@ -27,11 +23,10 @@ import java.util.UUID;
 public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
 
     private static final Logger log = LoggerFactory.getLogger("lab.api.exception");
-    private static final String REQUEST_ID_HEADER = "X-Request-Id";
 
     @ExceptionHandler({AuthenticationException.class, UnauthorizedException.class})
     public ResponseEntity<Problem> handleUnauthorized(RuntimeException ex, HttpServletRequest request) {
-        UUID requestId = getRequestId(request);
+        UUID requestId = RequestIds.resolve(request);
         log.info("401 requestId={}: {}", requestId, describe(ex));
 
         HttpHeaders headers = new HttpHeaders();
@@ -41,7 +36,7 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
 
     @ExceptionHandler(ConflictException.class)
     public ResponseEntity<Problem> handleConflict(ConflictException ex, HttpServletRequest request) {
-        UUID requestId = getRequestId(request);
+        UUID requestId = RequestIds.resolve(request);
         log.info("409 requestId={}: {}", requestId, ex.getMessage());
 
         return respond(HttpStatus.CONFLICT, HttpHeaders.EMPTY, requestId);
@@ -49,7 +44,7 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
 
     @ExceptionHandler(BadRequestException.class)
     public ResponseEntity<Problem> handleBadRequest(BadRequestException ex, HttpServletRequest request) {
-        UUID requestId = getRequestId(request);
+        UUID requestId = RequestIds.resolve(request);
         log.info("400 requestId={}: {}", requestId, ex.getMessage());
 
         return respond(HttpStatus.BAD_REQUEST, HttpHeaders.EMPTY, requestId);
@@ -57,15 +52,33 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
 
     @ExceptionHandler(NotFoundException.class)
     public ResponseEntity<Problem> handleNotFound(NotFoundException ex, HttpServletRequest request) {
-        UUID requestId = getRequestId(request);
+        UUID requestId = RequestIds.resolve(request);
         log.info("404 requestId={}: {}", requestId, ex.getMessage());
 
         return respond(HttpStatus.NOT_FOUND, HttpHeaders.EMPTY, requestId);
     }
 
+    @ExceptionHandler(RateLimitedException.class)
+    public ResponseEntity<Problem> handleRateLimited(RateLimitedException ex, HttpServletRequest request) {
+        UUID requestId = RequestIds.resolve(request);
+        log.info("429 requestId={}: retryAfter={}s", requestId, ex.retryAfterSeconds());
+
+        HttpHeaders headers = new HttpHeaders();
+        headers.set(HttpHeaders.RETRY_AFTER, Long.toString(ex.retryAfterSeconds()));
+        return respond(HttpStatus.TOO_MANY_REQUESTS, headers, requestId);
+    }
+
+    @ExceptionHandler(ServiceUnavailableException.class)
+    public ResponseEntity<Problem> handleServiceUnavailable(ServiceUnavailableException ex, HttpServletRequest request) {
+        UUID requestId = RequestIds.resolve(request);
+        log.error("503 requestId={}: {}", requestId, ex.getMessage());
+
+        return respond(HttpStatus.SERVICE_UNAVAILABLE, HttpHeaders.EMPTY, requestId);
+    }
+
     @ExceptionHandler(Exception.class)
     public ResponseEntity<Problem> handleGlobalException(Exception ex, HttpServletRequest request) {
-        UUID requestId = getRequestId(request);
+        UUID requestId = RequestIds.resolve(request);
         log.error("500 requestId={}", requestId, ex);
 
         return respond(HttpStatus.INTERNAL_SERVER_ERROR, HttpHeaders.EMPTY, requestId);
@@ -87,7 +100,7 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
         }
 
         HttpStatusCode effectiveStatus = resolvePayloadTooLarge(ex, statusCode);
-        UUID requestId = servletRequest != null ? getRequestId(servletRequest) : UUID.randomUUID();
+        UUID requestId = servletRequest != null ? RequestIds.resolve(servletRequest) : UUID.randomUUID();
         if (effectiveStatus.is5xxServerError()) {
             log.error("{} requestId={}", effectiveStatus.value(), requestId, ex);
         } else {
@@ -140,33 +153,5 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
             }
         }
         return statusCode;
-    }
-
-    private static UUID getRequestId(HttpServletRequest request) {
-        UUID fromShopFilter = parseUuidAttribute(request.getAttribute(RequestLoggingFilter.REQUEST_ID));
-        if (fromShopFilter != null) {
-            return fromShopFilter;
-        }
-        UUID fromRuntimeFilter = parseUuidAttribute(request.getAttribute(RuntimeServiceAccessFilter.REQUEST_ID));
-        if (fromRuntimeFilter != null) {
-            return fromRuntimeFilter;
-        }
-        UUID fromHeader = parseUuid(request.getHeader(REQUEST_ID_HEADER));
-        return fromHeader != null ? fromHeader : UUID.randomUUID();
-    }
-
-    private static @Nullable UUID parseUuidAttribute(@Nullable Object attribute) {
-        return attribute instanceof String value ? parseUuid(value) : null;
-    }
-
-    private static @Nullable UUID parseUuid(@Nullable String value) {
-        if (value == null) {
-            return null;
-        }
-        try {
-            return UUID.fromString(value);
-        } catch (IllegalArgumentException _) {
-            return null;
-        }
     }
 }

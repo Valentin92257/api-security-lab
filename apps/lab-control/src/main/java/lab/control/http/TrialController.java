@@ -5,8 +5,10 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
+import jakarta.servlet.http.HttpServletRequest;
 import lab.contracts.control.api.DefaultApi;
 import lab.contracts.control.model.CreateTrialRequest;
 import lab.contracts.control.model.Step;
@@ -22,18 +24,21 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.HttpMediaTypeNotAcceptableException;
-import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.accept.HeaderContentNegotiationStrategy;
 import org.springframework.web.bind.annotation.ModelAttribute;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.context.request.NativeWebRequest;
+import org.springframework.web.server.ResponseStatusException;
 
 @RestController
 public class TrialController implements DefaultApi {
+    private static final Pattern UUID_FORMAT = Pattern.compile("(?i)[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}");
     private final TrialService trials;
+    private final HttpServletRequest httpRequest;
 
-    public TrialController(TrialService trials) {
+    public TrialController(TrialService trials, HttpServletRequest httpRequest) {
         this.trials = trials;
+        this.httpRequest = httpRequest;
     }
 
     @ModelAttribute
@@ -70,9 +75,7 @@ public class TrialController implements DefaultApi {
 
     @Override
     public ResponseEntity<Set<String>> listScenarios() {
-        Set<String> families = Arrays.stream(CreateTrialRequest.FamiliesEnum.values())
-                .map(Enum::name).collect(Collectors.toCollection(LinkedHashSet::new));
-        return ResponseEntity.ok().contentType(MediaType.APPLICATION_JSON).body(families);
+        return ResponseEntity.ok().contentType(MediaType.APPLICATION_JSON).body(trials.scenarios());
     }
 
     @Override
@@ -82,27 +85,39 @@ public class TrialController implements DefaultApi {
     }
 
     @Override
-    public ResponseEntity<StepPage> listTrialSteps(UUID trialId, Integer limit, Integer offset, String mode,
-                                                   Set<UUID> requestId) {
-        GatewayTarget target = null;
-        if (mode != null) {
-            try {
-                target = GatewayTarget.valueOf(mode);
-            } catch (IllegalArgumentException error) {
-                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Некорректные параметры запроса");
-            }
-        }
-        var page = trials.steps(trialId, target, requestId == null ? Set.of() : requestId, limit, offset);
-        return ResponseEntity.ok().contentType(MediaType.APPLICATION_JSON)
-                .body(new StepPage(page.items().stream().map(TrialController::toStep).toList(), page.total()));
-    }
-
-    @Override
     public ResponseEntity<TrialReport> getTrialReport(UUID trialId) {
         return ResponseEntity.ok().contentType(MediaType.APPLICATION_JSON).body(trials.report(trialId));
     }
 
-    private static Step toStep(StepResult step) {
+    @Override
+    public ResponseEntity<StepPage> listTrialSteps(UUID trialId, Integer limit, Integer offset,
+                                                  String mode, Set<UUID> requestIds) {
+        validateRequestIds(requestIds);
+        var page = trials.steps(trialId, parseMode(mode), requestIds, limit, offset);
+        return ResponseEntity.ok().contentType(MediaType.APPLICATION_JSON)
+                .body(new StepPage(page.items().stream().map(TrialController::toResponse).toList(), page.total()));
+    }
+
+    private void validateRequestIds(Set<UUID> requestIds) {
+        if (requestIds == null) {
+            return;
+        }
+        String[] values = httpRequest.getParameterValues("requestId");
+        if (values == null || values.length != requestIds.size()
+                || !Arrays.stream(values).allMatch(UUID_FORMAT.asMatchPredicate())) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Ожидаются уникальные UUID в requestId");
+        }
+    }
+
+    private static GatewayTarget parseMode(String mode) {
+        try {
+            return mode == null ? null : GatewayTarget.valueOf(mode);
+        } catch (IllegalArgumentException e) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Неизвестный режим");
+        }
+    }
+
+    private static Step toResponse(StepResult step) {
         return new Step(step.requestId(), step.runId(), Step.ModeEnum.valueOf(step.target().name()),
                 step.startedAt(), step.method(), step.route(), step.status(),
                 Step.OutcomeEnum.valueOf(step.outcome().name()), step.durationMillis());

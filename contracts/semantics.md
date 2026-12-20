@@ -25,6 +25,15 @@ quantity/quotedTotal в vulnerable. Настройки применяются п
 
 Дашборд работает с trial целиком: POST /trials создаёт и сразу запускает оба режима, GET /trials/{trialId} возвращает общий прогресс и cleanupSafe, GET /trials/{trialId}/report - результаты обоих режимов и оценённые инциденты. После отмены/ошибки отчёт содержит доступные результаты; отсутствующий второй run не считается выполненным. До сохранения отчёта возвращается 409. Счётчики атак и инцидентов вычисляются из cases/incidents. Страницы Control/Detector содержат items и total; limit/offset остаются параметрами запроса. Ошибки фоновых операций передаются необязательным текстом error, HTTP-ошибки - общим Problem. runId задан URL и не дублируется в состояниях и инцидентах.
 
+GET /trials/{trialId}/steps возвращает журнал сохраненных шагов обоих режимов с items и total.
+Порядок - startedAt, затем requestId. limit от 1 до 100 (по умолчанию 20), offset от 0 до 100000.
+Фильтр mode выбирает режим, повторяемый requestId - шаги с любым из указанных UUID (от 1 до 100 уникальных).
+Оба фильтра применяются до подсчета total и разбивки на страницы. Некорректные параметры дают 400.
+Журнал доступен во время выполнения и после завершения, отмены, ошибки или рестарта Control.
+Неизвестный trial дает 404, известный trial без шагов - пустую страницу с total=0.
+Шаг содержит requestId, runId, mode, method, route без query, nullable status, outcome, startedAt и durationMillis.
+Отсутствие HTTP-ответа отражается в outcome и status=null. Тела и приватные данные оценки в журнал не входят.
+
 Operator Bearer отделён от JWT магазина и служебных токенов. Control публикуется на loopback, UI передаёт Authorization явно; cookie-аутентификации нет. Ответы Control и отчёт имеют Cache-Control: no-store. Отчёт не содержит credentials, JWT и исходных тел запросов.
 
 Успешные ответы имеют формат `application/json`, ошибки - `application/problem+json`.
@@ -32,7 +41,9 @@ Operator Bearer отделён от JWT магазина и служебных �
 
 ### Создание trial
 
-`POST /control/v1/trials` принимает 1..5 известных families и необязательные seed, name (1..100 символов) и businessTimeBase (версия тестовых данных). Повтор проверки - новый запрос с теми же families, seed и businessTimeBase.
+`GET /control/v1/scenarios` возвращает только поддерживаемые families.
+`POST /control/v1/trials` принимает 1..5 families из этого каталога и необязательные seed, name (1..100 символов) и businessTimeBase (версия тестовых данных). Повтор проверки - новый запрос с теми же families, seed и businessTimeBase.
+Неподдерживаемые families отклоняются с 400 без создания trial и резервирования слота.
 Заголовок `Idempotency-Key` обязателен. Без seed Control выбирает его один раз и возвращает в trial; без businessTimeBase берёт время создания.
 
 Создание trial, сохранение ключа и резервирование единственного слота выполняются в одной транзакции:

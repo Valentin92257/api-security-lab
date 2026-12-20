@@ -13,6 +13,7 @@ import lab.shop.application.repository.CartRepository;
 import lab.shop.application.repository.CouponRepository;
 import lab.shop.application.repository.ProductRepository;
 import lab.shop.application.service.CartService;
+import lab.shop.logging.DecisionLog.Decision;
 import lombok.RequiredArgsConstructor;
 import org.springframework.context.annotation.Profile;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -49,8 +50,11 @@ public class ProtectedCartService implements CartService {
     @Override
     @Transactional
     public Cart setCartQuantity(Long productId, SetQuantityRequest request) {
+        ProtectedInputValidator.requireValidId(productId, "productId");
         Integer quantity = request.getQuantity();
         if (quantity == null || quantity < MIN_QUANTITY || quantity > MAX_QUANTITY) {
+            ProtectedInputValidator.recordSecurityDecision(
+                    ProtectedInputValidator.POLICY_REQUEST_VALIDATION, Decision.BLOCK, "INVALID_QUANTITY");
             throw new BadRequestException("quantity должен быть в диапазоне 1..99");
         }
         if (!productRepository.existsPublished(productId)) {
@@ -64,6 +68,8 @@ public class ProtectedCartService implements CartService {
         boolean existsInCart = cart.items().stream()
                 .anyMatch(item -> item.productId() == productId);
         if (!existsInCart && cart.items().size() >= MAX_DISTINCT_ITEMS) {
+            ProtectedInputValidator.recordSecurityDecision(
+                    ProtectedInputValidator.POLICY_REQUEST_VALIDATION, Decision.BLOCK, "CART_ITEM_LIMIT_EXCEEDED");
             throw new BadRequestException("В корзине не может быть больше 100 различных товаров");
         }
 
@@ -104,10 +110,14 @@ public class ProtectedCartService implements CartService {
 
     private static String normalizeCouponCode(String raw) {
         if (raw == null || raw.isBlank()) {
+            ProtectedInputValidator.recordSecurityDecision(
+                    ProtectedInputValidator.POLICY_REQUEST_VALIDATION, Decision.BLOCK, "INVALID_COUPON_CODE");
             throw new BadRequestException("code не указан");
         }
         String normalized = raw.trim().toUpperCase(Locale.ROOT);
         if (!COUPON_CODE_PATTERN.matcher(normalized).matches()) {
+            ProtectedInputValidator.recordSecurityDecision(
+                    ProtectedInputValidator.POLICY_REQUEST_VALIDATION, Decision.BLOCK, "INVALID_COUPON_CODE");
             throw new BadRequestException("code не соответствует [A-Z0-9_-]{1,32}");
         }
         return normalized;

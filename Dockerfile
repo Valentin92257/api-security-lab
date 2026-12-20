@@ -8,6 +8,7 @@ COPY db/control/role.sql        /docker-entrypoint-initdb.d/10-control.sql
 COPY db/detector/bootstrap.sql  /docker-entrypoint-initdb.d/15-detector.sql
 COPY db/init/bootstrap.sql      /docker-entrypoint-initdb.d/20-databases.sql
 COPY db/shop/fixture-roles.sql  /docker-entrypoint-initdb.d/25-shop-fixture-roles.sql
+COPY db/shop/roles.sql          /docker-entrypoint-initdb.d/30-shop-roles.sql
 
 # --- Сборка всех модулей один раз ---
 FROM --platform=$BUILDPLATFORM maven:3.10.0-eclipse-temurin-25 AS build
