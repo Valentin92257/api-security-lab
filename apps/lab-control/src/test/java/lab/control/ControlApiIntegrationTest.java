@@ -119,7 +119,8 @@ class ControlApiIntegrationTest {
         assertThat(page.get("items").size()).isEqualTo(1);
         assertThat(body(get("/trials?offset=1")).get("items").size()).isZero();
         assertThat(JSON.readValue(get("/scenarios").body(), String[].class))
-                .containsExactlyInAnyOrder("BOLA", "CREDENTIAL_STUFFING");
+                .containsExactlyInAnyOrder("BOLA", "CREDENTIAL_STUFFING", "REPLAY",
+                        "INJECTION", "BUSINESS_LOGIC");
         assertThat(get("/trials/" + id + "/report").statusCode()).isEqualTo(409);
         assertThat(send("POST", "/trials/" + id + "/cancel", null, "integration-token", "").statusCode())
                 .isEqualTo(202);
@@ -259,18 +260,6 @@ class ControlApiIntegrationTest {
         verify(execution).start(any());
     }
 
-    @ParameterizedTest
-    @ValueSource(strings = {"REPLAY", "INJECTION", "BUSINESS_LOGIC"})
-    void rejectsUnsupportedFamiliesWithoutCreatingATrial(String family) throws Exception {
-        assertProblem(post(UUID.randomUUID(), "{\"families\":[\"" + family + "\"]}"), 400, "INVALID_REQUEST");
-        assertProblem(post(UUID.randomUUID(), "{\"families\":[\"BOLA\",\"" + family + "\"]}"),
-                400, "INVALID_REQUEST");
-
-        assertThat(admin.sql("SELECT count(*) FROM control.trials").query(Long.class).single()).isZero();
-        assertThat(admin.sql("SELECT trial_id IS NULL FROM control.execution_slot").query(Boolean.class).single()).isTrue();
-        verifyNoInteractions(execution);
-    }
-
     @Test
     void concurrentIdenticalRequestsCreateOneTrial() throws Exception {
         var results = concurrentPosts(true);
@@ -315,7 +304,7 @@ class ControlApiIntegrationTest {
     @ValueSource(strings = {
             "{}", "null", "[]", "{\"families\":null}", "{\"families\":[]}",
             "{\"families\":[\"BOLA\",\"BOLA\"]}", "{\"families\":[null]}",
-            "{\"families\":[\"UNKNOWN\"]}", "{\"families\":[1]}",
+            "{\"families\":[\"UNKNOWN\"]}", "{\"families\":[\"BOLA\",\"UNKNOWN\"]}", "{\"families\":[1]}",
             "{\"families\":[\"BOLA\"],\"seed\":null}", "{\"families\":[\"BOLA\"],\"seed\":-1}",
             "{\"families\":[\"BOLA\"],\"seed\":2147483648}", "{\"families\":[\"BOLA\"],\"seed\":1.5}",
             "{\"families\":[\"BOLA\"],\"seed\":1.000000000000000001}",
@@ -328,6 +317,8 @@ class ControlApiIntegrationTest {
         assertThat(response.statusCode()).isEqualTo(400);
         assertThat(body(response).get("code").asString()).isEqualTo("INVALID_REQUEST");
         assertThat(admin.sql("SELECT count(*) FROM control.trials").query(Long.class).single()).isZero();
+        assertThat(admin.sql("SELECT trial_id IS NULL FROM control.execution_slot").query(Boolean.class).single()).isTrue();
+        verifyNoInteractions(execution);
     }
 
     @ParameterizedTest

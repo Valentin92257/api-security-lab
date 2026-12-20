@@ -1,6 +1,7 @@
 package lab.control.trial;
 
 import jakarta.annotation.PreDestroy;
+import lab.contracts.control.model.TrialReport;
 import lab.contracts.detector.model.AnalysisStatus;
 import lab.contracts.detector.model.FinishAnalysisRequest;
 import lab.contracts.detector.model.Incident;
@@ -8,11 +9,16 @@ import lab.contracts.runtime.model.RunSetup;
 import lab.contracts.runtime.model.RuntimeStatus;
 import lab.control.evaluation.BolaAssessment;
 import lab.control.evaluation.BolaEvaluator;
+import lab.control.evaluation.BusinessLogicEvaluator;
 import lab.control.evaluation.CredentialStuffingEvaluator;
 import lab.control.evaluation.CsAssessment;
+import lab.control.evaluation.FamilyCase;
+import lab.control.evaluation.InjectionEvaluator;
+import lab.control.evaluation.ReplayEvaluator;
 import lab.control.fixture.PreparedFixture;
 import lab.control.fixture.ShopFixtureManager;
 import lab.control.fixture.ShopTarget;
+import lab.control.fixture.model.BusinessSnapshot;
 import lab.control.result.BolaAssessmentRepository;
 import lab.control.result.StepResultRepository;
 import lab.control.runner.*;
@@ -28,6 +34,7 @@ import java.time.ZoneOffset;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 
 @Component
 public class TrialExecution {
@@ -46,6 +53,9 @@ public class TrialExecution {
     private final BolaEvaluator bolaEvaluator;
     private final BolaAssessmentRepository bolaAssessments;
     private final CredentialStuffingEvaluator csEvaluator;
+    private final InjectionEvaluator injectionEvaluator;
+    private final ReplayEvaluator replayEvaluator;
+    private final BusinessLogicEvaluator businessLogicEvaluator;
     private final TrialEndpoints endpoints;
     private final Duration runTimeout;
     private final ExecutorService executor = Executors.newSingleThreadExecutor(
@@ -56,6 +66,8 @@ public class TrialExecution {
                    ScenarioRunner runner, BenignUserScenario scenario, BenignSessionGenerator benignGenerator,
                    AttackScenarios attacks, BolaEvaluator bolaEvaluator, BolaAssessmentRepository bolaAssessments,
                    CredentialStuffingEvaluator csEvaluator,
+                   InjectionEvaluator injectionEvaluator, ReplayEvaluator replayEvaluator,
+                   BusinessLogicEvaluator businessLogicEvaluator,
                    TrialEndpoints endpoints,
                    @Value("${lab.runner.run-timeout:PT5M}") Duration runTimeout) {
         this.trials = trials;
@@ -68,6 +80,9 @@ public class TrialExecution {
         this.bolaEvaluator = bolaEvaluator;
         this.bolaAssessments = bolaAssessments;
         this.csEvaluator = csEvaluator;
+        this.injectionEvaluator = injectionEvaluator;
+        this.replayEvaluator = replayEvaluator;
+        this.businessLogicEvaluator = businessLogicEvaluator;
         this.endpoints = endpoints;
         this.runTimeout = runTimeout;
     }
@@ -129,8 +144,21 @@ public class TrialExecution {
             error = "Не удалось выполнить испытание";
             cleanupSafe = false;
         }
+        TrialReport report;
         try {
-            trials.finish(BenignTrialReport.trial(trial, state, reports), cleanupSafe, error);
+            report = TrialReportMapper.trial(trial, state, reports);
+        } catch (RuntimeException failure) {
+            LOG.error("Не удалось сформировать отчёт испытания {}", trial.id(), failure);
+            state = TrialState.INCONCLUSIVE;
+            error = error == null ? "Не удалось сформировать отчёт прогона" : error;
+            report = TrialReportMapper.fallback(trial, state);
+        }
+        try {
+            if (state == TrialState.COMPLETED && report.getState() == TrialReport.StateEnum.INCONCLUSIVE) {
+                state = TrialState.INCONCLUSIVE;
+                error = "Отчёт прогона нарушает обязательные условия контракта; подробности в отчёте";
+            }
+            trials.finish(report, cleanupSafe, error);
         } catch (RuntimeException failure) {
             LOG.error("Не удалось сохранить результат испытания {}", trial.id(), failure);
             trials.markInterrupted(trial.id());
@@ -249,7 +277,7 @@ public class TrialExecution {
         List<CsAssessment> cs = List.of();
         if (attackPlan.credentialStuffing() != null) {
             try {
-                cs = csEvaluator.assess(attackEvidence.get().validAttempts());
+                cs = csEvaluator.assess(attackEvidence.get().cs().validAttempts());
             } catch (RuntimeException failure) {
                 LOG.error("Не удалось оценить CS-кейсы прогона {}", runId, failure);
                 state = TrialState.INCONCLUSIVE;
@@ -257,18 +285,36 @@ public class TrialExecution {
             }
         }
 
+        List<FamilyCase> cases = List.of();
+        if (attackPlan.injection() != null || attackPlan.replay() != null
+                || attackPlan.businessLogic() != null) {
+            try {
+                var assessed = evaluateFamilies(runId, target, attackPlan, attackEvidence.get(), fixture);
+                cases = assessed.cases();
+                if (!assessed.failed().isEmpty()) {
+                    LOG.error("Не удалось оценить кейсы семейств {} прогона {}", assessed.failed(), runId);
+                    state = TrialState.INCONCLUSIVE;
+                    error = error == null ? "Не удалось оценить кейсы attack-семейств: "
+                            + String.join(", ", assessed.failed()) : error;
+                }
+            } catch (RuntimeException failure) {
+                LOG.error("Не удалось оценить новые семейства прогона {}", runId, failure);
+                state = TrialState.INCONCLUSIVE;
+                error = error == null ? "Не удалось оценить кейсы attack-семейств" : error;
+            }
+        }
         return new FinishedRun(runId, target, state, evidence.get(), incidents, error, saved.size(), cleanupSafe,
-                bola, cs, saved, attackEvidence.get());
+                bola, cs, saved, attackEvidence.get(), cases);
     }
 
     private RunResult run(UUID trialId, UUID runId, GatewayTarget target, List<BenignSession> sessions,
                           AttackScenarios.Plan attackPlan,
                           AtomicReference<List<BenignUserScenario.SessionEvidence>> evidence,
-                          AtomicReference<AttackScenarios.CredentialStuffingRun> attackEvidence) {
+                          AtomicReference<AttackScenarios.AttackRun> attackEvidence) {
         checkCancellation(trialId);
         var handle = runner.start(trialId, runId, context -> {
             evidence.set(scenario.run(context, target, sessions));
-            attackEvidence.set(attacks.run(context, target, attackPlan));
+            attacks.run(context, target, attackPlan, attackEvidence::set);
         });
         handles.put(trialId, handle);
         try {
@@ -292,6 +338,77 @@ public class TrialExecution {
         } finally {
             handles.remove(trialId, handle);
         }
+    }
+
+    /**
+     * Оценка INJECTION, REPLAY и BUSINESS_LOGIC по evidence сценариев и снимку
+     * бизнес-состояния БД, прочитанному после остановки отправок
+     * и подтверждённого завершения запросов Shop.
+     */
+    private FamilyAssessment evaluateFamilies(UUID runId, ShopTarget target, AttackScenarios.Plan plan,
+                                              AttackScenarios.AttackRun attacks, PreparedFixture fixture) {
+        List<FamilyCase> result = new ArrayList<>();
+        List<String> failed = new ArrayList<>();
+        AttackScenarios.AttackRun planned = AttackScenarios.planned(plan);
+        boolean needsSnapshot = plan.replay() != null || plan.businessLogic() != null;
+        BusinessSnapshot snapshot = null;
+        if (needsSnapshot) {
+            try {
+                snapshot = fixtures.businessSnapshot(target, fixture.manifest().oracleBaseline());
+            } catch (RuntimeException failure) {
+                LOG.error("Не удалось прочитать снимок бизнес-состояния прогона {}", runId, failure);
+            }
+        }
+        BusinessSnapshot state = snapshot == null
+                ? new BusinessSnapshot(List.of(), List.of(), List.of(), List.of()) : snapshot;
+        boolean stateUnavailable = needsSnapshot && snapshot == null;
+        if (plan.injection() != null) {
+            result.addAll(assessFamily("INJECTION", runId, failed, false,
+                    () -> injectionEvaluator.assess(plan.injection(), attacks.injection()),
+                    () -> injectionEvaluator.assess(plan.injection(), planned.injection())));
+        }
+        if (plan.replay() != null) {
+            result.addAll(assessFamily("REPLAY", runId, failed, stateUnavailable,
+                    () -> replayEvaluator.assess(plan.replay(), attacks.replay(), state),
+                    () -> replayEvaluator.assess(plan.replay(), planned.replay(), state)));
+        }
+        if (plan.businessLogic() != null) {
+            result.addAll(assessFamily("BUSINESS_LOGIC", runId, failed, stateUnavailable,
+                    () -> businessLogicEvaluator.assess(plan.businessLogic(), attacks.businessLogic(),
+                            state, fixture.manifest()),
+                    () -> businessLogicEvaluator.assess(plan.businessLogic(), planned.businessLogic(),
+                            state, fixture.manifest())));
+        }
+        return new FamilyAssessment(List.copyOf(result), List.copyOf(failed));
+    }
+
+    private List<FamilyCase> assessFamily(String family, UUID runId, List<String> failed,
+                                          boolean stateUnavailable,
+                                          Supplier<List<FamilyCase>> assessment,
+                                          Supplier<List<FamilyCase>> planned) {
+        if (stateUnavailable) {
+            failed.add(family);
+            return plannedCases(family, runId, planned);
+        }
+        try {
+            return assessment.get();
+        } catch (RuntimeException failure) {
+            LOG.error("Не удалось оценить {}-кейсы прогона {}", family, runId, failure);
+            failed.add(family);
+            return plannedCases(family, runId, planned);
+        }
+    }
+
+    private List<FamilyCase> plannedCases(String family, UUID runId, Supplier<List<FamilyCase>> planned) {
+        try {
+            return planned.get();
+        } catch (RuntimeException failure) {
+            LOG.error("Не удалось собрать плановые кейсы {} прогона {}", family, runId, failure);
+            return List.of();
+        }
+    }
+
+    private record FamilyAssessment(List<FamilyCase> cases, List<String> failed) {
     }
 
     private List<Incident> finishAnalysis(UUID runId, UUID instanceId, int gatewaySequence, int shopSequence,
@@ -439,7 +556,8 @@ public class TrialExecution {
                        List<BenignUserScenario.SessionEvidence> sessions, List<Incident> incidents,
                        String error, int finished, boolean cleanupSafe,
                        List<BolaAssessment> bola, List<CsAssessment> cs,
-                       List<StepResult> steps, AttackScenarios.CredentialStuffingRun csAttempts) {
+                       List<StepResult> steps, AttackScenarios.AttackRun attacks,
+                       List<FamilyCase> familyCases) {
     }
 
     private static final class TrialCancelled extends RuntimeException {

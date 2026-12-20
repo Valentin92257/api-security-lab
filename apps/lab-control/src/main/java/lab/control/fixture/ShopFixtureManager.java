@@ -14,6 +14,7 @@ import java.time.Instant;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 /**
@@ -89,6 +90,62 @@ public class ShopFixtureManager {
         String baselineJson = baseline.toJson(json);
         var connection = connections.forTarget(target);
         return queryInvariants(connection.jdbc(), baselineJson);
+    }
+
+    /**
+     * Снимок бизнес-состояния после прогона: новые заказы (с позициями), позиции корзин
+     * и счётчики купонов. Читается после остановки отправок, до вынесения оценки effect.
+     */
+    public BusinessSnapshot businessSnapshot(ShopTarget target, OracleBaseline baseline) {
+        var connection = connections.forTarget(target);
+        JdbcClient jdbc = connection.jdbc();
+        Set<Long> baselineOrders = baseline.orderIds().stream().collect(Collectors.toSet());
+        List<BusinessSnapshot.SnapshotOrderItem> items = jdbc.sql("""
+                        SELECT oi.order_id, oi.product_id, oi.quantity, oi.unit_price
+                        FROM order_items oi
+                        ORDER BY oi.order_id, oi.product_id
+                        """)
+                .query((rs, row) -> new BusinessSnapshot.SnapshotOrderItem(
+                        rs.getLong("order_id"), rs.getLong("product_id"),
+                        rs.getLong("quantity"), rs.getLong("unit_price")))
+                .list();
+        Map<Long, List<BusinessSnapshot.SnapshotOrderItem>> itemsByOrder = items.stream()
+                .collect(Collectors.groupingBy(BusinessSnapshot.SnapshotOrderItem::orderId));
+        List<BusinessSnapshot.SnapshotOrder> newOrders = jdbc.sql("""
+                        SELECT id, user_id, cart_id, cart_revision, coupon_id, subtotal, discount, total, created_at
+                        FROM orders
+                        ORDER BY id
+                        """)
+                .query((rs, row) -> new BusinessSnapshot.SnapshotOrder(
+                        rs.getLong("id"), rs.getLong("user_id"), rs.getLong("cart_id"),
+                        rs.getLong("cart_revision"),
+                        rs.getObject("coupon_id") == null ? null : rs.getLong("coupon_id"),
+                        rs.getLong("subtotal"), rs.getLong("discount"), rs.getLong("total"),
+                        rs.getTimestamp("created_at").toInstant(),
+                        itemsByOrder.getOrDefault(rs.getLong("id"), List.of())))
+                .list()
+                .stream()
+                .filter(order -> !baselineOrders.contains(order.id()))
+                .toList();
+        List<BusinessSnapshot.SnapshotCartItem> cartItems = jdbc.sql("""
+                        SELECT cart_id, product_id, quantity FROM cart_items ORDER BY cart_id, product_id
+                        """)
+                .query((rs, row) -> new BusinessSnapshot.SnapshotCartItem(
+                        rs.getLong("cart_id"), rs.getLong("product_id"), rs.getInt("quantity")))
+                .list();
+        List<BusinessSnapshot.SnapshotCouponCounter> counters = jdbc.sql("""
+                        SELECT id, used_count FROM coupons ORDER BY id
+                        """)
+                .query((rs, row) -> new BusinessSnapshot.SnapshotCouponCounter(
+                        rs.getLong("id"), rs.getLong("used_count")))
+                .list();
+        List<BusinessSnapshot.SnapshotCart> carts = jdbc.sql("""
+                        SELECT id, user_id FROM carts ORDER BY id
+                        """)
+                .query((rs, row) -> new BusinessSnapshot.SnapshotCart(
+                        rs.getLong("id"), rs.getLong("user_id")))
+                .list();
+        return new BusinessSnapshot(newOrders, cartItems, counters, carts);
     }
 
     private void truncateAll(JdbcClient jdbc) {
