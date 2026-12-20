@@ -13,6 +13,7 @@ import lab.control.runner.*;
 import lab.control.runner.CredentialStuffingScenario.AttemptEvidence;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 
 import java.time.OffsetDateTime;
@@ -414,8 +415,8 @@ class BenignTrialReportTest {
     }
 
     @ParameterizedTest
-    @EnumSource(ShopTarget.class)
-    void doesNotMarkAnUnfinishedCampaignAsMissedAfterAllVictimsWereAssessed(ShopTarget target) {
+    @CsvSource({"VULNERABLE,200", "PROTECTED,200", "VULNERABLE,3", "PROTECTED,3"})
+    void doesNotMarkCampaignAsMissedWhenAttemptCountDiffersFromPlan(ShopTarget target, int plannedAttempts) {
         List<StepResult> steps = new ArrayList<>();
         List<AttemptEvidence> attempts = new ArrayList<>();
         List<CsAssessment> assessed = new ArrayList<>();
@@ -430,12 +431,16 @@ class BenignTrialReportTest {
             attempts.add(new AttemptEvidence(victim, login, 200, profile, 200, victim));
             assessed.add(observed(victim, login, profile));
         }
+        if (plannedAttempts == victims.size()) {
+            attempts.add(new AttemptEvidence(104L, UUID.randomUUID(), null, null, null, null));
+        }
         var snapshot = new TrialSnapshot(trialId, List.of("CREDENTIAL_STUFFING"), 42, 42,
                 "RUNNING", NOW, 0, 0, false, null);
         var finished = new TrialExecution.FinishedRun(runId, target, TrialState.CANCELLED,
                 List.of(), GatewayDecisionMapper.Snapshot.unavailable("Unavailable"), analysis(List.of(), steps),
                 null, steps.size(), true, List.of(), assessed, steps,
-                new AttackScenarios.CredentialStuffingRun(attempts, attempts, victims, 200));
+                new AttackScenarios.CredentialStuffingRun(attempts, attempts.subList(0, victims.size()),
+                        victims, plannedAttempts));
 
         var report = BenignTrialReport.trial(snapshot, TrialState.CANCELLED, List.of(finished));
 

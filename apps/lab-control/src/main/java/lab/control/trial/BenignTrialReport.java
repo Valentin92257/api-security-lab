@@ -81,22 +81,20 @@ final class BenignTrialReport {
         }
 
         Set<UUID> requests = new LinkedHashSet<>();
-        int plannedSteps = campaign.plannedAttempts();
+        boolean complete = campaign.attempts().size() == campaign.plannedAttempts()
+                && assessed.keySet().containsAll(campaign.plannedVictims());
         for (var attempt : campaign.attempts()) {
             requests.add(attempt.loginRequestId());
             if (attempt.profileRequestId() != null) {
                 requests.add(attempt.profileRequestId());
-                plannedSteps++;
             } else if (Objects.equals(attempt.loginStatus(), 200)) {
-                plannedSteps++;
+                complete = false;
             }
         }
         List<StepResult> steps = requests.stream().map(saved::get).filter(Objects::nonNull).toList();
-        if (!assessed.keySet().containsAll(campaign.plannedVictims())) {
-            plannedSteps = Math.max(plannedSteps, steps.size() + 1);
-        }
+        // Zero prevents a partial campaign from being classified as fully observed.
         var episode = new Episode(CS_EPISODE, CaseResult.FamilyEnum.CREDENTIAL_STUFFING,
-                CaseResult.LabelEnum.ATTACK, plannedSteps, steps);
+                CaseResult.LabelEnum.ATTACK, complete ? requests.size() : 0, steps);
         for (long victimId : victims) {
             checks.add(csCase(victimId, assessed.get(victimId), episode));
         }

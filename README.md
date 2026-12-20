@@ -267,7 +267,7 @@ docker buildx bake -f docker-bake.hcl --load
 | `LAB_RUNTIME_SHOP_TOKEN`          | да          | -                                        | Bearer-токен Runtime API (`/internal/v1/runs/{runId}`) для обоих Shop            |
 | `LAB_RUNTIME_GATEWAY_TOKEN`       | да          | -                                        | Bearer-токен Runtime API Gateway (`/internal/v1/runs/{runId}`)                   |
 | `GATEWAY_REQUIRE_OPEN_RUN`        | нет         | `true`                                   | `false` пропускает бизнес-трафик Gateway без открытого прогона (только локально) |
-| `GATEWAY_CLOSE_WAIT_TIMEOUT`      | нет         | `5s`                                     | Сколько `close` ждёт завершения принятых запросов до ответа 202 CLOSING          |
+| `GATEWAY_CLOSE_WAIT_TIMEOUT`      | нет         | `5s`                                     | Сколько `close` ждёт завершения принятых запросов. Если ожидание истекло, Gateway отвечает HTTP 202          |
 | `GATEWAY_TRUSTED_PROXIES`         | нет         | частные сети и loopback                  | Адреса, от которых Gateway принимает `X-Forwarded-For` для `remote_addr`         |
 | `JWT_SECRET_PROTECTED`            | да          | -                                        | JWT секрет защищенной версии API: подпись в Shop и проверка в Gateway            |
 | `JWT_SECRET_VULNERABLE`           | да          | -                                        | JWT секрет для авторизации уязвимой версии API                                   |

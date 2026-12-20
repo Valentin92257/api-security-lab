@@ -113,7 +113,7 @@ public final class DetectionEvaluator {
         }
         if (!attackFamilies.isEmpty()) {
             String reason = "Инцидент связан с проверяемой попыткой атаки";
-            if (incident.getFamily() != null && !attackFamilies.contains(incident.getFamily().name())) {
+            if (incident.getFamily() != null && !attackFamilies.equals(Set.of(incident.getFamily().name()))) {
                 reason += ". Ошибка классификации: семейство определено неверно, Detector указал "
                         + incident.getFamily().name() + ", подтверждены " + String.join(", ", attackFamilies);
             }

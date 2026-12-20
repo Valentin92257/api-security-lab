@@ -125,6 +125,24 @@ class ReportAssemblerTest {
     }
 
     @Test
+    void reportsClassificationMismatchWhenDetectorNamesOnlyOneOfTwoMatchedAttackFamilies() {
+        UUID second = UUID.randomUUID();
+        var episodes = List.of(
+                new Episode("bola", CaseResult.FamilyEnum.BOLA, LabelEnum.ATTACK, 1, List.of(step)),
+                new Episode("cs", CaseResult.FamilyEnum.CREDENTIAL_STUFFING, LabelEnum.ATTACK, 1,
+                        List.of(step(second, 200))));
+        var incident = incident(request).family(Incident.FamilyEnum.BOLA).requestIds(Set.of(request, second));
+        var result = DetectionEvaluator.evaluate(episodes, new Analysis(List.of(incident), Set.of(request, second)));
+
+        assertThat(result.byEpisode()).containsEntry("bola", DetectionEnum.DETECTED)
+                .containsEntry("cs", DetectionEnum.DETECTED);
+        assertThat(result.incidents()).singleElement().satisfies(assessment -> {
+            assertThat(assessment.getVerdict()).isEqualTo(VerdictEnum.TRUE_POSITIVE);
+            assertThat(assessment.getReason()).contains("Ошибка классификации", "BOLA", "CREDENTIAL_STUFFING");
+        });
+    }
+
+    @Test
     void partlyMatchedIncidentStaysUnassessedEvenWhenAnotherIncidentConfirmsDetection() {
         var episode = new Episode("ep", CaseResult.FamilyEnum.BOLA, LabelEnum.ATTACK, 1, List.of(step));
         var partial = incident(request).requestIds(Set.of(request, UUID.randomUUID()));
