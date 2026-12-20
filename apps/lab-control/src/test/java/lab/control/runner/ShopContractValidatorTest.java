@@ -1,23 +1,15 @@
 package lab.control.runner;
 
-import java.net.http.HttpHeaders;
-import java.nio.charset.StandardCharsets;
-import java.util.Collections;
-import java.util.List;
-import java.util.Locale;
-import java.util.Map;
-import java.util.UUID;
-import java.util.stream.Stream;
-
 import lab.contracts.json.ContractJsonCodec;
 import lab.contracts.json.ContractValidationException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.Arguments;
-import org.junit.jupiter.params.provider.CsvSource;
-import org.junit.jupiter.params.provider.MethodSource;
-import org.junit.jupiter.params.provider.NullAndEmptySource;
-import org.junit.jupiter.params.provider.ValueSource;
+import org.junit.jupiter.params.provider.*;
+
+import java.net.http.HttpHeaders;
+import java.nio.charset.StandardCharsets;
+import java.util.*;
+import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -44,6 +36,11 @@ class ShopContractValidatorTest {
     @Test
     void validatesLoginRequestSchema() {
         validator.validateLoginRequest("{\"login\":\"test_user\",\"password\":\"password\"}");
+        validator.validateRegisterRequest(
+                "{\"login\":\"test_user\",\"password\":\"password\",\"name\":\"Test\",\"email\":\"u@example.com\"}");
+        validator.validateSetQuantityRequest("{\"quantity\":1}");
+        validator.validateSelectCouponRequest("{\"code\":\"VALID10\"}");
+        validator.validateCheckoutRequest("{\"cartRevision\":1,\"quotedTotal\":1000}");
     }
 
     @ParameterizedTest

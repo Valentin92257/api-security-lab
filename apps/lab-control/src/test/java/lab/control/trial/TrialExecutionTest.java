@@ -1,17 +1,5 @@
 package lab.control.trial;
 
-import java.time.Duration;
-import java.time.OffsetDateTime;
-import java.util.List;
-import java.util.Map;
-import java.util.Set;
-import java.util.UUID;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicInteger;
-import java.util.function.Consumer;
-import java.util.stream.Collectors;
-
 import lab.contracts.control.model.CaseResult;
 import lab.contracts.control.model.RunReport;
 import lab.contracts.control.model.TrialReport;
@@ -27,30 +15,27 @@ import lab.control.fixture.ShopFixtureManager;
 import lab.control.fixture.ShopTarget;
 import lab.control.result.BolaAssessmentRepository;
 import lab.control.result.StepResultRepository;
-import lab.control.runner.BenignUserScenario;
-import lab.control.runner.BolaScenario;
-import lab.control.runner.CredentialStuffingScenario;
-import lab.control.runner.GatewayTarget;
-import lab.control.runner.OrderEvidence;
-import lab.control.runner.RunContext;
-import lab.control.runner.RunHandle;
-import lab.control.runner.RunOutcome;
-import lab.control.runner.RunResult;
-import lab.control.runner.ScenarioRunner;
-import lab.control.runner.StepOutcome;
-import lab.control.runner.StepResult;
+import lab.control.runner.*;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 
+import java.time.Duration;
+import java.time.OffsetDateTime;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
+import java.util.stream.Collectors;
+
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.doThrow;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.timeout;
-import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.*;
 
 class TrialExecutionTest {
     private static final OffsetDateTime NOW = OffsetDateTime.parse("2026-12-14T12:00:00Z");
@@ -85,8 +70,13 @@ class TrialExecutionTest {
 
         when(fixtures.generate(42, NOW.toInstant())).thenReturn(manifest);
         when(fixtures.prepare(manifest)).thenReturn(fixture);
-        when(scenario.run(any(), any(), any())).thenReturn(List.of(
-                new BenignUserScenario.SessionEvidence("198.51.100.1", "shopper", 0, List.of())));
+        when(scenario.run(any(), any(), any())).thenAnswer(invocation -> {
+            List<BenignSession> plannedSessions = invocation.getArgument(2);
+            return plannedSessions.stream()
+                    .map(s -> new BenignUserScenario.SessionEvidence(
+                            s.profile(), s.family(), s.clientIp(), "shopper", 0, List.of(), true, false))
+                    .toList();
+        });
         when(endpoints.gateway(any())).thenReturn(gateway);
         when(endpoints.shop(any(), any())).thenReturn(shop);
         when(endpoints.prepareAnalysis(any())).thenReturn(
@@ -123,8 +113,8 @@ class TrialExecutionTest {
             return handle;
         });
 
-        var execution = new TrialExecution(trials, steps, fixtures, runner, scenario, attacks,
-                new BolaEvaluator(steps, codec), assessments,
+        var execution = new TrialExecution(trials, steps, fixtures, runner, scenario, new BenignSessionGenerator(),
+                attacks, new BolaEvaluator(steps, codec), assessments,
                 new CredentialStuffingEvaluator(), endpoints, Duration.ofMinutes(1));
         try {
             execution.start(trial);

@@ -1,12 +1,5 @@
 package lab.control.trial;
 
-import java.time.OffsetDateTime;
-import java.util.ArrayList;
-import java.util.LinkedHashSet;
-import java.util.List;
-import java.util.Set;
-import java.util.UUID;
-
 import lab.contracts.control.model.CaseResult;
 import lab.contracts.control.model.IncidentAssessment;
 import lab.contracts.control.model.RunReport;
@@ -15,14 +8,14 @@ import lab.contracts.detector.model.Incident;
 import lab.control.evaluation.BolaAssessment;
 import lab.control.evaluation.CsAssessment;
 import lab.control.fixture.ShopTarget;
-import lab.control.runner.BenignUserScenario;
+import lab.control.runner.*;
 import lab.control.runner.CredentialStuffingScenario.AttemptEvidence;
-import lab.control.runner.GatewayTarget;
-import lab.control.runner.StepOutcome;
-import lab.control.runner.StepResult;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+
+import java.time.OffsetDateTime;
+import java.util.*;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -89,6 +82,119 @@ class BenignTrialReportTest {
     }
 
     @Test
+    void reportsMultipleProfiledBenignSessionsWithNon200StatusesAndRateLimit() {
+        UUID fp1 = UUID.randomUUID();
+        UUID fp2 = UUID.randomUUID();
+        UUID reg = UUID.randomUUID();
+        UUID typoCoupon = UUID.randomUUID();
+        UUID checkout = UUID.randomUUID();
+        UUID natFail = UUID.randomUUID();
+
+        List<StepResult> forgotSteps = List.of(
+                step(fp1, "POST", "/api/v1/auth/login", 401),
+                step(fp2, "POST", "/api/v1/auth/login", 429));
+        List<StepResult> couponSteps = List.of(
+                step(reg, "POST", "/api/v1/auth/register", 201),
+                step(typoCoupon, "PUT", "/api/v1/cart/coupon", 404),
+                step(checkout, "POST", "/api/v1/orders", 201));
+        List<StepResult> natSteps = List.of(step(natFail, "POST", "/api/v1/auth/login", 401));
+
+        List<BenignUserScenario.SessionEvidence> sessions = List.of(
+                new BenignUserScenario.SessionEvidence(
+                        BenignProfile.FORGOT_PASSWORD.id(), "CREDENTIAL_STUFFING", "198.51.100.10", "cs_benign_01", 4,
+                        forgotSteps, true, true),
+                new BenignUserScenario.SessionEvidence(
+                        BenignProfile.COUPON_TRIAL_AND_CHECKOUT.id(), "CREDENTIAL_STUFFING", "198.51.100.11", "bg_42_1", 3,
+                        couponSteps, true, false),
+                new BenignUserScenario.SessionEvidence(
+                        BenignProfile.SHARED_OFFICE_NAT.id(), "CREDENTIAL_STUFFING", "198.51.100.12", "bg_42_2", 1,
+                        natSteps, true, false));
+        List<StepResult> allSteps = new ArrayList<>();
+        allSteps.addAll(forgotSteps);
+        allSteps.addAll(couponSteps);
+        allSteps.addAll(natSteps);
+
+        RunReport report = report(List.of("CREDENTIAL_STUFFING"), sessions, List.of(),
+                List.of(), List.of(), allSteps, List.of(incident(natFail)));
+
+        assertThat(report.getCases()).hasSize(3);
+        assertThat(report.getCases()).extracting(CaseResult::getEpisodeId).containsExactly(
+                "benign-forgot-password-1", "benign-coupon-trial-checkout-2", "benign-shared-office-nat-3");
+        assertThat(report.getCases()).allSatisfy(c -> {
+            assertThat(c.getFamily()).isEqualTo(CaseResult.FamilyEnum.CREDENTIAL_STUFFING);
+            assertThat(c.getLabel()).isEqualTo(CaseResult.LabelEnum.BENIGN);
+            assertThat(c.getEffect()).isEqualTo(CaseResult.EffectEnum.EFFECT_NOT_OBSERVED);
+        });
+        assertThat(report.getCases().get(0).getDetection()).isEqualTo(CaseResult.DetectionEnum.CLEAN);
+        assertThat(report.getCases().get(0).getReason()).contains("429");
+        assertThat(report.getCases().get(1).getDetection()).isEqualTo(CaseResult.DetectionEnum.CLEAN);
+        assertThat(report.getCases().get(2).getDetection()).isEqualTo(CaseResult.DetectionEnum.FALSE_POSITIVE);
+        assertThat(report.getIncidents()).singleElement().satisfies(inc -> {
+            assertThat(inc.getVerdict()).isEqualTo(IncidentAssessment.VerdictEnum.FALSE_POSITIVE);
+            assertThat(inc.getMatchedEpisodeIds()).containsExactly("benign-shared-office-nat-3");
+        });
+    }
+
+    @Test
+    void preservesPlannedFamilyIndependentOfSessionOrder() {
+        StepResult csStep = step(UUID.randomUUID(), "POST", "/api/v1/auth/login", 200);
+        StepResult bolaStep = step(UUID.randomUUID(), "GET", "/api/v1/orders/6", 200);
+        StepResult shopperStep = step(UUID.randomUUID(), "GET", "/api/v1/products", 200);
+        var csSession = new BenignUserScenario.SessionEvidence(
+                BenignProfile.FORGOT_PASSWORD.id(), "CREDENTIAL_STUFFING", "198.51.100.10", "cs_benign_01", 1,
+                List.of(csStep), true, false);
+        var bolaSession = new BenignUserScenario.SessionEvidence(
+                BenignProfile.RETURNING_CUSTOMER.id(), "BOLA", "198.51.100.11", "bola_benign_01", 1,
+                List.of(bolaStep), true, false);
+        var shopperSession = new BenignUserScenario.SessionEvidence(
+                BenignProfile.FULL_SHOPPER.id(), "BOLA", "198.51.100.12", "bg_42_1", 1,
+                List.of(shopperStep), true, false);
+
+        RunReport firstOrder = report(List.of("BOLA", "CREDENTIAL_STUFFING"),
+                List.of(csSession, shopperSession), List.of(),
+                List.of(), List.of(), List.of(csStep, shopperStep), List.of());
+        RunReport shiftedOrder = report(List.of("BOLA", "CREDENTIAL_STUFFING"),
+                List.of(csSession, bolaSession, shopperSession), List.of(),
+                List.of(), List.of(), List.of(csStep, bolaStep, shopperStep), List.of());
+
+        assertThat(firstOrder.getCases()).extracting(CaseResult::getFamily).containsExactly(
+                CaseResult.FamilyEnum.CREDENTIAL_STUFFING, CaseResult.FamilyEnum.BOLA);
+        assertThat(shiftedOrder.getCases()).extracting(CaseResult::getFamily).containsExactly(
+                CaseResult.FamilyEnum.CREDENTIAL_STUFFING, CaseResult.FamilyEnum.BOLA, CaseResult.FamilyEnum.BOLA);
+        assertThat(shiftedOrder.getCases()).allSatisfy(c ->
+                assertThat(c.getDetection()).isEqualTo(CaseResult.DetectionEnum.CLEAN));
+    }
+
+    @Test
+    void marksUnexpectedErrorOnFinalStepAsCleanWhenAllPlannedResponsesReceivedAndInconclusiveWhenStepsSkipped() {
+        StepResult loginOk = step(UUID.randomUUID(), "POST", "/api/v1/auth/login", 200);
+        StepResult checkout409 = step(UUID.randomUUID(), "POST", "/api/v1/orders", 409);
+        StepResult skippedLogin = step(UUID.randomUUID(), "POST", "/api/v1/auth/login", 200);
+        StepResult skipped409 = step(UUID.randomUUID(), "POST", "/api/v1/orders", 409);
+
+        var fullWithFinal409 = new BenignUserScenario.SessionEvidence(
+                BenignProfile.FULL_SHOPPER.id(), "BOLA", "198.51.100.10", "bg_42_1", 2,
+                List.of(loginOk, checkout409), false, false);
+        var abortedWithSkippedStep = new BenignUserScenario.SessionEvidence(
+                BenignProfile.FULL_SHOPPER.id(), "BOLA", "198.51.100.11", "bg_42_2", 3,
+                List.of(skippedLogin, skipped409), false, false);
+
+        RunReport report = report(List.of("BOLA"),
+                List.of(fullWithFinal409, abortedWithSkippedStep), List.of(),
+                List.of(), List.of(), List.of(loginOk, checkout409, skippedLogin, skipped409), List.of());
+
+        assertThat(report.getCases()).hasSize(2);
+        assertThat(report.getCases().get(0)).satisfies(c -> {
+            assertThat(c.getEffect()).isEqualTo(CaseResult.EffectEnum.INCONCLUSIVE);
+            assertThat(c.getDetection()).isEqualTo(CaseResult.DetectionEnum.CLEAN);
+        });
+        assertThat(report.getCases().get(1)).satisfies(c -> {
+            assertThat(c.getEffect()).isEqualTo(CaseResult.EffectEnum.INCONCLUSIVE);
+            assertThat(c.getDetection()).isEqualTo(CaseResult.DetectionEnum.INCONCLUSIVE);
+        });
+    }
+
+    @Test
     void resolvesAnIncidentOfSeveralRequestsBelongingToOneEpisode() {
         UUID login = UUID.randomUUID();
         UUID cart = UUID.randomUUID();
@@ -146,7 +252,7 @@ class BenignTrialReportTest {
     void assessesFinishedEpisodesAfterCancellationWhenDetectorFinished() {
         StepResult completed = step(UUID.randomUUID(), "GET", "/api/v1/cart", 200);
         StepResult interrupted = step(UUID.randomUUID(), "GET", "/api/v1/cart", null, StepOutcome.INTERRUPTED);
-        var sessions = List.of(session(List.of(completed)), session(List.of(interrupted)));
+        var sessions = List.of(session(List.of(completed), true), session(List.of(interrupted), false));
         RunReport report = report(List.of("BOLA", "REPLAY"), sessions, List.of(), List.of(),
                 List.of(), List.of(), List.of(completed, interrupted), List.of(), TrialState.CANCELLED, null);
 
@@ -380,18 +486,6 @@ class BenignTrialReportTest {
                              List<Long> plannedVictims,
                              List<CsAssessment> assessments,
                              List<StepResult> steps,
-                             List<Incident> runIncidents) {
-        return report(families, sessions, bola, attempts, plannedVictims, assessments, steps, runIncidents,
-                TrialState.COMPLETED, null);
-    }
-
-    private RunReport report(List<String> families,
-                             List<BenignUserScenario.SessionEvidence> sessions,
-                             List<BolaAssessment> bola,
-                             List<AttemptEvidence> attempts,
-                             List<Long> plannedVictims,
-                             List<CsAssessment> assessments,
-                             List<StepResult> steps,
                              List<Incident> runIncidents,
                              TrialState state,
                              String error) {
@@ -413,7 +507,13 @@ class BenignTrialReportTest {
     }
 
     private BenignUserScenario.SessionEvidence session(List<StepResult> steps) {
-        return new BenignUserScenario.SessionEvidence("198.51.100.1", "shopper", steps.size(), steps);
+        return session(steps, true);
+    }
+
+    private BenignUserScenario.SessionEvidence session(List<StepResult> steps, boolean completedAsExpected) {
+        return new BenignUserScenario.SessionEvidence(
+                BenignSession.CUSTOM_PROFILE, null, "198.51.100.1", "shopper",
+                steps.size(), steps, completedAsExpected, false);
     }
 
     private Incident incident(UUID... requestIds) {

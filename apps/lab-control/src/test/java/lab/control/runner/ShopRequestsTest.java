@@ -36,6 +36,59 @@ class ShopRequestsTest {
     }
 
     @Test
+    void buildsValidatedRegisterCartCouponAndCheckoutRequests() {
+        var register = requests.register(GatewayTarget.PROTECTED, "198.51.100.10",
+                "new_user_1", "password-secret", "New User", "new_user_1@example.com");
+        assertThat(register.method()).isEqualTo("POST");
+        assertThat(register.route()).isEqualTo("/api/v1/auth/register");
+        assertThat(register.toString()).doesNotContain("password-secret");
+
+        var item = requests.setCartItem(GatewayTarget.PROTECTED, "198.51.100.10", "jwt-secret", 4L, 3);
+        assertThat(item.method()).isEqualTo("PUT");
+        assertThat(item.route()).isEqualTo("/api/v1/cart/items/4");
+        assertThat(item.body()).isEqualTo("{\"quantity\":3}");
+
+        var coupon = requests.selectCoupon(GatewayTarget.PROTECTED, "198.51.100.10", "jwt-secret", "VALID10");
+        assertThat(coupon.method()).isEqualTo("PUT");
+        assertThat(coupon.route()).isEqualTo("/api/v1/cart/coupon");
+        assertThat(coupon.body()).isEqualTo("{\"code\":\"VALID10\"}");
+
+        var checkout = requests.checkout(GatewayTarget.PROTECTED, "198.51.100.10", "jwt-secret",
+                "idemp-key-000001", 2L, 12900L);
+        assertThat(checkout.method()).isEqualTo("POST");
+        assertThat(checkout.route()).isEqualTo("/api/v1/orders");
+        assertThat(checkout.headers()).containsEntry("Idempotency-Key", "idemp-key-000001");
+        assertThat(checkout.body()).isEqualTo("{\"cartRevision\":2,\"quotedTotal\":12900}");
+        assertThat(checkout.toString()).doesNotContain("jwt-secret");
+    }
+
+    @Test
+    void buildsAuthorizedGetRequestsAndEncodesCatalogQuery() {
+        var profile = requests.getProfile(GatewayTarget.PROTECTED, "198.51.100.10", "jwt-secret", 15L);
+        assertThat(profile.method()).isEqualTo("GET");
+        assertThat(profile.route()).isEqualTo("/api/v1/users/15");
+        assertThat(profile.body()).isNull();
+
+        var filtered = requests.browseCatalog(GatewayTarget.PROTECTED, "198.51.100.10", "jwt-secret", "developer's 50% & +");
+        assertThat(filtered.method()).isEqualTo("GET");
+        assertThat(filtered.route()).isEqualTo("/api/v1/products?q=developer%27s%2050%25%20%26%20%2B");
+
+        var allProducts = requests.browseCatalog(GatewayTarget.PROTECTED, "198.51.100.10", "jwt-secret", null);
+        assertThat(allProducts.route()).isEqualTo("/api/v1/products");
+
+        var emptyQuery = requests.browseCatalog(GatewayTarget.PROTECTED, "198.51.100.10", "jwt-secret", "");
+        assertThat(emptyQuery.route()).isEqualTo("/api/v1/products");
+
+        var cart = requests.getCart(GatewayTarget.PROTECTED, "198.51.100.10", "jwt-secret");
+        assertThat(cart.method()).isEqualTo("GET");
+        assertThat(cart.route()).isEqualTo("/api/v1/cart");
+
+        var order = requests.getOrder(GatewayTarget.PROTECTED, "198.51.100.10", "jwt-secret", 42L);
+        assertThat(order.method()).isEqualTo("GET");
+        assertThat(order.route()).isEqualTo("/api/v1/orders/42");
+    }
+
+    @Test
     void rejectsALoginThatViolatesTheContract() {
         assertThatThrownBy(() -> requests.login(GatewayTarget.PROTECTED, "198.51.100.10", "cs_benign_01", ""))
                 .isInstanceOf(ContractValidationException.class);

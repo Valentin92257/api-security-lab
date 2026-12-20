@@ -1,23 +1,5 @@
 package lab.control.trial;
 
-import java.time.Duration;
-import java.time.Instant;
-import java.time.OffsetDateTime;
-import java.time.ZoneOffset;
-import java.util.ArrayList;
-import java.util.List;
-import java.util.Map;
-import java.util.Objects;
-import java.util.Set;
-import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
-import java.util.concurrent.atomic.AtomicReference;
-
 import jakarta.annotation.PreDestroy;
 import lab.contracts.detector.model.AnalysisStatus;
 import lab.contracts.detector.model.FinishAnalysisRequest;
@@ -26,33 +8,32 @@ import lab.contracts.runtime.model.RunSetup;
 import lab.contracts.runtime.model.RuntimeStatus;
 import lab.control.evaluation.BolaAssessment;
 import lab.control.evaluation.BolaEvaluator;
-import lab.control.evaluation.CsAssessment;
 import lab.control.evaluation.CredentialStuffingEvaluator;
+import lab.control.evaluation.CsAssessment;
 import lab.control.fixture.PreparedFixture;
 import lab.control.fixture.ShopFixtureManager;
 import lab.control.fixture.ShopTarget;
-import lab.control.fixture.model.FixtureProduct;
-import lab.control.fixture.model.FixtureUserRole;
 import lab.control.result.BolaAssessmentRepository;
 import lab.control.result.StepResultRepository;
-import lab.control.runner.BenignSession;
-import lab.control.runner.BenignUserScenario;
-import lab.control.runner.GatewayTarget;
-import lab.control.runner.RunContext;
-import lab.control.runner.RunHandle;
-import lab.control.runner.RunOutcome;
-import lab.control.runner.RunResult;
-import lab.control.runner.ScenarioRunner;
-import lab.control.runner.StepResult;
+import lab.control.runner.*;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
+import java.time.Duration;
+import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicReference;
+
 @Component
 public class TrialExecution {
     private static final Logger LOG = LoggerFactory.getLogger(TrialExecution.class);
     private static final Duration FINALIZATION_TIMEOUT = Duration.ofSeconds(30);
+    private static final int DEFAULT_BENIGN_STEP_BUDGET = 120;
     private static final List<ShopTarget> TARGETS = List.of(ShopTarget.VULNERABLE, ShopTarget.PROTECTED);
 
     private final TrialRepository trials;
@@ -60,6 +41,7 @@ public class TrialExecution {
     private final ShopFixtureManager fixtures;
     private final ScenarioRunner runner;
     private final BenignUserScenario scenario;
+    private final BenignSessionGenerator benignGenerator;
     private final AttackScenarios attacks;
     private final BolaEvaluator bolaEvaluator;
     private final BolaAssessmentRepository bolaAssessments;
@@ -71,8 +53,8 @@ public class TrialExecution {
     private final Map<UUID, RunHandle> handles = new ConcurrentHashMap<>();
 
     TrialExecution(TrialRepository trials, StepResultRepository steps, ShopFixtureManager fixtures,
-                   ScenarioRunner runner, BenignUserScenario scenario, AttackScenarios attacks,
-                   BolaEvaluator bolaEvaluator, BolaAssessmentRepository bolaAssessments,
+                   ScenarioRunner runner, BenignUserScenario scenario, BenignSessionGenerator benignGenerator,
+                   AttackScenarios attacks, BolaEvaluator bolaEvaluator, BolaAssessmentRepository bolaAssessments,
                    CredentialStuffingEvaluator csEvaluator,
                    TrialEndpoints endpoints,
                    @Value("${lab.runner.run-timeout:PT5M}") Duration runTimeout) {
@@ -81,6 +63,7 @@ public class TrialExecution {
         this.fixtures = fixtures;
         this.runner = runner;
         this.scenario = scenario;
+        this.benignGenerator = benignGenerator;
         this.attacks = attacks;
         this.bolaEvaluator = bolaEvaluator;
         this.bolaAssessments = bolaAssessments;
@@ -109,8 +92,13 @@ public class TrialExecution {
             checkCancellation(trial.id());
             endpoints.requireCredentials();
             var fixture = fixtures.prepare(fixtures.generate(trial.seed(), trial.createdAt().toInstant()));
-            var sessions = sessions(trial.families().size(), fixture);
             var attackPlan = attacks.plan(trial.families(), fixture.manifest());
+            long remainingSteps = RunContext.maxSteps() - attackPlan.plannedSteps();
+            int benignBudget = (int) Math.min(remainingSteps, DEFAULT_BENIGN_STEP_BUDGET);
+            if (benignBudget < BenignSessionGenerator.MIN_STEP_BUDGET) {
+                throw new IllegalArgumentException("План прогона превышает бюджет шагов");
+            }
+            var sessions = benignGenerator.generate(fixture.manifest(), trial.families(), trial.seed(), benignBudget);
             long benignSteps = sessions.stream().mapToLong(session -> session.actions().size()).sum();
             if (benignSteps + attackPlan.plannedSteps() > RunContext.maxSteps()) {
                 throw new IllegalArgumentException("План прогона превышает бюджет шагов");
@@ -307,7 +295,7 @@ public class TrialExecution {
     }
 
     private List<Incident> finishAnalysis(UUID runId, UUID instanceId, int gatewaySequence, int shopSequence,
-                                         List<StepResult> saved) {
+                                          List<StepResult> saved) {
         Instant deadline = Instant.now().plus(FINALIZATION_TIMEOUT);
         AnalysisStatus status = endpoints.finishAnalysis(runId,
                 new FinishAnalysisRequest(gatewaySequence, shopSequence, utc(deadline)));
@@ -356,18 +344,9 @@ public class TrialExecution {
         }
     }
 
-    private static List<BenignSession> sessions(int count, PreparedFixture fixture) {
-        var user = fixture.manifest().usersByRole(FixtureUserRole.EMPTY_CART_USER).getFirst();
-        var product = fixture.manifest().products().stream().filter(FixtureProduct::published).findFirst().orElseThrow();
-        List<BenignSession> plan = new ArrayList<>(count);
-        for (int i = 0; i < count; i++) {
-            plan.add(BenignSession.shopper("198.51.100." + (i + 1), user.login(), user.password(), "", product.id(), 1));
-        }
-        return List.copyOf(plan);
-    }
-
     private static boolean successful(List<BenignSession> sessions, List<BenignUserScenario.SessionEvidence> evidence) {
-        return sessions.size() == evidence.size() && evidence.stream().allMatch(BenignTrialReport::successful);
+        return sessions.size() == evidence.size()
+                && evidence.stream().allMatch(BenignUserScenario.SessionEvidence::isSuccessful);
     }
 
     private static OffsetDateTime utc(Instant instant) {
