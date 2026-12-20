@@ -619,6 +619,61 @@ class TrialReportMapperTest {
     }
 
     @Test
+    void inconclusiveRunKeepsItsOwnErrorWhenIntegrityProblemsExist() {
+        UUID requestId = UUID.randomUUID();
+        UUID incidentId = UUID.randomUUID();
+        List<StepResult> steps = List.of(step(requestId, "GET", "/api/v1/cart", 200));
+        List<Incident> incidents = List.of(
+                new Incident(incidentId, NOW, new LinkedHashSet<>(List.of(requestId)), "synthetic"),
+                new Incident(incidentId, NOW, new LinkedHashSet<>(List.of(requestId)), "synthetic"));
+        var finished = new TrialExecution.FinishedRun(runId, ShopTarget.VULNERABLE, TrialState.INCONCLUSIVE,
+                List.of(session(steps)), incidents, "Не удалось оценить кейсы attack-семейств: REPLAY",
+                steps.size(), true, List.of(), List.of(), steps,
+                attackRun(new AttackScenarios.CredentialStuffingRun(List.of(), List.of(), List.of(), 0)),
+                List.of());
+
+        TrialReport trial = trialReport(List.of("BOLA"), finished);
+
+        assertThat(trial.getState()).isEqualTo(TrialReport.StateEnum.INCONCLUSIVE);
+        assertThat(trial.getRuns().getFirst().getState()).isEqualTo(RunReport.StateEnum.INCONCLUSIVE);
+        assertThat(trial.getRuns().getFirst().getError())
+                .isEqualTo("Не удалось оценить кейсы attack-семейств: REPLAY");
+    }
+
+    @Test
+    void keepsTheOtherRunWhenOneRunReportCannotBeAssembled() {
+        var broken = new TrialExecution.FinishedRun(runId, ShopTarget.VULNERABLE, TrialState.COMPLETED,
+                List.of(), List.of(), null, 0, true, List.of(), List.of(), List.of(),
+                attackRun(new AttackScenarios.CredentialStuffingRun(List.of(), List.of(), List.of(), 0)),
+                List.of(new FamilyCase("ij-canary-leak", "injection-01", "UNKNOWN_FAMILY",
+                        true, FamilyCase.Effect.INCONCLUSIVE, List.of(), "Проверка не выполнена")));
+        var healthy = new TrialExecution.FinishedRun(UUID.randomUUID(), ShopTarget.PROTECTED,
+                TrialState.COMPLETED, List.of(), List.of(), null, 0, true, List.of(), List.of(), List.of(),
+                attackRun(new AttackScenarios.CredentialStuffingRun(List.of(), List.of(), List.of(), 0)),
+                List.of());
+        var trial = new TrialSnapshot(trialId, List.of("INJECTION"), 42, null, "RUNNING", NOW, 0, 0, true, null);
+
+        TrialReport report = TrialReportMapper.trial(trial, TrialState.COMPLETED, List.of(broken, healthy));
+
+        assertThat(report.getState()).isEqualTo(TrialReport.StateEnum.INCONCLUSIVE);
+        assertThat(report.getRuns()).hasSize(2);
+        assertThat(report.getRuns().get(0).getState()).isEqualTo(RunReport.StateEnum.INCONCLUSIVE);
+        assertThat(report.getRuns().get(0).getError()).contains("Не удалось сформировать отчёт прогона");
+        assertThat(report.getRuns().get(1).getState()).isEqualTo(RunReport.StateEnum.COMPLETED);
+    }
+
+    @Test
+    void fallbackReportKeepsTrialIdentityAndStateWithoutRuns() {
+        var trial = new TrialSnapshot(trialId, List.of("BOLA"), 42, null, "RUNNING", NOW, 0, 0, true, null);
+
+        TrialReport report = TrialReportMapper.fallback(trial, TrialState.INCONCLUSIVE);
+
+        assertThat(report.getTrialId()).isEqualTo(trialId);
+        assertThat(report.getState()).isEqualTo(TrialReport.StateEnum.INCONCLUSIVE);
+        assertThat(report.getRuns()).isEmpty();
+    }
+
+    @Test
     void unfinishedAnalysisKeepsIncidentsNullAndDetectionInconclusive() {
         StepResult saved = step(UUID.randomUUID(), "GET", "/api/v1/cart", 200);
         RunReport report = report(List.of("BOLA"), List.of(session(List.of(saved))), List.of(),
