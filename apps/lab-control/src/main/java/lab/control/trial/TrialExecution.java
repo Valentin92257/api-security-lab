@@ -143,7 +143,7 @@ public class TrialExecution {
             cleanupSafe = false;
         }
         try {
-            var report = TrialReportMapper.trial(trial, state, reports);
+            var report = BenignTrialReport.trial(trial, state, reports);
             if (state == TrialState.COMPLETED && report.getState() == TrialReport.StateEnum.INCONCLUSIVE) {
                 state = TrialState.INCONCLUSIVE;
                 error = "Отчёт прогона нарушает обязательные условия контракта; подробности в отчёте";

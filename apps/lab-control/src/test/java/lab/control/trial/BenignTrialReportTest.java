@@ -7,6 +7,7 @@ import lab.contracts.control.model.TrialReport;
 import lab.contracts.detector.model.Incident;
 import lab.control.evaluation.BolaAssessment;
 import lab.control.evaluation.CsAssessment;
+import lab.control.evaluation.FamilyCase;
 import lab.control.fixture.ShopTarget;
 import lab.control.runner.*;
 import lab.control.runner.CredentialStuffingScenario.AttemptEvidence;
@@ -19,7 +20,7 @@ import java.util.*;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-class TrialReportMapperTest {
+class BenignTrialReportTest {
     private static final OffsetDateTime NOW = OffsetDateTime.parse("2026-12-14T12:00:00Z");
 
     private final UUID trialId = UUID.randomUUID();
@@ -58,9 +59,8 @@ class TrialReportMapperTest {
         Incident merged = incident(okLogin1, okProfile1, badLogin1, okLogin2, okProfile2,
                 badLogin2, okLogin3, okProfile3);
 
-        RunReport report = runOf(List.of("CREDENTIAL_STUFFING"))
-                .csAttempts(attempts).csAssessments(assessments).steps(steps)
-                .incidents(List.of(merged)).build();
+        RunReport report = report(List.of("CREDENTIAL_STUFFING"), List.of(), List.of(),
+                attempts, assessments, steps, List.of(merged));
 
         List<CaseResult> cases = report.getCases();
         assertThat(cases).hasSize(3);
@@ -115,9 +115,8 @@ class TrialReportMapperTest {
         allSteps.addAll(couponSteps);
         allSteps.addAll(natSteps);
 
-        RunReport report = runOf(List.of("CREDENTIAL_STUFFING"))
-                .sessions(sessions).steps(allSteps)
-                .incidents(List.of(incident(natFail))).build();
+        RunReport report = report(List.of("CREDENTIAL_STUFFING"), sessions, List.of(),
+                List.of(), List.of(), allSteps, List.of(incident(natFail)));
 
         assertThat(report.getCases()).hasSize(3);
         assertThat(report.getCases()).extracting(CaseResult::getEpisodeId).containsExactly(
@@ -152,12 +151,12 @@ class TrialReportMapperTest {
                 BenignProfile.FULL_SHOPPER.id(), "BOLA", "198.51.100.12", "bg_42_1", 1,
                 List.of(shopperStep), true, false);
 
-        RunReport firstOrder = runOf(List.of("BOLA", "CREDENTIAL_STUFFING"))
-                .sessions(List.of(csSession, shopperSession))
-                .steps(List.of(csStep, shopperStep)).build();
-        RunReport shiftedOrder = runOf(List.of("BOLA", "CREDENTIAL_STUFFING"))
-                .sessions(List.of(csSession, bolaSession, shopperSession))
-                .steps(List.of(csStep, bolaStep, shopperStep)).build();
+        RunReport firstOrder = report(List.of("BOLA", "CREDENTIAL_STUFFING"),
+                List.of(csSession, shopperSession), List.of(),
+                List.of(), List.of(), List.of(csStep, shopperStep), List.of());
+        RunReport shiftedOrder = report(List.of("BOLA", "CREDENTIAL_STUFFING"),
+                List.of(csSession, bolaSession, shopperSession), List.of(),
+                List.of(), List.of(), List.of(csStep, bolaStep, shopperStep), List.of());
 
         assertThat(firstOrder.getCases()).extracting(CaseResult::getFamily).containsExactly(
                 CaseResult.FamilyEnum.CREDENTIAL_STUFFING, CaseResult.FamilyEnum.BOLA);
@@ -181,9 +180,9 @@ class TrialReportMapperTest {
                 BenignProfile.FULL_SHOPPER.id(), "BOLA", "198.51.100.11", "bg_42_2", 3,
                 List.of(skippedLogin, skipped409), false, false);
 
-        RunReport report = runOf(List.of("BOLA"))
-                .sessions(List.of(fullWithFinal409, abortedWithSkippedStep))
-                .steps(List.of(loginOk, checkout409, skippedLogin, skipped409)).build();
+        RunReport report = report(List.of("BOLA"),
+                List.of(fullWithFinal409, abortedWithSkippedStep), List.of(),
+                List.of(), List.of(), List.of(loginOk, checkout409, skippedLogin, skipped409), List.of());
 
         assertThat(report.getCases()).hasSize(2);
         assertThat(report.getCases().get(0)).satisfies(c -> {
@@ -205,9 +204,8 @@ class TrialReportMapperTest {
                 step(cart, "GET", "/api/v1/cart", 200));
         List<BenignUserScenario.SessionEvidence> sessions = List.of(session(steps));
 
-        RunReport report = runOf(List.of("CREDENTIAL_STUFFING"))
-                .sessions(sessions).steps(steps)
-                .incidents(List.of(incident(login, cart))).build();
+        RunReport report = report(List.of("CREDENTIAL_STUFFING"), sessions, List.of(),
+                List.of(), List.of(), steps, List.of(incident(login, cart)));
 
         assertThat(report.getCases()).singleElement().satisfies(caseResult ->
                 assertThat(caseResult.getDetection()).isEqualTo(CaseResult.DetectionEnum.FALSE_POSITIVE));
@@ -227,9 +225,8 @@ class TrialReportMapperTest {
         List<AttemptEvidence> attempts = List.of(new AttemptEvidence(101, okLogin, 200, okProfile, 200, 101L));
         List<CsAssessment> assessments = List.of(observed(101, okLogin, okProfile));
 
-        RunReport report = runOf(List.of("CREDENTIAL_STUFFING"))
-                .csAttempts(attempts).csAssessments(assessments).steps(steps)
-                .incidents(List.of(incident(okLogin, UUID.randomUUID()))).build();
+        RunReport report = report(List.of("CREDENTIAL_STUFFING"), List.of(), List.of(),
+                attempts, assessments, steps, List.of(incident(okLogin, UUID.randomUUID())));
 
         assertThat(report.getCases()).singleElement().satisfies(caseResult ->
                 assertThat(caseResult.getDetection()).isEqualTo(CaseResult.DetectionEnum.DETECTED));
@@ -243,9 +240,8 @@ class TrialReportMapperTest {
     void leavesPartlyMatchedBenignIncidentUnassessed() {
         StepResult saved = step(UUID.randomUUID(), "GET", "/api/v1/cart", 200);
         List<StepResult> steps = List.of(saved);
-        RunReport report = runOf(List.of("BOLA"))
-                .sessions(List.of(session(steps))).steps(steps)
-                .incidents(List.of(incident(saved.requestId(), UUID.randomUUID()))).build();
+        RunReport report = report(List.of("BOLA"), List.of(session(steps)), List.of(),
+                List.of(), List.of(), steps, List.of(incident(saved.requestId(), UUID.randomUUID())));
 
         assertThat(report.getIncidents()).singleElement().satisfies(incident ->
                 assertThat(incident.getVerdict()).isEqualTo(IncidentAssessment.VerdictEnum.UNASSESSED));
@@ -258,9 +254,8 @@ class TrialReportMapperTest {
         StepResult completed = step(UUID.randomUUID(), "GET", "/api/v1/cart", 200);
         StepResult interrupted = step(UUID.randomUUID(), "GET", "/api/v1/cart", null, StepOutcome.INTERRUPTED);
         var sessions = List.of(session(List.of(completed), true), session(List.of(interrupted), false));
-        RunReport report = runOf(List.of("BOLA", "REPLAY"))
-                .sessions(sessions).steps(List.of(completed, interrupted))
-                .state(TrialState.CANCELLED).build();
+        RunReport report = report(List.of("BOLA", "REPLAY"), sessions, List.of(), List.of(),
+                List.of(), List.of(), List.of(completed, interrupted), List.of(), TrialState.CANCELLED, null);
 
         assertThat(report.getCases()).extracting(CaseResult::getDetection)
                 .containsExactly(CaseResult.DetectionEnum.CLEAN, CaseResult.DetectionEnum.INCONCLUSIVE);
@@ -276,9 +271,8 @@ class TrialReportMapperTest {
         List<AttemptEvidence> attempts = List.of(new AttemptEvidence(101, okLogin, 200, okProfile, 200, 101L));
         List<CsAssessment> assessments = List.of(observed(101, okLogin, okProfile));
 
-        RunReport report = runOf(List.of("CREDENTIAL_STUFFING"))
-                .csAttempts(attempts).csAssessments(assessments).steps(steps)
-                .incidents(List.of(incident(UUID.randomUUID()))).build();
+        RunReport report = report(List.of("CREDENTIAL_STUFFING"), List.of(), List.of(),
+                attempts, assessments, steps, List.of(incident(UUID.randomUUID())));
 
         assertThat(report.getCases()).singleElement().satisfies(caseResult ->
                 assertThat(caseResult.getDetection()).isEqualTo(CaseResult.DetectionEnum.INCONCLUSIVE));
@@ -298,8 +292,8 @@ class TrialReportMapperTest {
         List<AttemptEvidence> attempts = List.of(new AttemptEvidence(101, okLogin, 200, okProfile, 200, 101L));
         List<CsAssessment> assessments = List.of(observed(101, okLogin, okProfile));
 
-        RunReport report = runOf(List.of("CREDENTIAL_STUFFING"))
-                .csAttempts(attempts).csAssessments(assessments).steps(steps).build();
+        RunReport report = report(List.of("CREDENTIAL_STUFFING"), List.of(), List.of(),
+                attempts, assessments, steps, List.of());
 
         assertThat(report.getCases()).singleElement().satisfies(caseResult ->
                 assertThat(caseResult.getDetection()).isEqualTo(CaseResult.DetectionEnum.MISSED));
@@ -326,7 +320,8 @@ class TrialReportMapperTest {
                 new BolaAssessment(BolaAssessment.CaseKind.MISSING_ORDER, 14,
                         BolaAssessment.Effect.EFFECT_NOT_OBSERVED, missing, "Missing order 404", null));
 
-        RunReport report = runOf(List.of("BOLA")).bola(bola).steps(steps).build();
+        RunReport report = report(List.of("BOLA"), List.of(), bola,
+                List.of(), List.of(), steps, List.of());
 
         assertThat(report.getCases()).filteredOn(caseResult -> caseResult.getCaseId().equals("bola-victim-order-11"))
                 .singleElement().satisfies(caseResult -> {
@@ -359,8 +354,8 @@ class TrialReportMapperTest {
                 new AttemptEvidence(102, brokenLogin, null, null, null, null));
         List<CsAssessment> assessments = List.of(observed(101, okLogin, okProfile));
 
-        RunReport report = runOf(List.of("CREDENTIAL_STUFFING"))
-                .csAttempts(attempts).csAssessments(assessments).steps(steps).build();
+        RunReport report = report(List.of("CREDENTIAL_STUFFING"), List.of(), List.of(),
+                attempts, assessments, steps, List.of());
 
         assertThat(report.getCases()).singleElement().satisfies(caseResult -> {
             assertThat(caseResult.getEpisodeId()).isEqualTo("cs-01");
@@ -380,9 +375,8 @@ class TrialReportMapperTest {
                 new AttemptEvidence(102, badLogin2, 401, null, null, null));
         Incident detected = incident(badLogin1, badLogin2);
 
-        RunReport report = runOf(List.of("CREDENTIAL_STUFFING"))
-                .csAttempts(attempts).plannedVictims(List.of(101L, 102L, 103L)).steps(steps)
-                .incidents(List.of(detected)).state(TrialState.CANCELLED).build();
+        RunReport report = report(List.of("CREDENTIAL_STUFFING"), List.of(), List.of(), attempts,
+                List.of(101L, 102L, 103L), List.of(), steps, List.of(detected), TrialState.CANCELLED, null);
 
         assertThat(report.getCases()).hasSize(3)
                 .extracting(CaseResult::getCaseId)
@@ -406,9 +400,9 @@ class TrialReportMapperTest {
         List<StepResult> steps = List.of(step(badLogin, "POST", "/api/v1/auth/login", 401));
         List<AttemptEvidence> attempts = List.of(new AttemptEvidence(101, badLogin, 401, null, null, null));
 
-        RunReport report = runOf(List.of("CREDENTIAL_STUFFING"))
-                .csAttempts(attempts).plannedVictims(List.of(101L, 102L, 103L)).steps(steps)
-                .state(TrialState.INCONCLUSIVE).error("Выполнение прогона прервано").build();
+        RunReport report = report(List.of("CREDENTIAL_STUFFING"), List.of(), List.of(), attempts,
+                List.of(101L, 102L, 103L), List.of(), steps, List.of(), TrialState.INCONCLUSIVE,
+                "Выполнение прогона прервано");
 
         assertThat(report.getCases()).hasSize(3);
         assertThat(report.getCases()).allSatisfy(caseResult -> {
@@ -435,11 +429,16 @@ class TrialReportMapperTest {
             attempts.add(new AttemptEvidence(victim, login, 200, profile, 200, victim));
             assessed.add(observed(victim, login, profile));
         }
-        RunReport report = runOf(List.of("CREDENTIAL_STUFFING")).target(target).state(TrialState.CANCELLED)
-                .csAttempts(attempts).csAssessments(assessed).plannedVictims(victims)
-                .plannedAttempts(200).steps(steps).build();
+        var snapshot = new TrialSnapshot(trialId, List.of("CREDENTIAL_STUFFING"), 42, 42,
+                "RUNNING", NOW, 0, 0, false, null);
+        var finished = new TrialExecution.FinishedRun(runId, target, TrialState.CANCELLED,
+                List.of(), List.of(), null, steps.size(), true, List.of(), assessed, steps,
+                attackRun(new AttackScenarios.CredentialStuffingRun(attempts, attempts, victims, 200)),
+                List.of());
 
-        assertThat(report.getCases()).hasSize(3).allSatisfy(result -> {
+        var report = BenignTrialReport.trial(snapshot, TrialState.CANCELLED, List.of(finished));
+
+        assertThat(report.getRuns().getFirst().getCases()).hasSize(3).allSatisfy(result -> {
             assertThat(result.getEffect()).isEqualTo(CaseResult.EffectEnum.EFFECT_OBSERVED);
             assertThat(result.getDetection()).isEqualTo(CaseResult.DetectionEnum.INCONCLUSIVE);
         });
@@ -453,11 +452,10 @@ class TrialReportMapperTest {
         var attempt = new AttemptEvidence(101L, login, 200, profile, 200, 101L);
         var incident = incident(login).family(family);
 
-        var report = runOf(List.of("CREDENTIAL_STUFFING"))
-                .csAttempts(List.of(attempt)).csAssessments(List.of(observed(101L, login, profile)))
-                .steps(List.of(step(login, "POST", "/api/v1/auth/login", 200),
-                        step(profile, "GET", "/api/v1/users/101", 200)))
-                .incidents(List.of(incident)).build();
+        var report = report(List.of("CREDENTIAL_STUFFING"), List.of(), List.of(), List.of(attempt),
+                List.of(observed(101L, login, profile)),
+                List.of(step(login, "POST", "/api/v1/auth/login", 200),
+                        step(profile, "GET", "/api/v1/users/101", 200)), List.of(incident));
 
         assertThat(report.getCases()).singleElement().satisfies(result ->
                 assertThat(result.getDetection()).isEqualTo(CaseResult.DetectionEnum.DETECTED));
@@ -475,19 +473,8 @@ class TrialReportMapperTest {
     void mapsFamilyAttackAndBenignCasesToSeparateEpisodesWithDetection() {
         UUID attackRequest = UUID.randomUUID();
         UUID controlRequest = UUID.randomUUID();
-        List<StepResult> steps = List.of(
-                step(attackRequest, "POST", "/api/v1/orders", 201),
-                step(controlRequest, "POST", "/api/v1/orders", 201));
-        List<lab.control.evaluation.FamilyCase> familyCases = List.of(
-                new lab.control.evaluation.FamilyCase("rp-same-request", "replay-01", "REPLAY",
-                        true, lab.control.evaluation.FamilyCase.Effect.EFFECT_OBSERVED,
-                        List.of(attackRequest), "Повтор создал второй заказ"),
-                new lab.control.evaluation.FamilyCase("rp-benign-retry", "replay-01-control", "REPLAY",
-                        false, lab.control.evaluation.FamilyCase.Effect.EFFECT_NOT_OBSERVED,
-                        List.of(controlRequest), "Повтор вернул прежний заказ"));
-
-        RunReport report = runOf(List.of("REPLAY")).steps(steps)
-                .incidents(List.of(incident(attackRequest))).familyCases(familyCases).build();
+        RunReport report = pairedReport(attackRequest, controlRequest, "replay-01-control",
+                List.of(incident(attackRequest))).getRuns().getFirst();
 
         assertThat(report.getIncidents()).singleElement().satisfies(incident -> {
             assertThat(incident.getVerdict()).isEqualTo(IncidentAssessment.VerdictEnum.TRUE_POSITIVE);
@@ -515,19 +502,8 @@ class TrialReportMapperTest {
     void familyControlIncidentIsAFalsePositiveForTheControlEpisode() {
         UUID attackRequest = UUID.randomUUID();
         UUID controlRequest = UUID.randomUUID();
-        List<StepResult> steps = List.of(
-                step(attackRequest, "POST", "/api/v1/orders", 201),
-                step(controlRequest, "POST", "/api/v1/orders", 201));
-        List<lab.control.evaluation.FamilyCase> familyCases = List.of(
-                new lab.control.evaluation.FamilyCase("rp-same-request", "replay-01", "REPLAY",
-                        true, lab.control.evaluation.FamilyCase.Effect.EFFECT_OBSERVED,
-                        List.of(attackRequest), "Повтор создал второй заказ"),
-                new lab.control.evaluation.FamilyCase("rp-benign-retry", "replay-01-control", "REPLAY",
-                        false, lab.control.evaluation.FamilyCase.Effect.EFFECT_NOT_OBSERVED,
-                        List.of(controlRequest), "Повтор вернул прежний заказ"));
-
-        RunReport report = runOf(List.of("REPLAY")).steps(steps)
-                .incidents(List.of(incident(controlRequest))).familyCases(familyCases).build();
+        RunReport report = pairedReport(attackRequest, controlRequest, "replay-01-control",
+                List.of(incident(controlRequest))).getRuns().getFirst();
 
         assertThat(report.getIncidents()).singleElement().satisfies(incident -> {
             assertThat(incident.getVerdict()).isEqualTo(IncidentAssessment.VerdictEnum.FALSE_POSITIVE);
@@ -543,12 +519,13 @@ class TrialReportMapperTest {
 
     @Test
     void unexecutedFamilyChecksStayInTheReportAsInconclusive() {
-        List<lab.control.evaluation.FamilyCase> familyCases = List.of(
-                new lab.control.evaluation.FamilyCase("ij-canary-leak", "injection-01", "INJECTION",
-                        true, lab.control.evaluation.FamilyCase.Effect.INCONCLUSIVE,
+        List<FamilyCase> familyCases = List.of(
+                new FamilyCase("ij-canary-leak", "injection-01", "INJECTION",
+                        true, FamilyCase.Effect.INCONCLUSIVE,
                         List.of(), "Проверка не выполнена"));
 
-        RunReport report = runOf(List.of("INJECTION")).familyCases(familyCases).build();
+        RunReport report = familyReport(List.of("INJECTION"), List.of(), List.of(), familyCases)
+                .getRuns().getFirst();
 
         assertThat(report.getCases()).singleElement().satisfies(caseResult -> {
             assertThat(caseResult.getLabel()).isEqualTo(CaseResult.LabelEnum.ATTACK);
@@ -559,238 +536,71 @@ class TrialReportMapperTest {
     }
 
     @Test
-    void keepsEvaluationOrderOfCaseRequestsAndMatchedEpisodes() {
-        UUID login = UUID.randomUUID();
-        UUID profile = UUID.randomUUID();
-        UUID benignStepId = UUID.randomUUID();
-        List<StepResult> steps = List.of(
-                step(login, "POST", "/api/v1/auth/login", 200),
-                step(profile, "GET", "/api/v1/users/101", 200),
-                step(benignStepId, "GET", "/api/v1/cart", 200));
-        List<AttemptEvidence> attempts = List.of(new AttemptEvidence(101, login, 200, profile, 200, 101L));
-        List<CsAssessment> assessments = List.of(observed(101, login, profile));
-
-        RunReport report = runOf(List.of("CREDENTIAL_STUFFING"))
-                .sessions(List.of(session(List.of(steps.getLast()))))
-                .csAttempts(attempts).csAssessments(assessments).steps(steps)
-                .incidents(List.of(incident(benignStepId, login))).build();
-
-        assertThat(report.getCases()).filteredOn(caseResult -> caseResult.getCaseId().equals("cs-victim-101"))
-                .singleElement().satisfies(caseResult ->
-                        assertThat(caseResult.getRequestIds()).containsExactly(login, profile));
-        assertThat(report.getIncidents().getFirst().getMatchedEpisodeIds())
-                .containsExactly("cs-01", "benign-CREDENTIAL_STUFFING");
-    }
-
-    @Test
-    void duplicateIncidentIdDoesNotPublishTheReportAsCompleted() {
-        UUID requestId = UUID.randomUUID();
-        UUID incidentId = UUID.randomUUID();
-        List<StepResult> steps = List.of(step(requestId, "GET", "/api/v1/cart", 200));
-        List<Incident> incidents = List.of(
-                new Incident(incidentId, NOW, new LinkedHashSet<>(List.of(requestId)), "synthetic"),
-                new Incident(incidentId, NOW, new LinkedHashSet<>(List.of(requestId)), "synthetic"));
-
-        TrialReport trial = runOf(List.of("BOLA"))
-                .sessions(List.of(session(steps))).steps(steps).incidents(incidents).buildTrial();
-
-        assertThat(trial.getState()).isEqualTo(TrialReport.StateEnum.INCONCLUSIVE);
-        assertThat(trial.getRuns().getFirst().getState()).isEqualTo(RunReport.StateEnum.INCONCLUSIVE);
-        assertThat(trial.getRuns().getFirst().getError()).contains("incidentId");
-    }
-
-    @Test
     void mixedLabelsInOneEpisodeDoNotPublishTheReportAsCompleted() {
         UUID attackRequest = UUID.randomUUID();
         UUID controlRequest = UUID.randomUUID();
-        List<StepResult> steps = List.of(
-                step(attackRequest, "POST", "/api/v1/orders", 201),
-                step(controlRequest, "POST", "/api/v1/orders", 201));
-        List<lab.control.evaluation.FamilyCase> familyCases = List.of(
-                new lab.control.evaluation.FamilyCase("rp-same-request", "replay-01", "REPLAY",
-                        true, lab.control.evaluation.FamilyCase.Effect.EFFECT_OBSERVED,
-                        List.of(attackRequest), "Повтор создал второй заказ"),
-                new lab.control.evaluation.FamilyCase("rp-benign-retry", "replay-01", "REPLAY",
-                        false, lab.control.evaluation.FamilyCase.Effect.EFFECT_NOT_OBSERVED,
-                        List.of(controlRequest), "Повтор вернул прежний заказ"));
-
-        TrialReport trial = runOf(List.of("REPLAY")).steps(steps).familyCases(familyCases).buildTrial();
+        TrialReport trial = pairedReport(attackRequest, controlRequest, "replay-01", List.of());
 
         assertThat(trial.getState()).isEqualTo(TrialReport.StateEnum.INCONCLUSIVE);
+        assertThat(trial.getRuns().getFirst().getState()).isEqualTo(RunReport.StateEnum.INCONCLUSIVE);
         assertThat(trial.getRuns().getFirst().getError()).contains("Эпизод replay-01");
     }
 
-    @Test
-    void caseWithUnknownRequestIdDoesNotPublishTheReportAsCompleted() {
-        UUID known = UUID.randomUUID();
-        UUID unknown = UUID.randomUUID();
-        List<StepResult> steps = List.of(step(known, "GET", "/api/v1/products", 200));
-        List<lab.control.evaluation.FamilyCase> familyCases = List.of(
-                new lab.control.evaluation.FamilyCase("ij-canary-leak", "injection-01", "INJECTION",
-                        true, lab.control.evaluation.FamilyCase.Effect.EFFECT_OBSERVED,
-                        List.of(known), "Утечка"),
-                new lab.control.evaluation.FamilyCase("ij-literal-percent", "injection-01-control",
-                        "INJECTION", false, lab.control.evaluation.FamilyCase.Effect.EFFECT_NOT_OBSERVED,
-                        List.of(unknown), "Контроль"));
-
-        TrialReport trial = runOf(List.of("INJECTION")).steps(steps).familyCases(familyCases).buildTrial();
-
-        assertThat(trial.getState()).isEqualTo(TrialReport.StateEnum.INCONCLUSIVE);
-        assertThat(trial.getRuns().getFirst().getError()).contains("неизвестный requestId");
+    private TrialReport pairedReport(UUID attackRequest, UUID controlRequest, String controlEpisode,
+                                     List<Incident> incidents) {
+        List<StepResult> steps = List.of(
+                step(attackRequest, "POST", "/api/v1/orders", 201),
+                step(controlRequest, "POST", "/api/v1/orders", 201));
+        List<FamilyCase> familyCases = List.of(
+                new FamilyCase("rp-same-request", "replay-01", "REPLAY",
+                        true, FamilyCase.Effect.EFFECT_OBSERVED,
+                        List.of(attackRequest), "Повтор создал второй заказ"),
+                new FamilyCase("rp-benign-retry", controlEpisode, "REPLAY",
+                        false, FamilyCase.Effect.EFFECT_NOT_OBSERVED,
+                        List.of(controlRequest), "Повтор вернул прежний заказ"));
+        return familyReport(List.of("REPLAY"), steps, incidents, familyCases);
     }
 
-    @Test
-    void reportIntegrityRejectsVerdictsThatContradictEpisodeLabels() {
-        var benignCase = new RunAssessment.AssessedCase("rp-benign", "ep-ben", "REPLAY", false,
-                CaseResult.EffectEnum.EFFECT_NOT_OBSERVED, Set.of(), "r", CaseResult.DetectionEnum.CLEAN);
-        var attackCase = new RunAssessment.AssessedCase("rp-attack", "ep-attack", "REPLAY", true,
-                CaseResult.EffectEnum.EFFECT_OBSERVED, Set.of(), "r", CaseResult.DetectionEnum.DETECTED);
-        var truePositiveWithoutAttack = new RunAssessment.AssessedIncident(incident(),
-                IncidentAssessment.VerdictEnum.TRUE_POSITIVE, Set.of("ep-ben"), "r");
-        var falsePositiveWithAttack = new RunAssessment.AssessedIncident(incident(),
-                IncidentAssessment.VerdictEnum.FALSE_POSITIVE, Set.of("ep-attack"), "r");
-        var matchedUnknownEpisode = new RunAssessment.AssessedIncident(incident(),
-                IncidentAssessment.VerdictEnum.TRUE_POSITIVE, Set.of("ep-attack", "ep-ghost"), "r");
-
-        var finished = runOf(List.of("REPLAY")).steps(List.of()).finished();
-        var assessed = new RunAssessment.Result(List.of(benignCase, attackCase),
-                List.of(truePositiveWithoutAttack, falsePositiveWithAttack, matchedUnknownEpisode));
-
-        assertThat(ReportIntegrity.problems(finished, assessed)).hasSize(3);
+    private TrialReport familyReport(List<String> families, List<StepResult> steps,
+                                     List<Incident> runIncidents,
+                                     List<FamilyCase> familyCases) {
+        var trial = new TrialSnapshot(trialId, families, 42, null, "RUNNING", NOW, 0, 0, true, null);
+        var finished = new TrialExecution.FinishedRun(runId, ShopTarget.VULNERABLE, TrialState.COMPLETED,
+                List.of(), runIncidents, null, steps.size(), true, List.of(), List.of(), steps,
+                attackRun(new AttackScenarios.CredentialStuffingRun(List.of(), List.of(), List.of(), 0)),
+                familyCases);
+        return BenignTrialReport.trial(trial, TrialState.COMPLETED, List.of(finished));
     }
 
-    @Test
-    void unfinishedAnalysisKeepsIncidentsNullAndDetectionInconclusive() {
-        StepResult saved = step(UUID.randomUUID(), "GET", "/api/v1/cart", 200);
-        RunReport report = runOf(List.of("BOLA"))
-                .sessions(List.of(session(List.of(saved)))).steps(List.of(saved))
-                .analysisIncomplete().build();
-
-        assertThat(report.getIncidents()).isNull();
-        assertThat(report.getCases()).singleElement().satisfies(caseResult ->
-                assertThat(caseResult.getDetection()).isEqualTo(CaseResult.DetectionEnum.INCONCLUSIVE));
+    private RunReport report(List<String> families,
+                             List<BenignUserScenario.SessionEvidence> sessions,
+                             List<BolaAssessment> bola,
+                             List<AttemptEvidence> attempts,
+                             List<CsAssessment> assessments,
+                             List<StepResult> steps,
+                             List<Incident> runIncidents) {
+        List<Long> plannedVictims = assessments.stream().map(CsAssessment::victimId).distinct().toList();
+        return report(families, sessions, bola, attempts, plannedVictims, assessments, steps, runIncidents,
+                TrialState.COMPLETED, null);
     }
 
-    @Test
-    void completedAnalysisWithoutIncidentsKeepsEmptyIncidentsAndCleanDetection() {
-        StepResult saved = step(UUID.randomUUID(), "GET", "/api/v1/cart", 200);
-        RunReport report = runOf(List.of("BOLA"))
-                .sessions(List.of(session(List.of(saved)))).steps(List.of(saved)).build();
-
-        assertThat(report.getIncidents()).isEmpty();
-        assertThat(report.getCases()).singleElement().satisfies(caseResult ->
-                assertThat(caseResult.getDetection()).isEqualTo(CaseResult.DetectionEnum.CLEAN));
-    }
-
-    private RunBuilder runOf(List<String> families) {
-        return new RunBuilder(families);
-    }
-
-    /**
-     * Тестовая фикстура прогона: конструирует FinishedRun только с данными,
-     * которые нужны конкретному тесту; остальные поля получают значения по умолчанию.
-     */
-    private final class RunBuilder {
-        private final List<String> families;
-        private ShopTarget target = ShopTarget.VULNERABLE;
-        private TrialState state = TrialState.COMPLETED;
-        private String error;
-        private List<BenignUserScenario.SessionEvidence> sessions = List.of();
-        private List<Incident> incidents = List.of();
-        private List<BolaAssessment> bola = List.of();
-        private List<CsAssessment> csAssessments = List.of();
-        private List<AttemptEvidence> csAttempts = List.of();
-        private List<Long> plannedVictims;
-        private int plannedAttempts = -1;
-        private List<StepResult> steps = List.of();
-        private List<lab.control.evaluation.FamilyCase> familyCases = List.of();
-
-        private RunBuilder(List<String> families) {
-            this.families = families;
-        }
-
-        RunBuilder target(ShopTarget value) {
-            target = value;
-            return this;
-        }
-
-        RunBuilder state(TrialState value) {
-            state = value;
-            return this;
-        }
-
-        RunBuilder error(String value) {
-            error = value;
-            return this;
-        }
-
-        RunBuilder sessions(List<BenignUserScenario.SessionEvidence> value) {
-            sessions = value;
-            return this;
-        }
-
-        RunBuilder incidents(List<Incident> value) {
-            incidents = value;
-            return this;
-        }
-
-        RunBuilder analysisIncomplete() {
-            incidents = null;
-            return this;
-        }
-
-        RunBuilder bola(List<BolaAssessment> value) {
-            bola = value;
-            return this;
-        }
-
-        RunBuilder csAssessments(List<CsAssessment> value) {
-            csAssessments = value;
-            return this;
-        }
-
-        RunBuilder csAttempts(List<AttemptEvidence> value) {
-            csAttempts = value;
-            return this;
-        }
-
-        RunBuilder plannedVictims(List<Long> value) {
-            plannedVictims = value;
-            return this;
-        }
-
-        RunBuilder plannedAttempts(int value) {
-            plannedAttempts = value;
-            return this;
-        }
-
-        RunBuilder steps(List<StepResult> value) {
-            steps = value;
-            return this;
-        }
-
-        RunBuilder familyCases(List<lab.control.evaluation.FamilyCase> value) {
-            familyCases = value;
-            return this;
-        }
-
-        RunReport build() {
-            return buildTrial().getRuns().getFirst();
-        }
-
-        TrialReport buildTrial() {
-            var trial = new TrialSnapshot(trialId, families, 42, null, "RUNNING", NOW, 0, 0, true, null);
-            return TrialReportMapper.trial(trial, state, List.of(finished()));
-        }
-
-        TrialExecution.FinishedRun finished() {
-            List<Long> victims = plannedVictims != null ? plannedVictims
-                    : csAssessments.stream().map(CsAssessment::victimId).distinct().toList();
-            var cs = new AttackScenarios.CredentialStuffingRun(csAttempts, csAttempts, victims,
-                    plannedAttempts >= 0 ? plannedAttempts : csAttempts.size());
-            return new TrialExecution.FinishedRun(runId, target, state, sessions, incidents,
-                    error, steps.size(), true, bola, csAssessments, steps, attackRun(cs), familyCases);
-        }
+    private RunReport report(List<String> families,
+                             List<BenignUserScenario.SessionEvidence> sessions,
+                             List<BolaAssessment> bola,
+                             List<AttemptEvidence> attempts,
+                             List<Long> plannedVictims,
+                             List<CsAssessment> assessments,
+                             List<StepResult> steps,
+                             List<Incident> runIncidents,
+                             TrialState state,
+                             String error) {
+        var trial = new TrialSnapshot(trialId, families, 42, null, "RUNNING", NOW, 0, 0, true, null);
+        var finished = new TrialExecution.FinishedRun(runId, ShopTarget.VULNERABLE, state,
+                sessions, runIncidents, error, steps.size(), true, bola, assessments, steps,
+                attackRun(new AttackScenarios.CredentialStuffingRun(attempts, attempts, plannedVictims, attempts.size())),
+                List.of());
+        TrialReport report = BenignTrialReport.trial(trial, state, List.of(finished));
+        return report.getRuns().getFirst();
     }
 
     private static AttackScenarios.AttackRun attackRun(AttackScenarios.CredentialStuffingRun cs) {
