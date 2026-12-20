@@ -74,7 +74,7 @@ class TrialExecutionTest {
             List<BenignSession> plannedSessions = invocation.getArgument(2);
             return plannedSessions.stream()
                     .map(s -> new BenignUserScenario.SessionEvidence(
-                            s.profile(), s.clientIp(), "shopper", 0, List.of(), true, false))
+                            s.profile(), s.family(), s.clientIp(), "shopper", 0, List.of(), true, false))
                     .toList();
         });
         when(endpoints.gateway(any())).thenReturn(gateway);

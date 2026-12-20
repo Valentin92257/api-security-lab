@@ -103,6 +103,30 @@ class BenignSessionTest {
                 new BenignAction.Login("bola_benign_01", "password-secret"),
                 new BenignAction.Checkout("checkout-key-0001"))))
                 .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new BenignSession("198.51.100.10", List.of(
+                BenignAction.Login.expecting("cs_benign_01", "password-secret", 200, 401),
+                new BenignAction.GetCart())))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new BenignSession("198.51.100.10", List.of(
+                BenignAction.Login.expecting("cs_benign_01", "password-secret", 200, 400),
+                new BenignAction.BrowseCatalog(null))))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new BenignSession("198.51.100.10", List.of(
+                new BenignAction.Register("alice_01", "password-secret", "Alice", "alice@example.com", 201),
+                new BenignAction.Login("bob_01", "password-secret"),
+                new BenignAction.Login("alice_01", "password-secret"),
+                BenignAction.GetProfile.registered())))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new BenignSession("full-shopper", "bad-family", "198.51.100.10", List.of(authLogin)))
+                .isInstanceOf(IllegalArgumentException.class);
+
+        assertThat(new BenignSession("198.51.100.10", List.of(
+                BenignAction.Login.expecting("cs_benign_01", "password-secret", 200, 401))).actions())
+                .hasSize(1);
+        assertThat(new BenignSession("198.51.100.10", List.of(
+                BenignAction.Login.expecting("cs_benign_01", "password-secret", 200, 429),
+                new BenignAction.GetCart())).actions())
+                .hasSize(2);
     }
 
     @Test

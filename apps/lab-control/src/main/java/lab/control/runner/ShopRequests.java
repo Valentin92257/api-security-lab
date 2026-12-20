@@ -2,6 +2,7 @@ package lab.control.runner;
 
 import lab.contracts.json.ContractJsonCodec;
 import org.springframework.stereotype.Component;
+import org.springframework.web.util.UriComponentsBuilder;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -17,6 +18,9 @@ import java.util.Set;
 class ShopRequests {
     private static final String REGISTER_ROUTE = "/api/v1/auth/register";
     private static final String LOGIN_ROUTE = "/api/v1/auth/login";
+    private static final String USERS_ROUTE = "/api/v1/users/";
+    private static final String PRODUCTS_ROUTE = "/api/v1/products";
+    private static final String CART_ROUTE = "/api/v1/cart";
     private static final String CART_ITEM_ROUTE = "/api/v1/cart/items/";
     private static final String CART_COUPON_ROUTE = "/api/v1/cart/coupon";
     private static final String ORDERS_ROUTE = "/api/v1/orders";
@@ -58,6 +62,18 @@ class ShopRequests {
                 Map.of("Content-Type", "application/json", "X-Forwarded-For", clientIp), payload);
     }
 
+    StepRequest getProfile(GatewayTarget target, String clientIp, String token, long userId) {
+        return authorized(target, clientIp, token, "GET", USERS_ROUTE + userId, null);
+    }
+
+    StepRequest browseCatalog(GatewayTarget target, String clientIp, String token, String query) {
+        return authorized(target, clientIp, token, "GET", catalogRoute(query), null);
+    }
+
+    StepRequest getCart(GatewayTarget target, String clientIp, String token) {
+        return authorized(target, clientIp, token, "GET", CART_ROUTE, null);
+    }
+
     StepRequest setCartItem(GatewayTarget target, String clientIp, String token, long productId, int quantity) {
         String payload = json.writeValueAsString(json.createObjectNode().put("quantity", quantity));
         validator.validateSetQuantityRequest(payload);
@@ -82,6 +98,10 @@ class ShopRequests {
         validator.validateCheckoutRequest(payload);
         return authorized(target, clientIp, token, "POST", ORDERS_ROUTE, payload,
                 Map.of("Idempotency-Key", idempotencyKey));
+    }
+
+    StepRequest getOrder(GatewayTarget target, String clientIp, String token, long orderId) {
+        return authorized(target, clientIp, token, "GET", ORDERS_ROUTE + "/" + orderId, null);
     }
 
     static StepRequest authorized(GatewayTarget target, String clientIp, String token,
@@ -133,6 +153,17 @@ class ShopRequests {
         }
         JsonNode value = response.body().get(field);
         return value != null && value.isIntegralNumber() ? value.asLong() : null;
+    }
+
+    private static String catalogRoute(String query) {
+        if (query == null || query.isEmpty()) {
+            return PRODUCTS_ROUTE;
+        }
+        return UriComponentsBuilder.fromPath(PRODUCTS_ROUTE)
+                .queryParam("q", "{q}")
+                .encode()
+                .buildAndExpand(query)
+                .toUriString();
     }
 
     private static void requireClientIp(String clientIp) {

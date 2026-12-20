@@ -8,13 +8,17 @@ import java.util.regex.Pattern;
 /**
  * План одной пользовательской сессии (benign-эпизода) со своим виртуальным IP и именем профиля.
  */
-public record BenignSession(String profile, String clientIp, List<BenignAction> actions) {
+public record BenignSession(String profile, String family, String clientIp, List<BenignAction> actions) {
     public static final String CUSTOM_PROFILE = "custom";
     private static final Pattern PROFILE_NAME = Pattern.compile("[a-z0-9][a-z0-9_-]{0,47}");
+    private static final Pattern FAMILY_NAME = Pattern.compile("[A-Z0-9_]{2,48}");
 
     public BenignSession {
         if (profile == null || !PROFILE_NAME.matcher(profile).matches()) {
             throw new IllegalArgumentException("Profile must match [a-z0-9][a-z0-9_-]{0,47}");
+        }
+        if (family != null && !FAMILY_NAME.matcher(family).matches()) {
+            throw new IllegalArgumentException("Family must match [A-Z0-9_]{2,48}");
         }
         if (clientIp == null || clientIp.isBlank() || clientIp.length() < 2 || clientIp.length() > 45) {
             throw new IllegalArgumentException("Client IP must be 2..45 non-blank characters");
@@ -30,8 +34,16 @@ public record BenignSession(String profile, String clientIp, List<BenignAction> 
         validateSequence(actions);
     }
 
+    public BenignSession(String profile, String clientIp, List<BenignAction> actions) {
+        this(profile, null, clientIp, actions);
+    }
+
     public BenignSession(String clientIp, List<BenignAction> actions) {
-        this(CUSTOM_PROFILE, clientIp, actions);
+        this(CUSTOM_PROFILE, null, clientIp, actions);
+    }
+
+    public BenignSession withFamily(String targetFamily) {
+        return new BenignSession(profile, targetFamily, clientIp, actions);
     }
 
     /**
@@ -60,9 +72,12 @@ public record BenignSession(String profile, String clientIp, List<BenignAction> 
                     }
                 }
                 case BenignAction.Login login -> {
-                    authenticated = login.canAuthenticate();
-                    if (authenticated && !login.login().equals(currentLogin)) {
+                    authenticated = login.authenticatesOnContinue();
+                    if (login.canAuthenticate() && !login.login().equals(currentLogin)) {
                         currentLogin = login.login();
+                        if (!Objects.equals(currentLogin, registeredLogin)) {
+                            registeredLogin = null;
+                        }
                         hasCartState = false;
                         checkouts = 0;
                     }

@@ -8,7 +8,6 @@ import lab.control.runner.BenignSessionGenerator.Context;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -21,7 +20,7 @@ public enum BenignProfile {
      */
     FULL_SHOPPER("full-shopper", Set.of()) {
         @Override
-        List<BenignSession> build(Context ctx) {
+        List<BenignSession> build(Context ctx, String family) {
             BenignSessionGenerator.SyntheticAccount account = ctx.nextSyntheticAccount();
             List<FixtureProduct> items = ctx.distinctPublishedProducts(2);
             FixtureProduct first = items.getFirst();
@@ -42,7 +41,7 @@ public enum BenignProfile {
             }
             actions.add(new BenignAction.Checkout(ctx.nextIdempotencyKey("shop")));
             actions.add(BenignAction.GetOrder.latest());
-            return List.of(new BenignSession(id(), ctx.nextClientIp(), actions));
+            return List.of(new BenignSession(id(), family, ctx.nextClientIp(), actions));
         }
     },
 
@@ -52,7 +51,7 @@ public enum BenignProfile {
      */
     FORGOT_PASSWORD("forgot-password", Set.of("CREDENTIAL_STUFFING")) {
         @Override
-        List<BenignSession> build(Context ctx) {
+        List<BenignSession> build(Context ctx, String family) {
             FixtureUser user = ctx.user(FixtureUserRole.CS_BENIGN);
             FixtureProduct product = ctx.randomPublishedProduct();
             int wrongAttempts = 1 + ctx.nextInt(3);
@@ -65,7 +64,7 @@ public enum BenignProfile {
                     : new BenignAction.Login(user.login(), user.password()));
             actions.add(new BenignAction.BrowseCatalog(ctx.firstWord(product.name())));
             actions.add(new BenignAction.GetCart());
-            return List.of(new BenignSession(id(), ctx.nextClientIp(), actions));
+            return List.of(new BenignSession(id(), family, ctx.nextClientIp(), actions));
         }
     },
 
@@ -75,7 +74,7 @@ public enum BenignProfile {
      */
     LOGIN_TYPO("login-typo", Set.of("CREDENTIAL_STUFFING")) {
         @Override
-        List<BenignSession> build(Context ctx) {
+        List<BenignSession> build(Context ctx, String family) {
             FixtureUser user = ctx.user(FixtureUserRole.EMPTY_CART_USER);
             FixtureProduct product = ctx.randomPublishedProduct();
             List<BenignAction> actions = new ArrayList<>();
@@ -86,7 +85,7 @@ public enum BenignProfile {
             actions.add(new BenignAction.Login(user.login(), user.password()));
             actions.add(new BenignAction.GetProfile(user.id()));
             actions.add(new BenignAction.BrowseCatalog(ctx.firstWord(product.name())));
-            return List.of(new BenignSession(id(), ctx.nextClientIp(), actions));
+            return List.of(new BenignSession(id(), family, ctx.nextClientIp(), actions));
         }
     },
 
@@ -96,7 +95,7 @@ public enum BenignProfile {
      */
     REGISTER_EMAIL_TYPO("register-email-typo", Set.of("CREDENTIAL_STUFFING")) {
         @Override
-        List<BenignSession> build(Context ctx) {
+        List<BenignSession> build(Context ctx, String family) {
             BenignSessionGenerator.SyntheticAccount account = ctx.nextSyntheticAccount();
             FixtureUser existing = ctx.user(FixtureUserRole.EMPTY_CART_USER);
             FixtureProduct product = ctx.randomPublishedProduct();
@@ -111,7 +110,7 @@ public enum BenignProfile {
             actions.add(new BenignAction.Login(account.login(), account.password()));
             actions.add(BenignAction.GetProfile.registered());
             actions.add(new BenignAction.BrowseCatalog(ctx.firstWord(product.name())));
-            return List.of(new BenignSession(id(), ctx.nextClientIp(), actions));
+            return List.of(new BenignSession(id(), family, ctx.nextClientIp(), actions));
         }
     },
 
@@ -121,7 +120,7 @@ public enum BenignProfile {
      */
     SHARED_OFFICE_NAT("shared-office-nat", Set.of("CREDENTIAL_STUFFING")) {
         @Override
-        List<BenignSession> build(Context ctx) {
+        List<BenignSession> build(Context ctx, String family) {
             String sharedIp = ctx.nextClientIp();
             int thirdColleagueErrors = 1 + ctx.nextInt(2);
             int[] errorsPerColleague = {2, 2, thirdColleagueErrors};
@@ -138,7 +137,7 @@ public enum BenignProfile {
                 }
                 actions.add(new BenignAction.Login(account.login(), account.password()));
                 actions.add(new BenignAction.BrowseCatalog(ctx.firstWord(product.name())));
-                sessions.add(new BenignSession(id(), sharedIp, actions));
+                sessions.add(new BenignSession(id(), family, sharedIp, actions));
             }
             return List.copyOf(sessions);
         }
@@ -150,7 +149,7 @@ public enum BenignProfile {
      */
     IMPATIENT_RELOAD("impatient-reload", Set.of("REPLAY", "INJECTION", "BOLA")) {
         @Override
-        List<BenignSession> build(Context ctx) {
+        List<BenignSession> build(Context ctx, String family) {
             BenignSessionGenerator.SyntheticAccount account = ctx.nextSyntheticAccount();
             FixtureProduct product = ctx.randomPublishedProduct();
             String query = ctx.firstWord(product.name());
@@ -169,7 +168,7 @@ public enum BenignProfile {
             actions.add(new BenignAction.SetCartItem(product.id(), quantity));
             actions.add(new BenignAction.SetCartItem(product.id(), quantity));
             actions.add(BenignAction.GetProfile.registered());
-            return List.of(new BenignSession(id(), ctx.nextClientIp(), actions));
+            return List.of(new BenignSession(id(), family, ctx.nextClientIp(), actions));
         }
     },
 
@@ -179,7 +178,7 @@ public enum BenignProfile {
      */
     RETURNING_CUSTOMER("returning-customer", Set.of("BOLA", "BUSINESS_LOGIC")) {
         @Override
-        List<BenignSession> build(Context ctx) {
+        List<BenignSession> build(Context ctx, String family) {
             FixtureUser user = ctx.user(FixtureUserRole.BOLA_BENIGN);
             long historicalOrderId = ctx.benignOrderId();
             List<FixtureProduct> items = ctx.distinctPublishedProducts(2);
@@ -197,7 +196,7 @@ public enum BenignProfile {
                     new BenignAction.Checkout(ctx.nextIdempotencyKey("ret2")),
                     BenignAction.GetOrder.created(0),
                     BenignAction.GetOrder.created(1));
-            return List.of(new BenignSession(id(), ctx.nextClientIp(), actions));
+            return List.of(new BenignSession(id(), family, ctx.nextClientIp(), actions));
         }
     },
 
@@ -211,7 +210,7 @@ public enum BenignProfile {
         private static final List<String> TYPO_QUERIES = List.of("Keybord", "Monitr", "Headphons");
 
         @Override
-        List<BenignSession> build(Context ctx) {
+        List<BenignSession> build(Context ctx, String family) {
             BenignSessionGenerator.SyntheticAccount account = ctx.nextSyntheticAccount();
             FixtureProduct product = ctx.randomPublishedProduct();
             int queryCount = 2 + ctx.nextInt(2);
@@ -223,7 +222,7 @@ public enum BenignProfile {
             }
             actions.add(new BenignAction.BrowseCatalog(ctx.pickOne(TYPO_QUERIES)));
             actions.add(new BenignAction.SetCartItem(product.id(), 1));
-            return List.of(new BenignSession(id(), ctx.nextClientIp(), actions));
+            return List.of(new BenignSession(id(), family, ctx.nextClientIp(), actions));
         }
     },
 
@@ -233,7 +232,7 @@ public enum BenignProfile {
      */
     COUPON_TRIAL_AND_CHECKOUT("coupon-trial-checkout", Set.of("BUSINESS_LOGIC")) {
         @Override
-        List<BenignSession> build(Context ctx) {
+        List<BenignSession> build(Context ctx, String family) {
             BenignSessionGenerator.SyntheticAccount account = ctx.nextSyntheticAccount();
             FixtureProduct product = ctx.randomPublishedProduct();
             List<BenignAction> actions = new ArrayList<>();
@@ -250,7 +249,7 @@ public enum BenignProfile {
             actions.add(new BenignAction.SelectCoupon(ctx.coupon(FixtureCoupon.Kind.VALID).code(), 200));
             actions.add(new BenignAction.Checkout(ctx.nextIdempotencyKey("cpn")));
             actions.add(BenignAction.GetOrder.latest());
-            return List.of(new BenignSession(id(), ctx.nextClientIp(), actions));
+            return List.of(new BenignSession(id(), family, ctx.nextClientIp(), actions));
         }
     },
 
@@ -260,7 +259,7 @@ public enum BenignProfile {
      */
     CHECKOUT_TECHNICAL_RETRY("checkout-retry", Set.of("REPLAY")) {
         @Override
-        List<BenignSession> build(Context ctx) {
+        List<BenignSession> build(Context ctx, String family) {
             FixtureUser user = ctx.user(FixtureUserRole.BENIGN_CHECKOUT_USER);
             List<BenignAction> actions = List.of(
                     new BenignAction.Login(user.login(), user.password()),
@@ -268,7 +267,7 @@ public enum BenignProfile {
                     new BenignAction.Checkout(ctx.nextIdempotencyKey("retry")),
                     new BenignAction.RetryCheckout(),
                     BenignAction.GetOrder.latest());
-            return List.of(new BenignSession(id(), ctx.nextClientIp(), actions));
+            return List.of(new BenignSession(id(), family, ctx.nextClientIp(), actions));
         }
     };
 
@@ -288,17 +287,5 @@ public enum BenignProfile {
         return relevantFamilies;
     }
 
-    public static Optional<BenignProfile> byId(String id) {
-        if (id == null) {
-            return Optional.empty();
-        }
-        for (BenignProfile profile : values()) {
-            if (profile.id.equals(id)) {
-                return Optional.of(profile);
-            }
-        }
-        return Optional.empty();
-    }
-
-    abstract List<BenignSession> build(Context ctx);
+    abstract List<BenignSession> build(Context ctx, String family);
 }

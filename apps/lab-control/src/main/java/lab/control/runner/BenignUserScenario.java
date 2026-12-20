@@ -2,13 +2,8 @@ package lab.control.runner;
 
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
-import org.springframework.web.util.UriComponentsBuilder;
 
-import java.util.ArrayList;
-import java.util.List;
-import java.util.Locale;
-import java.util.Objects;
-import java.util.Set;
+import java.util.*;
 import java.util.concurrent.CancellationException;
 
 /**
@@ -16,11 +11,6 @@ import java.util.concurrent.CancellationException;
  */
 @Component
 public class BenignUserScenario {
-    private static final String USERS_ROUTE = "/api/v1/users/";
-    private static final String PRODUCTS_ROUTE = "/api/v1/products";
-    private static final String CART_ROUTE = "/api/v1/cart";
-    private static final String ORDERS_ROUTE = "/api/v1/orders/";
-
     private final StepExecutor steps;
     private final ShopRequests requests;
 
@@ -69,8 +59,8 @@ public class BenignUserScenario {
                 break;
             }
         }
-        return new SessionEvidence(session.profile(), session.clientIp(), sessionLogin(session),
-                session.actions().size(), executed, completedAsExpected, rateLimited);
+        return new SessionEvidence(session.profile(), session.family(), session.clientIp(),
+                state.effectiveLogin(), session.actions().size(), executed, completedAsExpected, rateLimited);
     }
 
     private StepResponse execute(RunContext run, GatewayTarget target, SessionState state, BenignAction action) {
@@ -101,13 +91,11 @@ public class BenignUserScenario {
                     register.login(), register.password(), register.name(), register.email());
             case BenignAction.GetProfile profile -> {
                 Long userId = profile.userId() != null ? profile.userId() : state.registeredUserId;
-                yield userId == null ? null : ShopRequests.authorized(
-                        target, state.clientIp, state.token, "GET", USERS_ROUTE + userId, null);
+                yield userId == null ? null : requests.getProfile(target, state.clientIp, state.token, userId);
             }
-            case BenignAction.BrowseCatalog browse -> ShopRequests.authorized(
-                    target, state.clientIp, state.token, "GET", catalogRoute(browse.query()), null);
-            case BenignAction.GetCart _ -> ShopRequests.authorized(
-                    target, state.clientIp, state.token, "GET", CART_ROUTE, null);
+            case BenignAction.BrowseCatalog browse ->
+                    requests.browseCatalog(target, state.clientIp, state.token, browse.query());
+            case BenignAction.GetCart _ -> requests.getCart(target, state.clientIp, state.token);
             case BenignAction.SetCartItem item -> requests.setCartItem(
                     target, state.clientIp, state.token, item.productId(), item.quantity());
             case BenignAction.SelectCoupon coupon -> requests.selectCoupon(
@@ -121,8 +109,7 @@ public class BenignUserScenario {
                     state.lastCheckoutKey, state.lastCheckoutRevision, state.lastCheckoutTotal);
             case BenignAction.GetOrder order -> {
                 Long orderId = resolveOrderId(state, order);
-                yield orderId == null ? null : ShopRequests.authorized(
-                        target, state.clientIp, state.token, "GET", ORDERS_ROUTE + orderId, null);
+                yield orderId == null ? null : requests.getOrder(target, state.clientIp, state.token, orderId);
             }
         };
     }
@@ -177,6 +164,9 @@ public class BenignUserScenario {
     }
 
     private static StepDecision advanceLogin(BenignAction.Login login, SessionState state, StepResponse response) {
+        if (state.fallbackLogin == null) {
+            state.fallbackLogin = login.login();
+        }
         if (!ShopRequests.matchesStatus(response, login.expectedStatuses())) {
             state.token = null;
             return StepDecision.ABORT;
@@ -185,7 +175,11 @@ public class BenignUserScenario {
         if (status == 200) {
             String token = ShopRequests.accessToken(response);
             state.token = token;
-            return token != null ? StepDecision.CONTINUE : StepDecision.ABORT;
+            if (token == null) {
+                return StepDecision.ABORT;
+            }
+            state.authenticatedLogin = login.login();
+            return StepDecision.CONTINUE;
         }
         state.token = null;
         return status == 429 ? StepDecision.COMPLETE_RATE_LIMITED : StepDecision.CONTINUE;
@@ -193,6 +187,9 @@ public class BenignUserScenario {
 
     private static StepDecision advanceRegister(BenignAction.Register register, SessionState state,
                                                 StepResponse response) {
+        if (state.fallbackLogin == null) {
+            state.fallbackLogin = register.login();
+        }
         if (!ShopRequests.succeeded(response, register.expectedStatus())) {
             return StepDecision.ABORT;
         }
@@ -203,6 +200,7 @@ public class BenignUserScenario {
             }
             state.registeredUserId = id;
             state.registeredLogin = register.login().trim().toLowerCase(Locale.ROOT);
+            state.fallbackLogin = state.registeredLogin;
         }
         return StepDecision.CONTINUE;
     }
@@ -234,40 +232,6 @@ public class BenignUserScenario {
         }
     }
 
-    private static String sessionLogin(BenignSession session) {
-        String fallback = null;
-        String authenticatingLogin = null;
-        for (BenignAction action : session.actions()) {
-            if (action instanceof BenignAction.Login login) {
-                if (fallback == null) {
-                    fallback = login.login();
-                }
-                if (login.canAuthenticate()) {
-                    authenticatingLogin = login.login();
-                }
-            } else if (action instanceof BenignAction.Register register) {
-                if (fallback == null) {
-                    fallback = register.login();
-                }
-                if (register.expectedStatus() == 201 && authenticatingLogin == null) {
-                    authenticatingLogin = register.login();
-                }
-            }
-        }
-        return authenticatingLogin != null ? authenticatingLogin : fallback;
-    }
-
-    private static String catalogRoute(String query) {
-        if (query == null || query.isEmpty()) {
-            return PRODUCTS_ROUTE;
-        }
-        return UriComponentsBuilder.fromPath(PRODUCTS_ROUTE)
-                .queryParam("q", "{q}")
-                .encode()
-                .buildAndExpand(query)
-                .toUriString();
-    }
-
     private static List<BenignSession> validateSessions(List<BenignSession> sessions) {
         if (sessions == null || sessions.isEmpty()) {
             throw new IllegalArgumentException("Benign plan requires at least one session");
@@ -294,6 +258,8 @@ public class BenignUserScenario {
     private static final class SessionState {
         private final String clientIp;
         private String currentLogin;
+        private String authenticatedLogin;
+        private String fallbackLogin;
         private String token;
         private String registeredLogin;
         private Long registeredUserId;
@@ -311,6 +277,7 @@ public class BenignUserScenario {
         private void resetUserSession(String login) {
             currentLogin = login;
             if (!Objects.equals(login, registeredLogin)) {
+                registeredLogin = null;
                 registeredUserId = null;
             }
             cartRevision = null;
@@ -320,10 +287,21 @@ public class BenignUserScenario {
             lastCheckoutRevision = null;
             lastCheckoutTotal = null;
         }
+
+        private String effectiveLogin() {
+            if (authenticatedLogin != null) {
+                return authenticatedLogin;
+            }
+            if (registeredLogin != null) {
+                return registeredLogin;
+            }
+            return fallbackLogin;
+        }
     }
 
     public record SessionEvidence(
             String profile,
+            String family,
             String clientIp,
             String login,
             int plannedSteps,
@@ -336,12 +314,22 @@ public class BenignUserScenario {
             steps = List.copyOf(steps);
         }
 
-        public SessionEvidence(String clientIp, String login, int plannedSteps, List<StepResult> steps) {
-            this(BenignSession.CUSTOM_PROFILE, clientIp, login, plannedSteps, steps,
-                    steps.size() == plannedSteps && steps.stream()
-                            .allMatch(step -> step.outcome() == StepOutcome.RESPONSE
-                                    && Integer.valueOf(200).equals(step.status())),
-                    false);
+        /**
+         * Полнота HTTP-ответов эпизода для оценки Detector (с учётом штатного завершения на {@code 429}).
+         */
+        public boolean hasCompleteResponses() {
+            boolean expectedStepsExecuted = rateLimited
+                    ? !steps.isEmpty()
+                    : steps.size() == plannedSteps;
+            return expectedStepsExecuted
+                    && steps.stream().allMatch(step -> step.outcome() == StepOutcome.RESPONSE);
+        }
+
+        /**
+         * Единое правило успешности обычной сессии: выполнены ожидания сценария и получены полные ответы.
+         */
+        public boolean isSuccessful() {
+            return completedAsExpected && hasCompleteResponses();
         }
     }
 }

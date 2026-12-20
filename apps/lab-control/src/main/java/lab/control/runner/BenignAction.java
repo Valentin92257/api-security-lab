@@ -60,6 +60,15 @@ public sealed interface BenignAction {
             return expectedStatuses.contains(200);
         }
 
+        /**
+         * {@code true}, если любой ожидаемый исход, после которого сессия продолжается,
+         * гарантирует получение токена ({@code 429} завершает сессию штатно).
+         */
+        public boolean authenticatesOnContinue() {
+            return expectedStatuses.contains(200)
+                    && expectedStatuses.stream().allMatch(status -> status == 200 || status == 429);
+        }
+
         @Override
         public String toString() {
             return "Login[login=" + login + ", expectedStatuses=" + expectedStatuses + "]";

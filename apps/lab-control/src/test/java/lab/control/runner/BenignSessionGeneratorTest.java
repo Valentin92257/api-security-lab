@@ -49,6 +49,17 @@ class BenignSessionGeneratorTest {
                 BenignProfile.COUPON_TRIAL_AND_CHECKOUT.id(),
                 BenignProfile.CHECKOUT_TECHNICAL_RETRY.id());
         assertThat(first).extracting(BenignSession::profile).containsAll(expectedProfiles);
+        assertThat(first).allSatisfy(s -> assertThat(s.family()).isIn("CREDENTIAL_STUFFING", "BOLA", "REPLAY"));
+        assertThat(first).filteredOn(s -> BenignProfile.FORGOT_PASSWORD.id().equals(s.profile()))
+                .allSatisfy(s -> assertThat(s.family()).isEqualTo("CREDENTIAL_STUFFING"));
+        assertThat(first).filteredOn(s -> BenignProfile.RETURNING_CUSTOMER.id().equals(s.profile()))
+                .allSatisfy(s -> assertThat(s.family()).isEqualTo("BOLA"));
+        assertThat(first).filteredOn(s -> BenignProfile.CHECKOUT_TECHNICAL_RETRY.id().equals(s.profile()))
+                .allSatisfy(s -> assertThat(s.family()).isEqualTo("REPLAY"));
+        assertThat(first).filteredOn(s -> BenignProfile.FULL_SHOPPER.id().equals(s.profile()))
+                .singleElement().satisfies(s -> assertThat(s.family()).isEqualTo("BOLA"));
+        assertThat(otherSeed).filteredOn(s -> BenignProfile.FULL_SHOPPER.id().equals(s.profile()))
+                .singleElement().satisfies(s -> assertThat(s.family()).isEqualTo("BOLA"));
         assertThat(totalSteps(first)).isLessThanOrEqualTo(120);
     }
 
@@ -150,12 +161,14 @@ class BenignSessionGeneratorTest {
     void prioritizesRequestedFamiliesAndFallsBackToMinimalShopperForTinyBudget() {
         List<BenignSession> bolaFocused = generator.generate(manifest, Set.of("BOLA"), 42, 18);
         assertThat(totalSteps(bolaFocused)).isLessThanOrEqualTo(18);
-        assertThat(bolaFocused).anySatisfy(session ->
-                assertThat(BenignProfile.byId(session.profile()).orElseThrow().relevantFamilies()).contains("BOLA"));
+        assertThat(bolaFocused).extracting(BenignSession::profile)
+                .containsAnyOf(BenignProfile.RETURNING_CUSTOMER.id(), BenignProfile.IMPATIENT_RELOAD.id());
+        assertThat(bolaFocused).allSatisfy(session -> assertThat(session.family()).isEqualTo("BOLA"));
 
         List<BenignSession> minimal = generator.generate(manifest, Set.of("CREDENTIAL_STUFFING"), 42, 3);
         assertThat(minimal).singleElement().satisfies(session -> {
             assertThat(session.profile()).isEqualTo("shopper");
+            assertThat(session.family()).isEqualTo("CREDENTIAL_STUFFING");
             assertThat(session.actions()).hasSize(3);
         });
     }

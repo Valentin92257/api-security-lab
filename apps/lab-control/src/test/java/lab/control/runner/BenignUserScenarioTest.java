@@ -524,6 +524,33 @@ class BenignUserScenarioTest {
     }
 
     @Test
+    void recordsExecutedLoginInsteadOfUnreachedPlannedLoginAndPropagatesFamily() {
+        when(client.<byte[]>sendAsync(any(), any())).thenAnswer(call -> {
+            HttpRequest req = call.getArgument(0);
+            int status = req.uri().getRawPath().equals("/api/v1/cart") ? 500 : 200;
+            return CompletableFuture.completedFuture(httpResponse(status));
+        });
+        when(validator.validateResponse(any(), anyInt(), any(), any(), any())).thenAnswer(call -> {
+            ShopRoute route = call.getArgument(0);
+            return route == ShopRoute.LOGIN ? tokenBody("jwt-alice") : json.jsonMapper().createObjectNode();
+        });
+        var session = new BenignSession("custom", "BOLA", "198.51.100.25", List.of(
+                new BenignAction.Login("alice_01", "password-one"),
+                new BenignAction.GetCart(),
+                new BenignAction.Login("bob_01", "password-two")));
+
+        var evidence = run(GatewayTarget.PROTECTED, List.of(session));
+
+        assertThat(evidence).singleElement().satisfies(entry -> {
+            assertThat(entry.family()).isEqualTo("BOLA");
+            assertThat(entry.login()).isEqualTo("alice_01");
+            assertThat(entry.completedAsExpected()).isFalse();
+            assertThat(entry.isSuccessful()).isFalse();
+            assertThat(entry.steps()).hasSize(2);
+        });
+    }
+
+    @Test
     void propagatesStorageFailureAndStopsRun() {
         respondAllOk("benign-jwt");
         var failure = new IllegalStateException("Result storage unavailable");

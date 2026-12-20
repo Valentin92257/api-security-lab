@@ -345,7 +345,8 @@ public class TrialExecution {
     }
 
     private static boolean successful(List<BenignSession> sessions, List<BenignUserScenario.SessionEvidence> evidence) {
-        return sessions.size() == evidence.size() && evidence.stream().allMatch(BenignTrialReport::successful);
+        return sessions.size() == evidence.size()
+                && evidence.stream().allMatch(BenignUserScenario.SessionEvidence::isSuccessful);
     }
 
     private static OffsetDateTime utc(Instant instant) {

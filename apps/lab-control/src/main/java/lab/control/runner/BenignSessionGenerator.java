@@ -34,7 +34,7 @@ public class BenignSessionGenerator {
             throw new IllegalArgumentException("Benign step budget must be in "
                     + MIN_STEP_BUDGET + ".." + RunContext.MAX_STEPS);
         }
-        Set<String> targetFamilies = families == null ? Set.of() : Set.copyOf(families);
+        List<String> targetFamilies = families == null ? List.of() : families.stream().distinct().sorted().toList();
         Context ctx = new Context(manifest, seed);
 
         List<BenignProfile> prioritized = new ArrayList<>();
@@ -65,7 +65,7 @@ public class BenignSessionGenerator {
         int usedSteps = 0;
 
         for (BenignProfile profile : ordered) {
-            List<BenignSession> candidate = profile.build(ctx);
+            List<BenignSession> candidate = profile.build(ctx, resolveFamily(profile, targetFamilies));
             int candidateSteps = candidate.stream().mapToInt(s -> s.actions().size()).sum();
             if (usedSteps + candidateSteps > maxSteps) {
                 continue;
@@ -80,10 +80,24 @@ public class BenignSessionGenerator {
         if (plan.isEmpty()) {
             FixtureUser user = ctx.user(FixtureUserRole.EMPTY_CART_USER);
             FixtureProduct product = ctx.randomPublishedProduct();
+            String fallbackFamily = targetFamilies.isEmpty() ? null : targetFamilies.getFirst();
             plan.add(BenignSession.shopper(
-                    ctx.nextClientIp(), user.login(), user.password(), "", product.id(), 1));
+                            ctx.nextClientIp(), user.login(), user.password(), "", product.id(), 1)
+                    .withFamily(fallbackFamily));
         }
         return List.copyOf(plan);
+    }
+
+    private static String resolveFamily(BenignProfile profile, List<String> targetFamilies) {
+        if (targetFamilies.isEmpty()) {
+            return null;
+        }
+        for (String family : targetFamilies) {
+            if (profile.relevantFamilies().contains(family)) {
+                return family;
+            }
+        }
+        return targetFamilies.getFirst();
     }
 
     private static boolean tryRecordIpUsage(List<BenignSession> candidate,
