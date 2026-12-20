@@ -421,7 +421,7 @@ class TrialReportMapperTest {
         var vulnerable = run(ShopTarget.VULNERABLE, TrialState.COMPLETED, 1, false);
         var protectedRun = run(ShopTarget.PROTECTED, TrialState.COMPLETED, 1, false);
 
-        TrialReport report = BenignTrialReport.trial(trial, TrialState.COMPLETED,
+        TrialReport report = TrialReportMapper.trial(trial, TrialState.COMPLETED,
                 List.of(vulnerable, protectedRun));
 
         assertThat(report.getState()).isEqualTo(TrialReport.StateEnum.COMPLETED);
@@ -440,7 +440,7 @@ class TrialReportMapperTest {
     void keepsUnfinishedAnalysisDistinctFromAnEmptyIncidentList() {
         var unfinished = run(ShopTarget.VULNERABLE, TrialState.INCONCLUSIVE, 1, true);
 
-        TrialReport report = BenignTrialReport.trial(trial, TrialState.INCONCLUSIVE, List.of(unfinished));
+        TrialReport report = TrialReportMapper.trial(trial, TrialState.INCONCLUSIVE, List.of(unfinished));
 
         assertThat(report.getState()).isEqualTo(TrialReport.StateEnum.INCONCLUSIVE);
         assertThat(report.getRuns()).singleElement().satisfies(result -> {
@@ -456,7 +456,7 @@ class TrialReportMapperTest {
     void preservesPartialResultsWithoutAddingAnUnstartedMode() {
         var cancelled = run(ShopTarget.VULNERABLE, TrialState.CANCELLED, 3, false);
 
-        TrialReport report = BenignTrialReport.trial(trial, TrialState.CANCELLED, List.of(cancelled));
+        TrialReport report = TrialReportMapper.trial(trial, TrialState.CANCELLED, List.of(cancelled));
 
         assertThat(report.getState()).isEqualTo(TrialReport.StateEnum.CANCELLED);
         assertThat(report.getRuns()).singleElement().satisfies(result -> {
@@ -844,6 +844,7 @@ class TrialReportMapperTest {
         return new TrialExecution.FinishedRun(runId, target, state, List.of(session),
                 analysisIncomplete ? null : List.of(), analysisIncomplete ? "Detector не завершил анализ" : null,
                 1, true, List.of(), List.of(), List.of(step),
-                new AttackScenarios.CredentialStuffingRun(List.of(), List.of(), List.of(), 0));
+                attackRun(new AttackScenarios.CredentialStuffingRun(List.of(), List.of(), List.of(), 0)),
+                List.of());
     }
 }
