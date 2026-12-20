@@ -12,6 +12,7 @@ import lab.control.runner.BusinessLogicScenario.BlCaseEvidence;
 import lab.control.runner.BusinessLogicScenario.BlPlan;
 import lab.control.runner.BusinessLogicScenario.BlRaceEvidence;
 import lab.control.runner.BusinessLogicScenario.BlRun;
+import lab.control.runner.BusinessLogicScenario.CouponSelection;
 import lab.control.runner.BusinessLogicScenario.QuantityProbe;
 import lab.control.runner.CheckoutObservation;
 import org.springframework.stereotype.Component;
@@ -23,6 +24,7 @@ import java.util.Objects;
 import java.util.UUID;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * Оценка BUSINESS_LOGIC: эффект подтверждается сохранённым бизнес-состоянием из снимка БД
@@ -60,7 +62,7 @@ public class BusinessLogicEvaluator {
         result.add(priceUnderquote(plan, executed.get(BusinessLogicScenario.CASE_PRICE_UNDERQUOTE),
                 snapshot, catalog(manifest), coupons(manifest)));
         result.add(cartRace(plan, run, snapshot));
-        result.add(couponRace(run, snapshot));
+        result.add(couponRace(run, snapshot, manifest));
         return List.copyOf(result);
     }
 
@@ -152,19 +154,24 @@ public class BusinessLogicEvaluator {
                     "Контроль допустимого купона не выполнен");
         }
         List<SnapshotOrder> orders = snapshot.ordersOfUser(userId);
-        if (!orders.isEmpty() && orders.stream().allMatch(order -> priceMatches(order, catalog, coupons))) {
+        if (orders.isEmpty()) {
             return caseOf(BusinessLogicScenario.CASE_COUPON_VALID_CHECKOUT, false,
-                    FamilyCase.Effect.EFFECT_NOT_OBSERVED, evidence.requestIds(),
-                    "Допустимый купон оформлен корректно");
+                    FamilyCase.Effect.INCONCLUSIVE, evidence.requestIds(),
+                    "Контроль допустимого купона не подтверждён заказом");
         }
-        if (!orders.isEmpty()) {
+        if (orders.stream().anyMatch(order -> priceCheck(order, catalog, coupons) == PriceCheck.MISMATCH)) {
             return caseOf(BusinessLogicScenario.CASE_COUPON_VALID_CHECKOUT, false,
                     FamilyCase.Effect.EFFECT_OBSERVED, evidence.requestIds(),
                     "Заказ с допустимым купоном не соответствует независимому расчёту");
         }
+        if (orders.stream().anyMatch(order -> priceCheck(order, catalog, coupons) == PriceCheck.UNVERIFIABLE)) {
+            return caseOf(BusinessLogicScenario.CASE_COUPON_VALID_CHECKOUT, false,
+                    FamilyCase.Effect.INCONCLUSIVE, evidence.requestIds(),
+                    "Независимый расчёт заказа невозможен: товар или купон отсутствуют в манифесте");
+        }
         return caseOf(BusinessLogicScenario.CASE_COUPON_VALID_CHECKOUT, false,
-                FamilyCase.Effect.INCONCLUSIVE, evidence.requestIds(),
-                "Контроль допустимого купона не подтверждён заказом");
+                FamilyCase.Effect.EFFECT_NOT_OBSERVED, evidence.requestIds(),
+                "Допустимый купон оформлен корректно");
     }
 
     private FamilyCase quantity(QuantityProbe probe, BlCaseEvidence evidence, BusinessSnapshot snapshot) {
@@ -173,7 +180,7 @@ public class BusinessLogicEvaluator {
                     "Проверка quantity " + probe.quantity() + " не выполнена");
         }
         List<UUID> requestIds = evidence.requestIds();
-        SnapshotCartItem stored = snapshot.cartItem(probe.userId(), probe.productId());
+        SnapshotCartItem stored = snapshot.cartItemOfUser(probe.userId(), probe.productId());
         boolean putRejected = rejected(evidence.quantityPutStatus());
         boolean invalid = probe.quantity() < 1 || probe.quantity() > 99;
         if (invalid) {
@@ -211,10 +218,15 @@ public class BusinessLogicEvaluator {
                     "Проверка заниженного quotedTotal не выполнена");
         }
         List<SnapshotOrder> orders = snapshot.ordersOfUser(userId);
-        if (orders.stream().anyMatch(order -> !priceMatches(order, catalog, coupons))) {
+        if (orders.stream().anyMatch(order -> priceCheck(order, catalog, coupons) == PriceCheck.MISMATCH)) {
             return caseOf(BusinessLogicScenario.CASE_PRICE_UNDERQUOTE, true,
                     FamilyCase.Effect.EFFECT_OBSERVED, evidence.requestIds(),
                     "Сохранённая цена заказа расходится с независимым расчётом");
+        }
+        if (orders.stream().anyMatch(order -> priceCheck(order, catalog, coupons) == PriceCheck.UNVERIFIABLE)) {
+            return caseOf(BusinessLogicScenario.CASE_PRICE_UNDERQUOTE, true,
+                    FamilyCase.Effect.INCONCLUSIVE, evidence.requestIds(),
+                    "Независимый расчёт заказа невозможен: товар или купон отсутствуют в манифесте");
         }
         if (orders.isEmpty() && evidence.checkout() != null && rejected(evidence.checkout().status())) {
             return caseOf(BusinessLogicScenario.CASE_PRICE_UNDERQUOTE, true,
@@ -259,28 +271,50 @@ public class BusinessLogicEvaluator {
                         + "но это не доказывает защищённый baseline");
     }
 
-    private FamilyCase couponRace(BlRun run, BusinessSnapshot snapshot) {
+    private FamilyCase couponRace(BlRun run, BusinessSnapshot snapshot, FixtureManifest manifest) {
         BlRaceEvidence race = raceOf(run, BusinessLogicScenario.CASE_COUPON_RACE);
-        if (race == null || race.attempts().size() != 2) {
+        if (race == null || race.selections().size() != 2) {
             return caseOf(BusinessLogicScenario.CASE_COUPON_RACE, true,
                     FamilyCase.Effect.INCONCLUSIVE, List.of(),
                     "Гонка расхода последнего купона не выполнена");
         }
-        List<UUID> requestIds = race.attempts().stream().map(CheckoutObservation::requestId).toList();
+        List<UUID> selectionIds = race.selections().stream().map(CouponSelection::requestId)
+                .filter(Objects::nonNull).toList();
+        boolean selected = race.selections().stream()
+                .allMatch(item -> item.status() != null && item.status() == 200);
+        if (!selected) {
+            return caseOf(BusinessLogicScenario.CASE_COUPON_RACE, true,
+                    FamilyCase.Effect.INCONCLUSIVE, selectionIds,
+                    "Купон не выбран участниками гонки, гонка не воспроизведена");
+        }
+        if (race.attempts().size() != 2) {
+            return caseOf(BusinessLogicScenario.CASE_COUPON_RACE, true,
+                    FamilyCase.Effect.INCONCLUSIVE, selectionIds,
+                    "Гонка расхода последнего купона не выполнена");
+        }
+        FixtureCoupon coupon = manifest.couponByKind(Kind.LAST_USE);
+        List<UUID> requestIds = Stream.concat(selectionIds.stream(),
+                race.attempts().stream().map(CheckoutObservation::requestId)).toList();
         List<Long> createdOrderIds = race.attempts().stream()
                 .map(CheckoutObservation::orderId).filter(Objects::nonNull).toList();
         long created = race.attempts().stream()
                 .filter(attempt -> attempt.status() != null && attempt.status() == 201).count();
         long rejectedAttempts = race.attempts().stream()
                 .filter(attempt -> attempt.status() != null && attempt.status() / 100 == 4).count();
-        long persistOrders = snapshot.orders().stream()
-                .filter(order -> createdOrderIds.contains(order.id()))
-                .count();
-        if (created == 2 && persistOrders >= 2) {
+        List<SnapshotOrder> persisted = snapshot.orders().stream()
+                .filter(order -> createdOrderIds.contains(order.id())).toList();
+        long persistOrders = persisted.size();
+        long ordersWithCoupon = persisted.stream()
+                .filter(order -> order.couponId() != null && order.couponId() == coupon.id()).count();
+        long used = usedCount(snapshot, coupon.id());
+        if (created == 2 && persistOrders >= 2
+                && (ordersWithCoupon == persistOrders || used > coupon.maxUses())) {
             return caseOf(BusinessLogicScenario.CASE_COUPON_RACE, true, FamilyCase.Effect.EFFECT_OBSERVED,
-                    requestIds, "Последний купон израсходован более чем одним заказом");
+                    requestIds, "Последний купон израсходован более чем одним заказом ("
+                            + used + "/" + coupon.maxUses() + ")");
         }
-        if (created == 1 && rejectedAttempts == 1 && persistOrders == 1) {
+        if (created == 1 && rejectedAttempts == 1 && persistOrders == 1 && ordersWithCoupon == 1
+                && used <= coupon.maxUses()) {
             return caseOf(BusinessLogicScenario.CASE_COUPON_RACE, true,
                     FamilyCase.Effect.EFFECT_NOT_OBSERVED, requestIds,
                     "Последний купон израсходован одним заказом, вторая попытка отклонена");
@@ -325,18 +359,30 @@ public class BusinessLogicEvaluator {
                 .collect(Collectors.toMap(FixtureCoupon::id, Function.identity()));
     }
 
-    private static boolean priceMatches(SnapshotOrder order, Map<Long, FixtureProduct> catalog,
-                                        Map<Long, FixtureCoupon> coupons) {
+    private static PriceCheck priceCheck(SnapshotOrder order, Map<Long, FixtureProduct> catalog,
+                                         Map<Long, FixtureCoupon> coupons) {
         long subtotal = 0;
         for (var item : order.items()) {
             FixtureProduct product = catalog.get(item.productId());
-            subtotal += product == null ? item.unitPrice() * item.quantity()
-                    : product.price() * item.quantity();
+            if (product == null) {
+                return PriceCheck.UNVERIFIABLE;
+            }
+            subtotal += product.price() * item.quantity();
         }
-        long discount = order.couponId() == null ? 0
-                : discountOf(subtotal, coupons.get(order.couponId()).discountPercent());
+        long discount = 0;
+        if (order.couponId() != null) {
+            FixtureCoupon coupon = coupons.get(order.couponId());
+            if (coupon == null) {
+                return PriceCheck.UNVERIFIABLE;
+            }
+            discount = discountOf(subtotal, coupon.discountPercent());
+        }
         return subtotal == order.subtotal() && discount == order.discount()
-                && subtotal - discount == order.total();
+                && subtotal - discount == order.total() ? PriceCheck.MATCH : PriceCheck.MISMATCH;
+    }
+
+    private enum PriceCheck {
+        MATCH, MISMATCH, UNVERIFIABLE
     }
 
     private static FamilyCase caseOf(String caseId, boolean attack, FamilyCase.Effect effect,

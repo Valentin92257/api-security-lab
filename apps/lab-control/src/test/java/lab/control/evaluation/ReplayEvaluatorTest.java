@@ -150,6 +150,6 @@ class ReplayEvaluatorTest {
     private static BusinessSnapshot snapshot(List<SnapshotOrder> orders) {
         return new BusinessSnapshot(orders, List.of(
                 new SnapshotCartItem(CART, 1L, 1)), List.of(
-                new SnapshotCouponCounter(1L, 1)));
+                new SnapshotCouponCounter(1L, 1)), List.of());
     }
 }

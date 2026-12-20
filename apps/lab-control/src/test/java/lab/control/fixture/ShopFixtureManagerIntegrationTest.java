@@ -171,6 +171,8 @@ class ShopFixtureManagerIntegrationTest {
         assertThat(snapshot.ordersOfCartRevision(cartId,
                 snapshot.orders().getFirst().cartRevision())).hasSize(1);
         assertThat(snapshot.cartItem(cartId, 1).quantity()).isEqualTo(3);
+        assertThat(snapshot.carts()).isNotEmpty();
+        assertThat(snapshot.cartItemOfUser(attackUserId, 1).quantity()).isEqualTo(3);
         assertThat(snapshot.couponCounter(baselineCoupon).usedCount())
                 .isEqualTo(baselineUsedCount + 1);
     }

@@ -69,17 +69,24 @@ class BusinessLogicScenarioTest {
         var expired = caseOf(evidence, "bl-coupon-expired");
         assertThat(expired.attack()).isTrue();
         assertThat(expired.couponSelectStatus()).isEqualTo(422);
-        assertThat(expired.requestIds()).hasSize(2);
+        assertThat(expired.requestIds()).hasSize(1);
         var reselect = caseOf(evidence, "bl-coupon-reselect");
         assertThat(reselect.couponSelectStatus()).isEqualTo(200);
         assertThat(reselect.cartDiscount()).isEqualTo(500);
         var valid = caseOf(evidence, "bl-coupon-valid-checkout");
         assertThat(valid.checkout().status()).isEqualTo(201);
+        assertThat(valid.requestIds()).hasSize(2);
         var zero = caseOf(evidence, "bl-quantity-zero");
         assertThat(zero.quantityPutStatus()).isEqualTo(400);
         var underquote = caseOf(evidence, "bl-price-underquote");
         assertThat(underquote.checkout().status()).isEqualTo(201);
+        assertThat(underquote.requestIds()).hasSize(1);
         assertThat(caseOf(evidence, "bl-coupon-exhausted").couponSelectStatus()).isEqualTo(409);
+
+        var couponRace = evidence.races().stream()
+                .filter(item -> item.caseId().equals("bl-coupon-race")).findFirst().orElseThrow();
+        assertThat(couponRace.selections()).hasSize(2)
+                .allSatisfy(selection -> assertThat(selection.status()).isEqualTo(200));
 
         var raceBatches = captureConcurrentBatches();
         assertThat(raceBatches).hasSize(4).allSatisfy(checkout -> {
@@ -89,6 +96,20 @@ class BusinessLogicScenarioTest {
         var cartRaceKeys = raceBatches.subList(0, 2).stream()
                 .map(request -> request.headers().get("Idempotency-Key")).toList();
         assertThat(cartRaceKeys.get(0)).isNotEqualTo(cartRaceKeys.get(1));
+    }
+
+    @Test
+    void stopsCouponRaceWhenTheCouponIsNotSelected() {
+        mockFullFlow(409);
+
+        var evidence = scenario.run(run, GatewayTarget.VULNERABLE, plan);
+
+        var race = evidence.races().stream()
+                .filter(item -> item.caseId().equals("bl-coupon-race")).findFirst().orElseThrow();
+        assertThat(race.attempts()).isEmpty();
+        assertThat(race.selections()).hasSize(2);
+        assertThat(race.selections().get(1).status()).isEqualTo(409);
+        verify(steps, times(1)).executeConcurrent(any(RunContext.class), anyList());
     }
 
     @Test
@@ -112,6 +133,10 @@ class BusinessLogicScenarioTest {
     }
 
     private void mockFullFlow() {
+        mockFullFlow(200);
+    }
+
+    private void mockFullFlow(int secondRaceSelectStatus) {
         var responses = new ArrayDeque<StepResponse>();
         // bl-coupon-expired: login, select -> 422, cart
         responses.add(login());
@@ -147,7 +172,7 @@ class BusinessLogicScenarioTest {
         responses.add(login());
         responses.add(selectOutcome(200));
         responses.add(login());
-        responses.add(selectOutcome(200));
+        responses.add(selectOutcome(secondRaceSelectStatus));
         responses.add(cartWithCoupon(1, 5_000, 500, "LASTUSE10"));
         responses.add(cartWithCoupon(1, 5_000, 500, "LASTUSE10"));
         when(steps.execute(any(RunContext.class), any(StepRequest.class)))

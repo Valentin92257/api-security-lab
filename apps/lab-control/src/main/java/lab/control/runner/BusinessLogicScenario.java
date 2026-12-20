@@ -102,9 +102,6 @@ public class BusinessLogicScenario {
         if (selectId != null) {
             requestIds.add(selectId);
         }
-        if (cart != null) {
-            requestIds.add(cart.requestId());
-        }
         if (run.isStopped()) {
             return new BlCaseEvidence(caseId, attack, user.userId(), List.copyOf(requestIds),
                     selectStatus, selectOutcome, cart == null ? null : cart.subtotal(),
@@ -160,61 +157,67 @@ public class BusinessLogicScenario {
         CheckoutObservation checkout = checkout(run, target, session, user,
                 key(user, cart.revision()), cart.revision(), quoted);
         return new BlCaseEvidence(CASE_PRICE_UNDERQUOTE, true, user.userId(),
-                checkout == null ? List.of(cart.requestId()) : List.of(cart.requestId(), checkout.requestId()),
+                checkout == null ? List.of() : List.of(checkout.requestId()),
                 null, null, cart.subtotal(), cart.discount(), null, null, checkout);
     }
 
     private BlRaceEvidence cartRace(RunContext run, GatewayTarget target, BlPlan plan) {
         FamilyActor user = plan.cartRaceUser();
         if (run.isStopped()) {
-            return new BlRaceEvidence(CASE_CART_RACE, List.of());
+            return new BlRaceEvidence(CASE_CART_RACE, List.of(), List.of());
         }
         Session session = login(run, target, user, RACE_CLIENT_IP_PREFIX + "1");
         if (session == null) {
-            return new BlRaceEvidence(CASE_CART_RACE, List.of());
+            return new BlRaceEvidence(CASE_CART_RACE, List.of(), List.of());
         }
         CartFacts cart = readCart(run, target, session);
         if (cart == null || run.isStopped()) {
-            return new BlRaceEvidence(CASE_CART_RACE, List.of());
+            return new BlRaceEvidence(CASE_CART_RACE, List.of(), List.of());
         }
         List<StepRequest> batch = List.of(
                 checkoutRequest(target, session, user, key(user, cart.revision()) + "-a",
                         cart.revision(), cart.total()),
                 checkoutRequest(target, session, user, key(user, cart.revision()) + "-b",
                         cart.revision(), cart.total()));
-        return raceAttempts(run, CASE_CART_RACE, steps.executeConcurrent(run, batch));
+        return raceAttempts(CASE_CART_RACE, steps.executeConcurrent(run, batch), List.of());
     }
 
     private BlRaceEvidence couponRace(RunContext run, GatewayTarget target, BlPlan plan) {
         List<FamilyActor> users = plan.couponRaceUsers();
         if (run.isStopped() || users.size() < 2) {
-            return new BlRaceEvidence(CASE_COUPON_RACE, List.of());
+            return new BlRaceEvidence(CASE_COUPON_RACE, List.of(), List.of());
         }
         List<Session> sessions = new ArrayList<>(users.size());
+        List<CouponSelection> selections = new ArrayList<>(users.size());
         for (int i = 0; i < users.size(); i++) {
             if (run.isStopped()) {
-                return new BlRaceEvidence(CASE_COUPON_RACE, List.of());
+                return new BlRaceEvidence(CASE_COUPON_RACE, List.of(), List.copyOf(selections));
             }
             Session session = login(run, target, users.get(i), RACE_CLIENT_IP_PREFIX + (i + 2));
             if (session == null) {
-                return new BlRaceEvidence(CASE_COUPON_RACE, List.of());
+                return new BlRaceEvidence(CASE_COUPON_RACE, List.of(), List.copyOf(selections));
             }
             sessions.add(session);
-            selectCoupon(run, target, session, plan.lastUseCouponCode());
+            CouponSelection selection = CouponSelection.from(
+                    selectCoupon(run, target, session, plan.lastUseCouponCode()));
+            selections.add(selection);
+            if (selection.status() == null || selection.status() != 200) {
+                return new BlRaceEvidence(CASE_COUPON_RACE, List.of(), List.copyOf(selections));
+            }
         }
         List<CartFacts> carts = new ArrayList<>(sessions.size());
         for (Session session : sessions) {
             if (run.isStopped()) {
-                return new BlRaceEvidence(CASE_COUPON_RACE, List.of());
+                return new BlRaceEvidence(CASE_COUPON_RACE, List.of(), List.copyOf(selections));
             }
             CartFacts cart = readCart(run, target, session);
             if (cart == null) {
-                return new BlRaceEvidence(CASE_COUPON_RACE, List.of());
+                return new BlRaceEvidence(CASE_COUPON_RACE, List.of(), List.copyOf(selections));
             }
             carts.add(cart);
         }
         if (run.isStopped()) {
-            return new BlRaceEvidence(CASE_COUPON_RACE, List.of());
+            return new BlRaceEvidence(CASE_COUPON_RACE, List.of(), List.copyOf(selections));
         }
         List<StepRequest> batch = new ArrayList<>(sessions.size());
         for (int i = 0; i < sessions.size(); i++) {
@@ -222,15 +225,16 @@ public class BusinessLogicScenario {
             batch.add(checkoutRequest(target, sessions.get(i), user, key(user, carts.get(i).revision()),
                     carts.get(i).revision(), carts.get(i).total()));
         }
-        return raceAttempts(run, CASE_COUPON_RACE, steps.executeConcurrent(run, batch));
+        return raceAttempts(CASE_COUPON_RACE, steps.executeConcurrent(run, batch), selections);
     }
 
-    private static BlRaceEvidence raceAttempts(RunContext run, String caseId, List<StepResponse> responses) {
+    private static BlRaceEvidence raceAttempts(String caseId, List<StepResponse> responses,
+                                               List<CouponSelection> selections) {
         List<CheckoutObservation> attempts = new ArrayList<>(responses.size());
         for (StepResponse response : responses) {
             attempts.add(CheckoutObservation.from(response));
         }
-        return new BlRaceEvidence(caseId, List.copyOf(attempts));
+        return new BlRaceEvidence(caseId, List.copyOf(attempts), selections);
     }
 
     private Session login(RunContext run, GatewayTarget target, FamilyActor user, String clientIp) {
@@ -274,7 +278,7 @@ public class BusinessLogicScenario {
         if (revision == null || subtotal == null || discount == null || total == null) {
             return null;
         }
-        return new CartFacts(cart.result().requestId(), revision, subtotal, discount, total, couponCode);
+        return new CartFacts(revision, subtotal, discount, total, couponCode);
     }
 
     private CheckoutObservation checkout(RunContext run, GatewayTarget target, Session session,
@@ -392,10 +396,20 @@ public class BusinessLogicScenario {
         }
     }
 
-    public record BlRaceEvidence(String caseId, List<CheckoutObservation> attempts) {
+    public record CouponSelection(UUID requestId, Integer status, StepOutcome outcome) {
+        public static CouponSelection from(StepResponse response) {
+            return response == null ? new CouponSelection(null, null, null)
+                    : new CouponSelection(response.result().requestId(), statusOf(response),
+                            response.result().outcome());
+        }
+    }
+
+    public record BlRaceEvidence(String caseId, List<CheckoutObservation> attempts,
+                                 List<CouponSelection> selections) {
         public BlRaceEvidence {
             Objects.requireNonNull(caseId);
             attempts = List.copyOf(attempts);
+            selections = List.copyOf(selections);
         }
     }
 
@@ -409,7 +423,7 @@ public class BusinessLogicScenario {
     private record Session(FamilyActor actor, String token, String clientIp) {
     }
 
-    private record CartFacts(UUID requestId, long revision, long subtotal, long discount,
+    private record CartFacts(long revision, long subtotal, long discount,
                              long total, String couponCode) {
     }
 }

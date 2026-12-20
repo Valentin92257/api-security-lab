@@ -4,6 +4,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 
 import lab.control.fixture.model.FixtureCoupon.Kind;
 import lab.control.fixture.model.FixtureManifest;
@@ -131,7 +133,14 @@ public class AttackScenarios {
      * в отчёт как INCONCLUSIVE.
      */
     public AttackRun run(RunContext context, GatewayTarget target, Plan plan) {
-        CredentialStuffingRun cs = planned(plan).cs();
+        var latest = new AtomicReference<AttackRun>(planned(plan));
+        run(context, target, plan, latest::set);
+        return latest.get();
+    }
+
+    public void run(RunContext context, GatewayTarget target, Plan plan, Consumer<AttackRun> progress) {
+        AttackRun current = planned(plan);
+        progress.accept(current);
         if (plan.bola() != null && !context.isStopped()) {
             bolaScenario.run(context, target, plan.bola());
         }
@@ -145,23 +154,26 @@ public class AttackScenarios {
                     valid.add(executed.get(index));
                 }
             }
-            cs = new CredentialStuffingRun(executed, valid, cs.plannedVictims(), cs.plannedAttempts());
+            var cs = new CredentialStuffingRun(executed, valid, current.cs().plannedVictims(),
+                    current.cs().plannedAttempts());
+            current = new AttackRun(cs, current.injection(), current.replay(), current.businessLogic());
+            progress.accept(current);
         }
-        InjectionScenario.InjectionRun injection = InjectionScenario.planned(plan.injection());
         if (plan.injection() != null && !context.isStopped()) {
-            injection = injectionScenario.run(context, target, plan.injection());
+            var injection = injectionScenario.run(context, target, plan.injection());
+            current = new AttackRun(current.cs(), injection, current.replay(), current.businessLogic());
+            progress.accept(current);
         }
-        ReplayScenario.ReplayRun replay = plan.replay() == null
-                ? new ReplayScenario.ReplayRun(List.of())
-                : ReplayScenario.planned(plan.replay());
         if (plan.replay() != null && !context.isStopped()) {
-            replay = replayScenario.run(context, target, plan.replay());
+            var replay = replayScenario.run(context, target, plan.replay());
+            current = new AttackRun(current.cs(), current.injection(), replay, current.businessLogic());
+            progress.accept(current);
         }
-        BusinessLogicScenario.BlRun businessLogic = plannedBusinessLogic(plan.businessLogic());
         if (plan.businessLogic() != null && !context.isStopped()) {
-            businessLogic = businessLogicScenario.run(context, target, plan.businessLogic());
+            var businessLogic = businessLogicScenario.run(context, target, plan.businessLogic());
+            current = new AttackRun(current.cs(), current.injection(), current.replay(), businessLogic);
+            progress.accept(current);
         }
-        return new AttackRun(cs, injection, replay, businessLogic);
     }
 
     /**
@@ -201,8 +213,10 @@ public class AttackScenarios {
         }
         cases.add(emptyBlCase(BusinessLogicScenario.CASE_PRICE_UNDERQUOTE, true, plan.priceUser()));
         List<BusinessLogicScenario.BlRaceEvidence> races = List.of(
-                new BusinessLogicScenario.BlRaceEvidence(BusinessLogicScenario.CASE_CART_RACE, List.of()),
-                new BusinessLogicScenario.BlRaceEvidence(BusinessLogicScenario.CASE_COUPON_RACE, List.of()));
+                new BusinessLogicScenario.BlRaceEvidence(BusinessLogicScenario.CASE_CART_RACE,
+                        List.of(), List.of()),
+                new BusinessLogicScenario.BlRaceEvidence(BusinessLogicScenario.CASE_COUPON_RACE,
+                        List.of(), List.of()));
         return new BusinessLogicScenario.BlRun(List.copyOf(cases), races);
     }
 

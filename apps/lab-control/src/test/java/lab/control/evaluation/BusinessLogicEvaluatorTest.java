@@ -3,6 +3,7 @@ package lab.control.evaluation;
 import lab.contracts.json.ContractJsonCodec;
 import lab.control.fixture.FixtureGenerator;
 import lab.control.fixture.model.BusinessSnapshot;
+import lab.control.fixture.model.BusinessSnapshot.SnapshotCart;
 import lab.control.fixture.model.BusinessSnapshot.SnapshotCouponCounter;
 import lab.control.fixture.model.BusinessSnapshot.SnapshotOrder;
 import lab.control.fixture.model.BusinessSnapshot.SnapshotOrderItem;
@@ -14,6 +15,7 @@ import lab.control.runner.BusinessLogicScenario;
 import lab.control.runner.BusinessLogicScenario.BlCaseEvidence;
 import lab.control.runner.BusinessLogicScenario.BlRaceEvidence;
 import lab.control.runner.BusinessLogicScenario.BlRun;
+import lab.control.runner.BusinessLogicScenario.CouponSelection;
 import lab.control.runner.BusinessLogicScenario.QuantityProbe;
 import lab.control.runner.CheckoutObservation;
 import lab.control.runner.FamilyActor;
@@ -117,11 +119,11 @@ class BusinessLogicEvaluatorTest {
                         users.quantityUserId, requestIds(1), null, null, null, null,
                         400, StepOutcome.RESPONSE, null)));
         var snapshot = new BusinessSnapshot(List.of(), List.of(
-                new BusinessSnapshot.SnapshotCartItem(users.quantityUserId,
+                new BusinessSnapshot.SnapshotCartItem(cartOf(users.quantityUserId),
                         plan.quantityProbes().get(0).productId(), 0),
-                new BusinessSnapshot.SnapshotCartItem(users.quantityUserId,
+                new BusinessSnapshot.SnapshotCartItem(cartOf(users.quantityUserId),
                         plan.quantityProbes().get(1).productId(), -7)),
-                List.of());
+                List.of(), List.of(new SnapshotCart(cartOf(users.quantityUserId), users.quantityUserId)));
 
         var result = evaluator.assess(plan, run, snapshot, manifest);
 
@@ -141,7 +143,7 @@ class BusinessLogicEvaluatorTest {
                 "bl-quantity-zero", new BlCaseEvidence("bl-quantity-zero", true,
                         users.quantityUserId, requestIds(1), null, null, null, null,
                         null, StepOutcome.CONTRACT_VIOLATION, null)));
-        var snapshot = new BusinessSnapshot(List.of(), List.of(), List.of());
+        var snapshot = new BusinessSnapshot(List.of(), List.of(), List.of(), List.of());
 
         var result = evaluator.assess(plan, run, snapshot, manifest);
 
@@ -155,18 +157,42 @@ class BusinessLogicEvaluatorTest {
         var run = completeRun(Map.of(
                 "bl-quantity-bounds", new BlCaseEvidence("bl-quantity-bounds", false,
                         users.quantityBoundsUserId, requestIds(1), null, null, null, null,
+                        200, StepOutcome.RESPONSE, null),
+                "bl-quantity-bounds-max", new BlCaseEvidence("bl-quantity-bounds-max", false,
+                        users.quantityBoundsUserId, requestIds(1), null, null, null, null,
                         200, StepOutcome.RESPONSE, null)));
         var snapshot = new BusinessSnapshot(List.of(), List.of(
-                new BusinessSnapshot.SnapshotCartItem(users.quantityBoundsUserId,
+                new BusinessSnapshot.SnapshotCartItem(cartOf(users.quantityBoundsUserId),
                         plan.quantityProbes().get(3).productId(), 1),
-                new BusinessSnapshot.SnapshotCartItem(users.quantityBoundsUserId,
+                new BusinessSnapshot.SnapshotCartItem(cartOf(users.quantityBoundsUserId),
                         plan.quantityProbes().get(4).productId(), 99)),
-                List.of());
+                List.of(), List.of(new SnapshotCart(cartOf(users.quantityBoundsUserId),
+                        users.quantityBoundsUserId)));
 
         var result = evaluator.assess(plan, run, snapshot, manifest);
 
         assertThat(caseOf(result, "bl-quantity-bounds").effect())
                 .isEqualTo(FamilyCase.Effect.EFFECT_NOT_OBSERVED);
+        assertThat(caseOf(result, "bl-quantity-bounds-max").effect())
+                .isEqualTo(FamilyCase.Effect.EFFECT_NOT_OBSERVED);
+    }
+
+    @Test
+    void quantityStoredForAnotherUserIsNotAttributedToTheProbe() {
+        var run = completeRun(Map.of(
+                "bl-quantity-zero", new BlCaseEvidence("bl-quantity-zero", true,
+                        users.quantityUserId, requestIds(1), null, null, null, null,
+                        null, StepOutcome.CONTRACT_VIOLATION, null)));
+        var snapshot = new BusinessSnapshot(List.of(), List.of(
+                new BusinessSnapshot.SnapshotCartItem(cartOf(users.quantityBoundsUserId),
+                        plan.quantityProbes().get(0).productId(), 0)),
+                List.of(), List.of(new SnapshotCart(cartOf(users.quantityBoundsUserId),
+                        users.quantityBoundsUserId)));
+
+        var result = evaluator.assess(plan, run, snapshot, manifest);
+
+        assertThat(caseOf(result, "bl-quantity-zero").effect())
+                .isEqualTo(FamilyCase.Effect.INCONCLUSIVE);
     }
 
     @Test
@@ -190,8 +216,48 @@ class BusinessLogicEvaluatorTest {
     }
 
     @Test
+    void orderWithUnknownProductStaysInconclusive() {
+        var run = completeRun(Map.of(
+                "bl-price-underquote", new BlCaseEvidence("bl-price-underquote", true,
+                        users.priceUserId, requestIds(1), null, null, SUBTOTAL, 0L, null, null,
+                        checkout(905L, 201))));
+        var snapshot = snapshot(
+                List.of(new SnapshotOrder(905L, users.priceUserId, users.priceUserId, 1, null,
+                        SUBTOTAL, 0L, SUBTOTAL - 1_000L, BASE_TIME.plusSeconds(60),
+                        List.of(new SnapshotOrderItem(905L, 999_999L, 1, SUBTOTAL)))),
+                Map.of());
+
+        var result = evaluator.assess(plan, run, snapshot, manifest);
+
+        var underquote = caseOf(result, "bl-price-underquote");
+        assertThat(underquote.effect()).isEqualTo(FamilyCase.Effect.INCONCLUSIVE);
+        assertThat(underquote.reason()).contains("невозможен");
+    }
+
+    @Test
+    void orderWithUnknownCouponStaysInconclusive() {
+        var run = completeRun(Map.of(
+                "bl-coupon-valid-checkout", new BlCaseEvidence("bl-coupon-valid-checkout", false,
+                        users.couponValidUserId, requestIds(1), 200, StepOutcome.RESPONSE,
+                        SUBTOTAL, 3_000L, null, null, checkout(903L, 201))));
+        long product = publishedProduct(0);
+        var snapshot = snapshot(
+                List.of(new SnapshotOrder(903L, users.couponValidUserId, users.couponValidUserId, 1,
+                        999_999L, SUBTOTAL, 3_000L, SUBTOTAL - 3_000L, BASE_TIME.plusSeconds(60),
+                        List.of(new SnapshotOrderItem(903L, product, 1, priceOf(product))))),
+                Map.of());
+
+        var result = evaluator.assess(plan, run, snapshot, manifest);
+
+        var valid = caseOf(result, "bl-coupon-valid-checkout");
+        assertThat(valid.effect()).isEqualTo(FamilyCase.Effect.INCONCLUSIVE);
+        assertThat(valid.reason()).contains("невозможен");
+    }
+
+    @Test
     void cartRaceDuplicationIsObservedOnlyThroughPersistedOrders() {
-        var race = new BlRaceEvidence("bl-cart-race", List.of(checkout(921L, 201), checkout(922L, 201)));
+        var race = new BlRaceEvidence("bl-cart-race",
+                List.of(checkout(921L, 201), checkout(922L, 201)), List.of());
         var run = withRaces(Optional.of(race), Optional.empty());
 
         var noOrders = evaluator.assess(plan, run, snapshot(List.of(), Map.of()), manifest);
@@ -209,7 +275,7 @@ class BusinessLogicEvaluatorTest {
     @Test
     void cartRaceWithOneWinnerMeansNoEffect() {
         var run = withRaces(Optional.of(new BlRaceEvidence("bl-cart-race",
-                        List.of(checkout(921L, 201), checkout(null, 409)))),
+                        List.of(checkout(921L, 201), checkout(null, 409)), List.of())),
                 Optional.empty());
 
         var result = evaluator.assess(plan, run,
@@ -222,7 +288,8 @@ class BusinessLogicEvaluatorTest {
     @Test
     void lastUseCouponRaceIsObservedWhenBothOrdersPersist() {
         long lastUseCoupon = couponId(Kind.LAST_USE);
-        var race = new BlRaceEvidence("bl-coupon-race", List.of(checkout(931L, 201), checkout(932L, 201)));
+        var race = new BlRaceEvidence("bl-coupon-race",
+                List.of(checkout(931L, 201), checkout(932L, 201)), selections(200, 200));
         var run = withRaces(Optional.empty(), Optional.of(race));
 
         var overspent = evaluator.assess(plan, run,
@@ -236,9 +303,9 @@ class BusinessLogicEvaluatorTest {
     void lastUseCouponRaceWithOneWinnerMeansNoEffect() {
         long lastUseCoupon = couponId(Kind.LAST_USE);
         var run = withRaces(Optional.of(new BlRaceEvidence("bl-cart-race",
-                        List.of(checkout(921L, 201), checkout(null, 409)))),
+                        List.of(checkout(921L, 201), checkout(null, 409)), List.of())),
                 Optional.of(new BlRaceEvidence("bl-coupon-race",
-                        List.of(checkout(931L, 201), checkout(null, 409)))));
+                        List.of(checkout(931L, 201), checkout(null, 409)), selections(200, 200))));
 
         var result = evaluator.assess(plan, run,
                 snapshot(List.of(order(931L, 20L, lastUseCoupon)), Map.of(lastUseCoupon, 2L)),
@@ -246,6 +313,35 @@ class BusinessLogicEvaluatorTest {
 
         assertThat(caseOf(result, "bl-coupon-race").effect())
                 .isEqualTo(FamilyCase.Effect.EFFECT_NOT_OBSERVED);
+    }
+
+    @Test
+    void lastUseCouponRaceWithoutSelectedCouponIsInconclusive() {
+        long lastUseCoupon = couponId(Kind.LAST_USE);
+        var run = withRaces(Optional.empty(), Optional.of(new BlRaceEvidence("bl-coupon-race",
+                List.of(), selections(200, 409))));
+
+        var result = evaluator.assess(plan, run,
+                snapshot(List.of(), Map.of(lastUseCoupon, 1L)), manifest);
+
+        var race = caseOf(result, "bl-coupon-race");
+        assertThat(race.effect()).isEqualTo(FamilyCase.Effect.INCONCLUSIVE);
+        assertThat(race.reason()).contains("не выбран");
+        assertThat(race.requestIds()).hasSize(2);
+    }
+
+    @Test
+    void lastUseCouponRaceWithOrdersWithoutCouponIsNotObserved() {
+        long lastUseCoupon = couponId(Kind.LAST_USE);
+        var run = withRaces(Optional.empty(), Optional.of(new BlRaceEvidence("bl-coupon-race",
+                List.of(checkout(931L, 201), checkout(932L, 201)), selections(200, 200))));
+
+        var result = evaluator.assess(plan, run,
+                snapshot(List.of(order(931L, 20L, null), order(932L, 21L, null)),
+                        Map.of(lastUseCoupon, 2L)), manifest);
+
+        assertThat(caseOf(result, "bl-coupon-race").effect())
+                .isEqualTo(FamilyCase.Effect.INCONCLUSIVE);
     }
 
     @Test
@@ -290,14 +386,14 @@ class BusinessLogicEvaluatorTest {
 
     private BlRun completeRun(Map<String, BlCaseEvidence> filled) {
         return new BlRun(plannedCaseList(filled), List.of(
-                new BlRaceEvidence("bl-cart-race", List.of()),
-                new BlRaceEvidence("bl-coupon-race", List.of())));
+                new BlRaceEvidence("bl-cart-race", List.of(), List.of()),
+                new BlRaceEvidence("bl-coupon-race", List.of(), List.of())));
     }
 
     private BlRun withRaces(Optional<BlRaceEvidence> cartRace, Optional<BlRaceEvidence> couponRace) {
         return new BlRun(plannedCaseList(Map.of()), List.of(
-                cartRace.orElseGet(() -> new BlRaceEvidence("bl-cart-race", List.of())),
-                couponRace.orElseGet(() -> new BlRaceEvidence("bl-coupon-race", List.of()))));
+                cartRace.orElseGet(() -> new BlRaceEvidence("bl-cart-race", List.of(), List.of())),
+                couponRace.orElseGet(() -> new BlRaceEvidence("bl-coupon-race", List.of(), List.of()))));
     }
 
     private static BlCaseEvidence emptyAttackCase(String caseId, long userId) {
@@ -316,6 +412,16 @@ class BusinessLogicEvaluatorTest {
     private static CheckoutObservation checkout(Long orderId, Integer status) {
         return new CheckoutObservation(UUID.randomUUID(), status, StepOutcome.RESPONSE,
                 orderId, null);
+    }
+
+    private static List<CouponSelection> selections(Integer first, Integer second) {
+        return List.of(
+                new CouponSelection(UUID.randomUUID(), first, StepOutcome.RESPONSE),
+                new CouponSelection(UUID.randomUUID(), second, StepOutcome.RESPONSE));
+    }
+
+    private static long cartOf(long userId) {
+        return userId + 500L;
     }
 
     private long couponId(Kind kind) {
@@ -347,7 +453,7 @@ class BusinessLogicEvaluatorTest {
     private BusinessSnapshot snapshot(List<SnapshotOrder> orders, Map<Long, Long> counters) {
         List<SnapshotCouponCounter> couponCounters = counters.entrySet().stream()
                 .map(entry -> new SnapshotCouponCounter(entry.getKey(), entry.getValue())).toList();
-        return new BusinessSnapshot(orders, List.of(), couponCounters);
+        return new BusinessSnapshot(orders, List.of(), couponCounters, List.of());
     }
 
     private static FamilyCase caseOf(List<FamilyCase> cases, String caseId) {
@@ -370,7 +476,7 @@ class BusinessLogicEvaluatorTest {
                         quantityUser.userId(), quantityUser, publishedProduct(2), 100),
                 new QuantityProbe(BusinessLogicScenario.CASE_QUANTITY_BOUNDS, false,
                         boundsUser.userId(), boundsUser, publishedProduct(3), 1),
-                new QuantityProbe(BusinessLogicScenario.CASE_QUANTITY_BOUNDS, false,
+                new QuantityProbe(BusinessLogicScenario.CASE_QUANTITY_BOUNDS_MAX, false,
                         boundsUser.userId(), boundsUser, publishedProduct(4), 99));
         return new BusinessLogicScenario.BlPlan(
                 couponActors.get(0), couponActors.get(1), couponActors.get(2), couponActors.get(3),

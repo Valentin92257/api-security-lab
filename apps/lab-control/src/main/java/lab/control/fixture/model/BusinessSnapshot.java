@@ -10,12 +10,14 @@ import java.util.List;
 public record BusinessSnapshot(
         List<SnapshotOrder> orders,
         List<SnapshotCartItem> cartItems,
-        List<SnapshotCouponCounter> couponCounters
+        List<SnapshotCouponCounter> couponCounters,
+        List<SnapshotCart> carts
 ) {
     public BusinessSnapshot {
         orders = List.copyOf(orders);
         cartItems = List.copyOf(cartItems);
         couponCounters = List.copyOf(couponCounters);
+        carts = List.copyOf(carts);
     }
 
     public List<SnapshotOrder> ordersOfUser(long userId) {
@@ -30,6 +32,11 @@ public record BusinessSnapshot(
     public SnapshotCartItem cartItem(long cartId, long productId) {
         return cartItems.stream().filter(item -> item.cartId() == cartId
                 && item.productId() == productId).findFirst().orElse(null);
+    }
+
+    public SnapshotCartItem cartItemOfUser(long userId, long productId) {
+        return carts.stream().filter(cart -> cart.userId() == userId).findFirst()
+                .map(cart -> cartItem(cart.cartId(), productId)).orElse(null);
     }
 
     public SnapshotCouponCounter couponCounter(long couponId) {
@@ -58,6 +65,9 @@ public record BusinessSnapshot(
     }
 
     public record SnapshotCartItem(long cartId, long productId, long quantity) {
+    }
+
+    public record SnapshotCart(long cartId, long userId) {
     }
 
     public record SnapshotCouponCounter(long couponId, long usedCount) {

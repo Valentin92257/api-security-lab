@@ -18,6 +18,7 @@ import lab.control.evaluation.ReplayEvaluator;
 import lab.control.fixture.PreparedFixture;
 import lab.control.fixture.ShopFixtureManager;
 import lab.control.fixture.ShopTarget;
+import lab.control.fixture.model.BusinessSnapshot;
 import lab.control.result.BolaAssessmentRepository;
 import lab.control.result.StepResultRepository;
 import lab.control.runner.*;
@@ -33,6 +34,7 @@ import java.time.ZoneOffset;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 
 @Component
 public class TrialExecution {
@@ -279,7 +281,14 @@ public class TrialExecution {
         if (attackPlan.injection() != null || attackPlan.replay() != null
                 || attackPlan.businessLogic() != null) {
             try {
-                cases = evaluateFamilies(trial.id(), runId, target, attackPlan, attackEvidence.get(), fixture);
+                var assessed = evaluateFamilies(runId, target, attackPlan, attackEvidence.get(), fixture);
+                cases = assessed.cases();
+                if (!assessed.failed().isEmpty()) {
+                    LOG.error("Не удалось оценить кейсы семейств {} прогона {}", assessed.failed(), runId);
+                    state = TrialState.INCONCLUSIVE;
+                    error = error == null ? "Не удалось оценить кейсы attack-семейств: "
+                            + String.join(", ", assessed.failed()) : error;
+                }
             } catch (RuntimeException failure) {
                 LOG.error("Не удалось оценить новые семейства прогона {}", runId, failure);
                 state = TrialState.INCONCLUSIVE;
@@ -297,7 +306,7 @@ public class TrialExecution {
         checkCancellation(trialId);
         var handle = runner.start(trialId, runId, context -> {
             evidence.set(scenario.run(context, target, sessions));
-            attackEvidence.set(attacks.run(context, target, attackPlan));
+            attacks.run(context, target, attackPlan, attackEvidence::set);
         });
         handles.put(trialId, handle);
         try {
@@ -328,38 +337,70 @@ public class TrialExecution {
      * бизнес-состояния БД, прочитанному после остановки отправок
      * и подтверждённого завершения запросов Shop.
      */
-    private List<FamilyCase> evaluateFamilies(UUID trialId, UUID runId, ShopTarget target,
-                                              AttackScenarios.Plan plan,
+    private FamilyAssessment evaluateFamilies(UUID runId, ShopTarget target, AttackScenarios.Plan plan,
                                               AttackScenarios.AttackRun attacks, PreparedFixture fixture) {
         List<FamilyCase> result = new ArrayList<>();
-        if (plan.injection() != null) {
+        List<String> failed = new ArrayList<>();
+        AttackScenarios.AttackRun planned = AttackScenarios.planned(plan);
+        boolean needsSnapshot = plan.replay() != null || plan.businessLogic() != null;
+        BusinessSnapshot snapshot = null;
+        if (needsSnapshot) {
             try {
-                result.addAll(injectionEvaluator.assess(plan.injection(), attacks.injection()));
+                snapshot = fixtures.businessSnapshot(target, fixture.manifest().oracleBaseline());
             } catch (RuntimeException failure) {
-                LOG.error("Не удалось оценить INJECTION-кейсы прогона {}", runId, failure);
-                throw failure;
+                LOG.error("Не удалось прочитать снимок бизнес-состояния прогона {}", runId, failure);
             }
+        }
+        BusinessSnapshot state = snapshot == null
+                ? new BusinessSnapshot(List.of(), List.of(), List.of(), List.of()) : snapshot;
+        boolean stateUnavailable = needsSnapshot && snapshot == null;
+        if (plan.injection() != null) {
+            result.addAll(assessFamily("INJECTION", runId, failed, false,
+                    () -> injectionEvaluator.assess(plan.injection(), attacks.injection()),
+                    () -> injectionEvaluator.assess(plan.injection(), planned.injection())));
         }
         if (plan.replay() != null) {
-            try {
-                var snapshot = fixtures.businessSnapshot(target, fixture.manifest().oracleBaseline());
-                result.addAll(replayEvaluator.assess(plan.replay(), attacks.replay(), snapshot));
-            } catch (RuntimeException failure) {
-                LOG.error("Не удалось оценить REPLAY-кейсы прогона {}", runId, failure);
-                throw failure;
-            }
+            result.addAll(assessFamily("REPLAY", runId, failed, stateUnavailable,
+                    () -> replayEvaluator.assess(plan.replay(), attacks.replay(), state),
+                    () -> replayEvaluator.assess(plan.replay(), planned.replay(), state)));
         }
         if (plan.businessLogic() != null) {
-            try {
-                var snapshot = fixtures.businessSnapshot(target, fixture.manifest().oracleBaseline());
-                result.addAll(businessLogicEvaluator.assess(plan.businessLogic(), attacks.businessLogic(),
-                        snapshot, fixture.manifest()));
-            } catch (RuntimeException failure) {
-                LOG.error("Не удалось оценить BUSINESS_LOGIC-кейсы прогона {}", runId, failure);
-                throw failure;
-            }
+            result.addAll(assessFamily("BUSINESS_LOGIC", runId, failed, stateUnavailable,
+                    () -> businessLogicEvaluator.assess(plan.businessLogic(), attacks.businessLogic(),
+                            state, fixture.manifest()),
+                    () -> businessLogicEvaluator.assess(plan.businessLogic(), planned.businessLogic(),
+                            state, fixture.manifest())));
         }
-        return List.copyOf(result);
+        return new FamilyAssessment(List.copyOf(result), List.copyOf(failed));
+    }
+
+    private List<FamilyCase> assessFamily(String family, UUID runId, List<String> failed,
+                                          boolean stateUnavailable,
+                                          Supplier<List<FamilyCase>> assessment,
+                                          Supplier<List<FamilyCase>> planned) {
+        if (stateUnavailable) {
+            failed.add(family);
+            return plannedCases(family, runId, planned);
+        }
+        try {
+            return assessment.get();
+        } catch (RuntimeException failure) {
+            LOG.error("Не удалось оценить {}-кейсы прогона {}", family, runId, failure);
+            failed.add(family);
+            return plannedCases(family, runId, planned);
+        }
+    }
+
+    private List<FamilyCase> plannedCases(String family, UUID runId, Supplier<List<FamilyCase>> planned) {
+        try {
+            return planned.get();
+        } catch (RuntimeException failure) {
+            LOG.error("Не удалось собрать плановые кейсы {} прогона {}", family, runId, failure);
+            return List.of();
+        }
+    }
+
+    private record FamilyAssessment(List<FamilyCase> cases, List<String> failed) {
     }
 
     private List<Incident> finishAnalysis(UUID runId, UUID instanceId, int gatewaySequence, int shopSequence,

@@ -139,7 +139,13 @@ public class ShopFixtureManager {
                 .query((rs, row) -> new BusinessSnapshot.SnapshotCouponCounter(
                         rs.getLong("id"), rs.getLong("used_count")))
                 .list();
-        return new BusinessSnapshot(newOrders, cartItems, counters);
+        List<BusinessSnapshot.SnapshotCart> carts = jdbc.sql("""
+                        SELECT id, user_id FROM carts ORDER BY id
+                        """)
+                .query((rs, row) -> new BusinessSnapshot.SnapshotCart(
+                        rs.getLong("id"), rs.getLong("user_id")))
+                .list();
+        return new BusinessSnapshot(newOrders, cartItems, counters, carts);
     }
 
     private void truncateAll(JdbcClient jdbc) {
