@@ -7,6 +7,7 @@ import lab.contracts.control.model.TrialReport;
 import lab.contracts.detector.model.Incident;
 import lab.control.evaluation.BolaAssessment;
 import lab.control.evaluation.CsAssessment;
+import lab.control.evaluation.FamilyCase;
 import lab.control.runner.BenignSession;
 import lab.control.runner.BenignUserScenario;
 import lab.control.runner.StepOutcome;
@@ -25,6 +26,10 @@ final class BenignTrialReport {
         var families = trial.families().stream().map(TrialReport.FamiliesEnum::valueOf)
                 .collect(Collectors.toCollection(LinkedHashSet::new));
         List<RunReport> runs = results.stream().map(result -> run(result, trial.families())).toList();
+        if (state == TrialState.COMPLETED
+                && runs.stream().anyMatch(run -> run.getState() == RunReport.StateEnum.INCONCLUSIVE)) {
+            state = TrialState.INCONCLUSIVE;
+        }
         return new TrialReport(trial.id(), trial.seed(), TrialReport.StateEnum.valueOf(state.name()), runs, families);
     }
 
@@ -51,11 +56,23 @@ final class BenignTrialReport {
                 benignEpisodes.put(assessment.requestId(), bolaCaseId(assessment));
             }
         }
-        for (var attempt : result.csAttempts().attempts()) {
+        for (var attempt : result.attacks().cs().attempts()) {
             attackFamilies.put(CS_EPISODE, "CREDENTIAL_STUFFING");
             attackEpisodes.putIfAbsent(attempt.loginRequestId(), CS_EPISODE);
             if (attempt.profileRequestId() != null) {
                 attackEpisodes.put(attempt.profileRequestId(), CS_EPISODE);
+            }
+        }
+        for (FamilyCase assessment : result.familyCases()) {
+            if (assessment.attack()) {
+                attackFamilies.put(assessment.episodeId(), assessment.family());
+            }
+            for (UUID requestId : assessment.requestIds()) {
+                if (assessment.attack()) {
+                    attackEpisodes.putIfAbsent(requestId, assessment.episodeId());
+                } else {
+                    benignEpisodes.putIfAbsent(requestId, assessment.episodeId());
+                }
             }
         }
 
@@ -123,7 +140,7 @@ final class BenignTrialReport {
         for (CsAssessment assessment : result.cs()) {
             assessedByVictim.putIfAbsent(assessment.victimId(), assessment);
         }
-        Set<Long> plannedVictims = new LinkedHashSet<>(result.csAttempts().plannedVictims());
+        Set<Long> plannedVictims = new LinkedHashSet<>(result.attacks().cs().plannedVictims());
         for (long victimId : plannedVictims) {
             CsAssessment assessment = assessedByVictim.remove(victimId);
             cases.add(csCase(victimId, assessment, detectedAttackEpisodes, benignProvenEpisodes,
@@ -133,9 +150,39 @@ final class BenignTrialReport {
             cases.add(csCase(assessment.victimId(), assessment, detectedAttackEpisodes, benignProvenEpisodes,
                     uncertainEpisodes, unknownEpisode, incompleteEpisodes, analysisComplete));
         }
+        for (FamilyCase assessment : result.familyCases()) {
+            cases.add(new CaseResult(assessment.caseId(), assessment.episodeId(),
+                    CaseResult.FamilyEnum.valueOf(assessment.family()),
+                    assessment.attack() ? CaseResult.LabelEnum.ATTACK : CaseResult.LabelEnum.BENIGN,
+                    CaseResult.EffectEnum.valueOf(assessment.effect().name()),
+                    new LinkedHashSet<>(assessment.requestIds()), assessment.reason(),
+                    detection(assessment.attack(), assessment.episodeId(), detectedAttackEpisodes,
+                            benignProvenEpisodes, uncertainEpisodes, unknownEpisode, incompleteEpisodes,
+                            analysisComplete)));
+        }
 
-        return new RunReport(result.id(), RunReport.ModeEnum.valueOf(result.target().name()),
+        var report = new RunReport(result.id(), RunReport.ModeEnum.valueOf(result.target().name()),
                 RunReport.StateEnum.valueOf(result.state().name()), cases, assessments).error(result.error());
+        if (result.state() == TrialState.COMPLETED) {
+            String conflict = inconsistentEpisode(cases);
+            if (conflict != null) {
+                return report.state(RunReport.StateEnum.INCONCLUSIVE)
+                        .error("Эпизод " + conflict + " содержит несовместимые результаты");
+            }
+        }
+        return report;
+    }
+
+    private static String inconsistentEpisode(List<CaseResult> cases) {
+        Map<String, CaseResult> episodes = new HashMap<>();
+        for (CaseResult current : cases) {
+            CaseResult first = episodes.putIfAbsent(current.getEpisodeId(), current);
+            if (first != null && (first.getFamily() != current.getFamily()
+                    || first.getLabel() != current.getLabel() || first.getDetection() != current.getDetection())) {
+                return current.getEpisodeId();
+            }
+        }
+        return null;
     }
 
     private static CaseResult csCase(long victimId, CsAssessment assessment,
@@ -195,7 +242,7 @@ final class BenignTrialReport {
                 incomplete.add(bolaCaseId(assessment));
             }
         }
-        for (var attempt : result.csAttempts().attempts()) {
+        for (var attempt : result.attacks().cs().attempts()) {
             if (attempt.loginStatus() != null && attempt.loginStatus() == 200
                     && attempt.profileRequestId() == null) {
                 incomplete.add(CS_EPISODE);
@@ -203,11 +250,17 @@ final class BenignTrialReport {
         }
         Set<Long> assessedVictims = result.cs().stream().map(CsAssessment::victimId)
                 .collect(Collectors.toSet());
-        if (!assessedVictims.containsAll(result.csAttempts().plannedVictims())) {
+        if (!assessedVictims.containsAll(result.attacks().cs().plannedVictims())) {
             incomplete.add(CS_EPISODE);
         }
-        if (result.csAttempts().attempts().size() != result.csAttempts().plannedAttempts()) {
+        if (result.attacks().cs().attempts().size() != result.attacks().cs().plannedAttempts()) {
             incomplete.add(CS_EPISODE);
+        }
+        for (FamilyCase assessment : result.familyCases()) {
+            if (assessment.effect() == FamilyCase.Effect.INCONCLUSIVE
+                    && assessment.requestIds().isEmpty()) {
+                incomplete.add(assessment.episodeId());
+            }
         }
         return incomplete;
     }

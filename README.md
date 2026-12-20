@@ -488,7 +488,8 @@ curl --fail-with-body "http://127.0.0.1:${port:-8080}/control/v1/trials" \
 Правила повторов - в [контракте](contracts/semantics.md#создание-trial).
 Ошибки возвращаются как `application/problem+json`.
 
-Поддерживаются BOLA и credential stuffing. Другие семейства при создании trial возвращают 400.
+Поддерживаются BOLA, credential stuffing, replay, injection и business logic; полный список отдаёт
+`GET /control/v1/scenarios`. Другие семейства при создании trial возвращают 400.
 Прогон выполняет выбранные атаки и обычный пользовательский сценарий в двух режимах.
 Он использует оба маршрута Gateway, Runtime API Gateway и обоих Shop и доставку их access-логов в Detector.
 `./scripts/start.sh` создаёт служебные токены для Gateway, Shop и Detector в `.env`.
