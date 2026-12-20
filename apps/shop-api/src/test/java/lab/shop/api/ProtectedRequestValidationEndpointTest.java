@@ -1,11 +1,9 @@
 package lab.shop.api;
 
-import ch.qos.logback.classic.Logger;
-import ch.qos.logback.classic.spi.ILoggingEvent;
-import ch.qos.logback.core.AppenderBase;
 import com.nimbusds.jose.jwk.source.ImmutableSecret;
 import lab.contracts.shop.model.*;
 import lab.shop.api.security.JwtProperties;
+import lab.shop.logging.DecisionLogCapture;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -14,13 +12,11 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
-import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.security.oauth2.jose.jws.MacAlgorithm;
 import org.springframework.security.oauth2.jwt.*;
 import org.springframework.test.context.ActiveProfiles;
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.json.JsonMapper;
 
 import javax.crypto.spec.SecretKeySpec;
 import java.net.http.HttpRequest;
@@ -30,7 +26,6 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.Base64;
 import java.util.List;
-import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -47,31 +42,16 @@ class ProtectedRequestValidationEndpointTest extends AbstractShopEndpointTest {
     @Autowired
     private JwtProperties jwtProperties;
 
-    @Autowired
-    private JsonMapper jsonMapper;
-
-    private final Logger decisionLogger = (Logger) LoggerFactory.getLogger("lab.decision");
-    private final List<JsonNode> decisions = new CopyOnWriteArrayList<>();
-    private AppenderBase<ILoggingEvent> decisionAppender;
+    private DecisionLogCapture decisionCapture;
 
     @BeforeEach
     void attachDecisionAppender() {
-        decisions.clear();
-        decisionAppender = new AppenderBase<>() {
-            @Override
-            protected void append(ILoggingEvent event) {
-                decisions.add(jsonMapper.readTree(event.getFormattedMessage()));
-            }
-        };
-        decisionAppender.start();
-        decisionLogger.addAppender(decisionAppender);
+        decisionCapture = DecisionLogCapture.start();
     }
 
     @AfterEach
     void detachDecisionAppender() {
-        decisionLogger.detachAppender(decisionAppender);
-        decisionAppender.stop();
-        decisions.clear();
+        decisionCapture.close();
     }
 
     @ParameterizedTest
@@ -117,10 +97,7 @@ class ProtectedRequestValidationEndpointTest extends AbstractShopEndpointTest {
         assertJsonResponse(response, 200, "Products");
         verify(productService).searchProducts("");
         String requestId = response.headers().firstValue("X-Request-Id").orElseThrow();
-        assertThat(decisions.stream()
-                .filter(node -> requestId.equals(node.path("requestId").asString())
-                        && POLICY_ID.equals(node.path("policyId").asString())))
-                .isEmpty();
+        assertThat(decisionCapture.forRequestAndPolicy(requestId, POLICY_ID)).isEmpty();
     }
 
     static Stream<Arguments> nonSearchOperationsWithQuery() {
@@ -245,10 +222,7 @@ class ProtectedRequestValidationEndpointTest extends AbstractShopEndpointTest {
 
     private void assertBlockedDecision(HttpResponse<String> response, String expectedReason) {
         String requestId = response.headers().firstValue("X-Request-Id").orElseThrow();
-        List<JsonNode> matched = decisions.stream()
-                .filter(node -> requestId.equals(node.path("requestId").asString())
-                        && POLICY_ID.equals(node.path("policyId").asString()))
-                .toList();
+        List<JsonNode> matched = decisionCapture.forRequestAndPolicy(requestId, POLICY_ID);
         assertThat(matched).hasSize(1);
         JsonNode entry = matched.getFirst();
         assertThat(entry.get("kind").asString()).isEqualTo("SECURITY");

@@ -22,16 +22,16 @@ Content-Type, сохранение X-Request-Id и исходный JSON по с
 `ShopContractAssertionsTest` проверяет, что нарушения required, nullability,
 additionalProperties, format, внешних ссылок и размера массива обнаруживаются.
 
-| Проверка                   | Ожидаемый результат                                                                                                                                                         | Запуск                                                      |
-|----------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------|-------------------------------------------------------------|
-| Девять операций            | Документированный статус, JSON по схеме; nullable coupon присутствует как null                                                                                              | Каждый PR                                                   |
-| Ошибки HTTP                | Problem по схеме, согласованные HTTP/body status, code и requestId; WWW-Authenticate и Allow там, где нужны                                                                 | Каждый PR                                                   |
-| Синтаксис и типы JSON      | Неверные типы, неизвестные/повторные поля и лишнее корневое значение дают 400 до вызова сервиса в обоих режимах                                                             | Каждый PR                                                   |
-| Checkout HTTP              | 201 Order, Idempotency-Replayed true/false; отсутствие Idempotency-Key даёт 400 до сервиса                                                                                  | Каждый PR                                                   |
-| Границы слоёв (`ArchUnit`) | `ShopArchitectureTest`: `secured` и `vulnerable` не зависят друг от друга; `api` и `application` не зависят от реализаций режимов (без Docker и Spring)                     | Каждый PR (`mvn test`)                                      |
-| Реальные auth/order flows  | PostgreSQL под разделёнными ролями `shop_migrator`/`shop_app`, транзакции, revision/no-op, купоны, replay, owner-check и различия режимов                                   | `verify` в каждом PR                                        |
-| State model (`jqwik`)      | Независимая in-memory модель `setQuantity`/`selectCoupon`/`checkout`/`retry`, монотонность `revision`, целочисленные суммы, replay после очистки корзины и истечения купона | `verify` в каждом PR                                        |
-| Расширенная регрессия      | Повторяемая серия гонок и сквозные сценарии через Gateway с проверкой эффекта в БД и логов                                                                                  | Перед релизом; автоматизация полного набора остаётся планом |
+| Проверка                   | Ожидаемый результат                                                                                                                                                               | Запуск                                                      |
+|----------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|-------------------------------------------------------------|
+| Девять операций            | Документированный статус, JSON по схеме; nullable coupon присутствует как null                                                                                                    | Каждый PR                                                   |
+| Ошибки HTTP                | Problem по схеме, согласованные HTTP/body status, code и requestId; WWW-Authenticate и Allow там, где нужны                                                                       | Каждый PR                                                   |
+| Синтаксис и типы JSON      | Неверные типы, неизвестные/повторные поля и лишнее корневое значение дают 400 до вызова сервиса в обоих режимах                                                                   | Каждый PR                                                   |
+| Checkout HTTP              | 201 Order, Idempotency-Replayed true/false; отсутствие Idempotency-Key даёт 400 до сервиса                                                                                        | Каждый PR                                                   |
+| Границы слоёв (`ArchUnit`) | `ShopArchitectureTest`: `secured` и `vulnerable` не зависят друг от друга; `api` и `application` не зависят от реализаций режимов (без Docker и Spring)                           | Каждый PR (`mvn test`)                                      |
+| Реальные auth/order flows  | PostgreSQL под разделёнными ролями `shop_migrator`/`shop_app`, транзакции и rollback checkout, revision/no-op, купоны, replay, owner-check, HTTP login limiter и различия режимов | `verify` в каждом PR                                        |
+| State model (`jqwik`)      | Независимая in-memory модель `setQuantity`/`selectCoupon`/`checkout`/`retry`, монотонность `revision`, целочисленные суммы, replay после очистки корзины и истечения купона       | `verify` в каждом PR                                        |
+| Расширенная регрессия      | Повторяемая серия гонок и сквозные сценарии через Gateway с проверкой эффекта в БД и логов                                                                                        | Перед релизом; автоматизация полного набора остаётся планом |
 
 HTTP-тесты используют реальные MVC, JSON-конвертеры, security filters и exception
 handler, но подменяют application services. Они не доказывают бизнес-валидацию,
@@ -54,6 +54,8 @@ Surefire запускает `*Test`, Failsafe — `*IntegrationTest`; отчёт
 `target/surefire-reports` и `target/failsafe-reports` соответствующих модулей.
 Нарушение схемы или ожидаемого статуса завершает сборку ошибкой. В CI оба набора
 уже выполняются Maven; Shop workflow также запускается при изменениях схем и lab-contracts.
+Сводная матрица приёмки защитных мер со ссылками на проверки и сквозной сценарий — в
+[docs/acceptance/protection-matrix.md](acceptance/protection-matrix.md).
 
 ## Порядок разработки
 

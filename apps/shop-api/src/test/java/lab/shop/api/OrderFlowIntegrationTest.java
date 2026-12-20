@@ -295,6 +295,40 @@ public abstract class OrderFlowIntegrationTest extends PostgreSQLIntegrationTest
             HttpResponse<String> order = checkout(user.token(), newKey(), 3L, 150_000L);
             assertThat(order.statusCode()).isEqualTo(201);
             assertThat(json(order).get("items").get(0).get("quantity").asInt()).isEqualTo(100);
+
+            assertThat(put("/cart/items/" + lampId, Map.of("quantity", 0), user.token()).statusCode()).isEqualTo(200);
+            HttpResponse<String> zeroOrder = checkout(user.token(), newKey(), 4L, 0L);
+            assertThat(zeroOrder.statusCode()).isEqualTo(201);
+            assertThat(json(zeroOrder).get("items").get(0).get("quantity").asInt()).isZero();
+            assertThat(json(zeroOrder).get("subtotal").asLong()).isZero();
+
+            assertThat(put("/cart/items/" + lampId, Map.of("quantity", -1), user.token()).statusCode()).isEqualTo(200);
+            HttpResponse<String> negativeOrder = checkout(user.token(), newKey(), 5L, 0L);
+            assertThat(negativeOrder.statusCode()).isEqualTo(201);
+            assertThat(json(negativeOrder).get("items").get(0).get("quantity").asInt()).isEqualTo(-1);
+            assertThat(json(negativeOrder).get("subtotal").asLong()).isEqualTo(-1500L);
+        }
+    }
+
+    @Test
+    @DisplayName("BL-02: снятый с публикации товар в корзине отклоняется при checkout в protected и оформляется в vulnerable")
+    void unpublishedProductInCartDuringCheckout() throws Exception {
+        Account user = registerAndLogin();
+        assertThat(put("/cart/items/" + lampId, Map.of("quantity", 1), user.token()).statusCode()).isEqualTo(200);
+
+        adminJdbc.sql("UPDATE products SET published = false WHERE id = :id")
+                .param("id", lampId)
+                .update();
+
+        HttpResponse<String> response = checkout(user.token(), newKey(), 1L, 1500L);
+
+        if (isProtected()) {
+            assertThat(response.statusCode()).isEqualTo(409);
+            assertThat(ordersCountForUser(user.id())).isZero();
+        } else {
+            assertThat(response.statusCode()).isEqualTo(201);
+            assertThat(json(response).get("items").get(0).get("productId").asLong()).isEqualTo(lampId);
+            assertThat(ordersCountForUser(user.id())).isEqualTo(1);
         }
     }
 

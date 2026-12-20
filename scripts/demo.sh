@@ -8,7 +8,7 @@ command -v openssl >/dev/null 2>&1 || { echo "Нужен openssl для подп
 GATEWAY_VULNERABLE=http://lab-gateway:8081/api/v1
 GATEWAY_PROTECTED=http://lab-gateway:8082/api/v1
 DETECTOR=http://lab-detector:8080/internal/v1
-CURL_IMAGE=${DEMO_CURL_IMAGE:-curlimages/curl:8.11.1}
+CURL_IMAGE=${DEMO_CURL_IMAGE:-curlimages/curl:8.24.0}
 project=${COMPOSE_PROJECT_NAME:-api-security-lab}
 
 network() {
@@ -36,11 +36,18 @@ call() {
   rid=$(uuid)
   data=${3:-}
   auth=${4:-}
-  set -- -s --path-as-is -w '\n%{http_code}' -X "$1" "$2" -H "X-Request-Id: $rid" -H 'Content-Type: application/json'
+  extra=${5:-}
+  set -- -s --path-as-is -w '\n%{http_code}|%header{idempotency-replayed}|%header{retry-after}' \
+    -X "$1" "$2" -H "X-Request-Id: $rid" -H 'Content-Type: application/json'
   [ -z "$data" ] || set -- "$@" --data-binary "$data"
   [ -z "$auth" ] || set -- "$@" -H "Authorization: $auth"
+  [ -z "$extra" ] || set -- "$@" -H "$extra"
   out=$(docker run --rm --network "$TRAFFIC" "$CURL_IMAGE" "$@")
-  status=$(printf '%s' "$out" | tail -n 1)
+  meta=$(printf '%s' "$out" | tail -n 1)
+  status=${meta%%|*}
+  rest=${meta#*|}
+  replayed=${rest%%|*}
+  retry_after=${rest#*|}
   body=$(printf '%s' "$out" | sed '$d')
 }
 
@@ -87,6 +94,35 @@ shop_runtime() {
 gateway_runtime() { service "$TRAFFIC" LAB_RUNTIME_GATEWAY_TOKEN "$1" "$GATEWAY_RUNTIME/runs/$2" "${3:-}"; }
 shop_runtime_call() { service "$ADMIN" LAB_RUNTIME_SHOP_TOKEN "$2" "$(shop_runtime "$1")/runs/$3" "${4:-}"; }
 
+seed_protected_demo_data() {
+  db_user=$(env_value POSTGRES_USER)
+  db_user=${db_user:-lab_admin}
+  lamp_id=$(docker compose exec -T db psql -U "$db_user" -d protected -v ON_ERROR_STOP=1 -Atq <<'SQL'
+INSERT INTO products (name, description, price, published)
+SELECT 'Demo Lamp', 'Demo desk lighting', 1500, true
+WHERE NOT EXISTS (
+  SELECT 1 FROM products WHERE name = 'Demo Lamp' AND price = 1500 AND published = true
+);
+INSERT INTO products (name, description, price, published)
+SELECT 'Demo Draft Canary', 'Hidden unpublished product', 999, false
+WHERE NOT EXISTS (
+  SELECT 1 FROM products WHERE name = 'Demo Draft Canary' AND published = false
+);
+INSERT INTO coupons (code, discount_percent, expires_at, max_uses, used_count)
+VALUES ('DEMO10', 10, now() + interval '1 hour', 10, 0)
+ON CONFLICT (code) DO UPDATE
+  SET discount_percent = 10,
+      expires_at = now() + interval '1 hour',
+      max_uses = coupons.used_count + 10;
+SELECT id FROM products
+WHERE name = 'Demo Lamp' AND price = 1500 AND published = true
+ORDER BY id LIMIT 1;
+SQL
+  )
+  lamp_id=$(printf '%s' "$lamp_id" | tail -n 1 | tr -d '\r\n')
+  [ -n "$lamp_id" ] || fail "Не удалось подготовить демо-данные в БД protected"
+}
+
 open_run() {
   run=$(run_of "$1")
   service "$INGEST" LAB_DETECTOR_CONTROL_TOKEN PUT "$DETECTOR/runs/$run"
@@ -97,6 +133,9 @@ open_run() {
   [ "$status" = 201 ] && [ "$(field state)" = PREPARED ] || fail "Gateway prepare $1: HTTP $status $body"
   shop_runtime_call "$1" PUT "$run" "$setup"
   [ "$status" = 201 ] || fail "Shop $1 prepare: HTTP $status $body"
+  if [ "$1" = PROTECTED ]; then
+    seed_protected_demo_data
+  fi
   shop_runtime_call "$1" POST "$run/open"
   [ "$(field state)" = OPEN ] || fail "Shop $1 open: HTTP $status $body"
   gateway_runtime POST "$run/open"
@@ -164,14 +203,21 @@ runtime_decision() {
 }
 
 shop_decision() {
-  docker compose exec -T shop-protected grep "\"requestId\":\"$1\".*\"$2\"" /app/logs/decisions.jsonl \
-    | sed 's/.*"policyId":"\([a-z.-]*\)".*"decision":"\([A-Z]*\)","reason":"\([A-Z_]*\)".*/   \1 \2 \3/'
+  expected_decision=${3:-}
+  line=$(docker compose exec -T shop-protected grep "\"requestId\":\"$1\".*\"policyId\":\"$2\"" /app/logs/decisions.jsonl) \
+    || fail "DecisionLog: не найдена запись $2 для requestId=$1"
+  if [ -n "$expected_decision" ]; then
+    printf '%s\n' "$line" | grep -q "\"decision\":\"$expected_decision\"" \
+      || fail "DecisionLog: для $2 (requestId=$1) ожидалось решение $expected_decision: $line"
+  fi
+  printf '%s\n' "$line" \
+    | sed 's/.*"policyId":"\([a-z0-9._-]*\)".*"decision":"\([A-Z]*\)","reason":"\([A-Z0-9_]*\)".*/   \1 \2 \3/'
 }
 
 step "0. Прогон PROTECTED: Detector, Gateway и Shop через Runtime API"
 open_run PROTECTED
 
-step "1. Пользовательский путь через Gateway 8082 в protected Shop"
+step "1. Пользовательский путь и защиты через Gateway 8082 в protected Shop"
 login="demo_$(date +%s)"
 password="Demo$(uuid | tr -d - | cut -c1-16)"
 call POST "$GATEWAY_PROTECTED/auth/register" \
@@ -184,19 +230,94 @@ token=$(field accessToken)
 call GET "$GATEWAY_PROTECTED/users/$user_id" "" "Bearer $token"
 expect 200 "Профиль с выданным токеном"
 profile_rid=$rid
-call GET "$GATEWAY_PROTECTED/products?q=lamp" "" "Bearer $token"
-expect 200 "Каталог"
+call GET "$GATEWAY_PROTECTED/products?q=Demo" "" "Bearer $token"
+expect 200 "Каталог (поиск опубликованного товара)"
+printf '%s' "$body" | grep -q 'Demo Lamp' || fail "Demo Lamp не найден в выдаче каталога"
+if printf '%s' "$body" | grep -q 'Demo Draft Canary'; then
+  fail "Скрытый draft canary раскрыт в обычном поиске"
+fi
+call GET "$GATEWAY_PROTECTED/cart" "" "Bearer $token"
+expect 200 "Пустая корзина"
+call PUT "$GATEWAY_PROTECTED/cart/items/$lamp_id" '{"quantity":2}' "Bearer $token"
+expect 200 "Добавление товара в корзину"
+call PUT "$GATEWAY_PROTECTED/cart/coupon" '{"code":"DEMO10"}' "Bearer $token"
+expect 200 "Выбор купона DEMO10"
+order_key="demo-idem-$(uuid)"
+call POST "$GATEWAY_PROTECTED/orders" '{"cartRevision":2,"quotedTotal":2700}' "Bearer $token" "Idempotency-Key: $order_key"
+expect 201 "Оформление заказа (checkout)"
+[ "$replayed" = "false" ] || fail "Первичный checkout вернул Idempotency-Replayed=$replayed"
+order_id=$(field id)
+[ -n "$order_id" ] || fail "Не удалось извлечь order_id из ответа checkout"
+call GET "$GATEWAY_PROTECTED/orders/$order_id" "" "Bearer $token"
+expect 200 "Чтение собственного заказа"
+
+call POST "$GATEWAY_PROTECTED/orders" '{"cartRevision":2,"quotedTotal":2700}' "Bearer $token" "Idempotency-Key: $order_key"
+expect 201 "RP-01: повтор checkout с тем же Idempotency-Key возвращает кэшированный заказ"
+[ "$replayed" = "true" ] || fail "Повтор checkout не вернул Idempotency-Replayed=true (получено '$replayed')"
+shop_decision "$rid" "shop.checkout" ALLOW
+call POST "$GATEWAY_PROTECTED/orders" '{"cartRevision":2,"quotedTotal":2600}' "Bearer $token" "Idempotency-Key: $order_key"
+expect 409 "RP-02: тот же Idempotency-Key с другим телом отклонён"
+shop_decision "$rid" "shop.checkout" BLOCK
+
 call GET "$GATEWAY_PROTECTED/products?q=lamp&limit=10" "" "Bearer $token"
 expect 400 "Неизвестный query-параметр отклонён в protected Shop"
-shop_decision "$rid" "shop.request-validation"
+shop_decision "$rid" "shop.request-validation" BLOCK
+call GET "$GATEWAY_PROTECTED/products?q=%27%29%29%20%3E%200%29%20OR%20published%20%3D%20false%20--%20" "" "Bearer $token"
+expect 200 "IJ-01: SQL-инъекция не раскрывает скрытый draft canary"
+if printf '%s' "$body" | grep -q 'Demo Draft Canary'; then
+  fail "IJ-01: draft canary раскрыт в protected Shop"
+fi
+call PUT "$GATEWAY_PROTECTED/cart/items/$lamp_id" '{"quantity":0}' "Bearer $token"
+expect 400 "BL-02: quantity=0 отклонён в protected Shop"
+shop_decision "$rid" "shop.request-validation" BLOCK
+
 other_login="other_$(date +%s)"
 call POST "$GATEWAY_PROTECTED/auth/register" \
   "{\"login\":\"$other_login\",\"password\":\"$password\",\"name\":\"Other\",\"email\":\"$other_login@example.com\"}"
-expect 201 "Регистрация второго пользователя для проверки BO-02"
+expect 201 "Регистрация второго пользователя для проверки BO-01/BO-02"
 other_user_id=$(field id)
+call POST "$GATEWAY_PROTECTED/auth/login" "{\"login\":\"$other_login\",\"password\":\"$password\"}"
+expect 200 "Вход второго пользователя"
+other_token=$(field accessToken)
 call GET "$GATEWAY_PROTECTED/users/$other_user_id" "" "Bearer $token"
 expect 404 "BO-02: чужой профиль скрыт в protected Shop"
-shop_decision "$rid" "shop.object-owner"
+shop_decision "$rid" "shop.object-owner" BLOCK
+call GET "$GATEWAY_PROTECTED/orders/$order_id" "" "Bearer $other_token"
+expect 404 "BO-01: чужой заказ скрыт в protected Shop"
+shop_decision "$rid" "shop.object-owner" BLOCK
+
+brute_login="brute_$(uuid | tr -d - | cut -c1-12)"
+brute_out=$(docker run --rm -i --network "$TRAFFIC" --entrypoint sh \
+  -e URL="$GATEWAY_PROTECTED/auth/login" -e LOGIN="$brute_login" "$CURL_IMAGE" -s <<'CS_DEMO'
+set -eu
+for idx in 1 2 3 4; do
+  rid=$(cat /proc/sys/kernel/random/uuid)
+  meta=$(curl -s -o /dev/null -w '%{http_code}|%header{retry-after}' -X POST "$URL" \
+    -H "X-Request-Id: $rid" -H 'Content-Type: application/json' \
+    -H "X-Forwarded-For: 198.51.100.20$idx" \
+    --data-binary "{\"login\":\"$LOGIN\",\"password\":\"WrongPass123\"}")
+  printf '%s|%s\n' "$rid" "$meta"
+done
+CS_DEMO
+)
+idx=0
+for row in $brute_out; do
+  row=$(printf '%s' "$row" | tr -d '\r')
+  idx=$((idx + 1))
+  rid=${row%%|*}
+  rest=${row#*|}
+  status=${rest%%|*}
+  retry_after=${rest#*|}
+  if [ "$idx" -le 3 ]; then
+    expect 401 "CS-01: неудачная попытка входа $idx/3"
+  else
+    expect 429 "CS-01: 4-я попытка заблокирована login limiter (Retry-After=${retry_after}s)"
+    [ -n "$retry_after" ] || fail "CS-01: в ответе 429 отсутствует заголовок Retry-After"
+    shop_decision "$rid" "shop.login-limiter" BLOCK
+  fi
+done
+[ "$idx" -eq 4 ] || fail "CS-01: выполнено $idx попыток вместо 4"
+
 call GET "$GATEWAY_VULNERABLE/products?q=lamp"
 expect 503 "Listener 8081 закрыт: прогон открыт в режиме PROTECTED"
 runtime_decision "$rid"
@@ -352,4 +473,4 @@ echo "   incident $family: $description"
 DETECTOR_DEMO
 
 step "10. Проверка логов: JSON и отсутствие секретов"
-./scripts/check-logs.sh "$password" "$token" "$vulnerable_token"
+./scripts/check-logs.sh "$password" "$token" "$other_token" "$vulnerable_token"
