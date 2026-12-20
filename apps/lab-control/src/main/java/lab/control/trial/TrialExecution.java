@@ -144,8 +144,16 @@ public class TrialExecution {
             error = "Не удалось выполнить испытание";
             cleanupSafe = false;
         }
+        TrialReport report;
         try {
-            var report = BenignTrialReport.trial(trial, state, reports);
+            report = TrialReportMapper.trial(trial, state, reports);
+        } catch (RuntimeException failure) {
+            LOG.error("Не удалось сформировать отчёт испытания {}", trial.id(), failure);
+            state = TrialState.INCONCLUSIVE;
+            error = error == null ? "Не удалось сформировать отчёт прогона" : error;
+            report = TrialReportMapper.fallback(trial, state);
+        }
+        try {
             if (state == TrialState.COMPLETED && report.getState() == TrialReport.StateEnum.INCONCLUSIVE) {
                 state = TrialState.INCONCLUSIVE;
                 error = "Отчёт прогона нарушает обязательные условия контракта; подробности в отчёте";
