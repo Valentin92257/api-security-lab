@@ -8,11 +8,12 @@ import java.util.concurrent.ThreadLocalRandom;
 
 import lab.contracts.control.model.TrialReport;
 import lab.control.result.StepResultRepository;
-import lab.control.runner.StepResult;
+import lab.control.result.StepResultRepository.StepPage;
+import lab.control.runner.GatewayTarget;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.server.ResponseStatusException;
@@ -88,9 +89,9 @@ public class TrialService {
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
-    public StepPage steps(UUID id, int limit, int offset) {
+    public StepPage steps(UUID id, GatewayTarget target, Set<UUID> requestIds, int limit, int offset) {
         get(id);
-        return new StepPage(steps.findByTrial(id, limit, offset), steps.countByTrial(id));
+        return steps.findByTrial(id, target, requestIds, limit, offset);
     }
 
     private static void afterCommit(Runnable action) {
@@ -111,8 +112,5 @@ public class TrialService {
     }
 
     public record TrialList(List<TrialSnapshot> items, long total) {
-    }
-
-    public record StepPage(List<StepResult> items, long total) {
     }
 }

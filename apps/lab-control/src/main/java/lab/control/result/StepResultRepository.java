@@ -4,8 +4,10 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Types;
 import java.time.OffsetDateTime;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 import lab.contracts.json.ContractJsonCodec;
@@ -62,17 +64,25 @@ public class StepResultRepository implements StepResultSink {
                 .query(this::map).list();
     }
 
-    public List<StepResult> findByTrial(UUID trialId, int limit, int offset) {
-        return jdbc.sql("""
-                SELECT * FROM control.step_results WHERE trial_id = :trialId
-                ORDER BY started_at, request_id LIMIT :limit OFFSET :offset
-                """).param("trialId", trialId).param("limit", limit).param("offset", offset)
-                .query(this::map).list();
+    public StepPage findByTrial(UUID trialId, GatewayTarget target, Set<UUID> requestIds, int limit, int offset) {
+        String from = " FROM control.step_results WHERE trial_id = :trialId";
+        var params = new HashMap<String, Object>();
+        params.put("trialId", trialId);
+        if (target != null) {
+            from += " AND target = :target";
+            params.put("target", target.name());
+        }
+        if (requestIds != null) {
+            from += " AND request_id IN (:requestIds)";
+            params.put("requestIds", requestIds);
+        }
+        long total = jdbc.sql("SELECT count(*)" + from).params(params).query(Long.class).single();
+        var items = jdbc.sql("SELECT *" + from + " ORDER BY started_at, request_id LIMIT :limit OFFSET :offset")
+                .params(params).param("limit", limit).param("offset", offset).query(this::map).list();
+        return new StepPage(items, total);
     }
 
-    public long countByTrial(UUID trialId) {
-        return jdbc.sql("SELECT count(*) FROM control.step_results WHERE trial_id = :trialId")
-                .param("trialId", trialId).query(Long.class).single();
+    public record StepPage(List<StepResult> items, long total) {
     }
 
     private StepResult map(ResultSet rs, int row) throws SQLException {

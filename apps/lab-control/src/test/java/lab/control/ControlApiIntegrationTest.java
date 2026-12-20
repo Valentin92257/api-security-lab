@@ -170,6 +170,17 @@ class ControlApiIntegrationTest {
         JsonNode empty = body(get("/trials/" + trialId + "/steps?offset=105"));
         assertThat(empty.get("total").asLong()).isEqualTo(105);
         assertThat(empty.get("items").size()).isZero();
+
+        String path = "/trials/" + trialId + "/steps?";
+        String ids = "requestId=" + new UUID(0, 105) + "&requestId=" + new UUID(0, 1)
+                + "&requestId=" + new UUID(0, 62);
+        assertThat(body(get(path + "mode=PROTECTED")).get("total").asLong()).isEqualTo(45);
+        assertThat(body(get(path + ids)).get("total").asLong()).isEqualTo(3);
+        JsonNode filtered = body(get(path + ids + "&mode=PROTECTED&limit=1&offset=1"));
+        assertThat(filtered.get("total").asLong()).isEqualTo(2);
+        assertThat(filtered.get("items").size()).isEqualTo(1);
+        assertThat(filtered.get("items").get(0).get("requestId").asString()).isEqualTo(new UUID(0, 105).toString());
+
         JsonNode saved = body(get("/trials/" + trialId + "/report"));
         assertThat(saved.get("state").asString()).isEqualTo("COMPLETED");
         assertThat(saved.get("runs").size()).isEqualTo(2);
@@ -221,7 +232,9 @@ class ControlApiIntegrationTest {
         JsonNode empty = body(get(path));
         assertThat(empty.get("items").size()).isZero();
         assertThat(empty.get("total").asLong()).isZero();
-        for (String query : List.of("?limit=0", "?limit=101", "?offset=-1", "?offset=100001")) {
+        for (String query : List.of("?limit=0", "?limit=101", "?offset=-1", "?offset=100001",
+                "?mode=UNKNOWN", "?requestId=invalid", "?requestId=", "?requestId=1-1-1-1-1",
+                "?requestId=" + trialId + "&requestId=" + trialId)) {
             assertProblem(get(path + query), 400, "INVALID_REQUEST");
         }
         assertProblem(get("/trials/" + UUID.randomUUID() + "/steps"), 404, "NOT_FOUND");
