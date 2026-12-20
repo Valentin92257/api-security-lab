@@ -170,7 +170,7 @@ class ControlApiIntegrationTest {
     @ValueSource(strings = {
             "{}", "null", "[]", "{\"families\":null}", "{\"families\":[]}",
             "{\"families\":[\"BOLA\",\"BOLA\"]}", "{\"families\":[null]}",
-            "{\"families\":[\"UNKNOWN\"]}", "{\"families\":[1]}",
+            "{\"families\":[\"UNKNOWN\"]}", "{\"families\":[\"BOLA\",\"UNKNOWN\"]}", "{\"families\":[1]}",
             "{\"families\":[\"BOLA\"],\"seed\":null}", "{\"families\":[\"BOLA\"],\"seed\":-1}",
             "{\"families\":[\"BOLA\"],\"seed\":2147483648}", "{\"families\":[\"BOLA\"],\"seed\":1.5}",
             "{\"families\":[\"BOLA\"],\"seed\":1.000000000000000001}",

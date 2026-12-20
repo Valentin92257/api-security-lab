@@ -12,6 +12,7 @@ import lab.control.runner.StepOutcome;
 import lab.control.runner.StepResult;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -26,7 +27,7 @@ import java.util.stream.Collectors;
 /**
  * Расчёт показателей отчёта по завершённому прогону: соответствие запросов и эпизодов,
  * классификация инцидентов, полнота evidence и detection по эпизодам.
- * Формирование DTO ответа выполняет BenignTrialReport.
+ * Формирование DTO ответа выполняет TrialReportMapper.
  */
 final class RunAssessment {
     private static final String CS_EPISODE = "cs-01";
@@ -38,14 +39,14 @@ final class RunAssessment {
                         CaseResult.EffectEnum effect, Set<UUID> requestIds, String reason,
                         CaseResult.DetectionEnum detection) {
         AssessedCase {
-            requestIds = Set.copyOf(requestIds);
+            requestIds = Collections.unmodifiableSet(new LinkedHashSet<>(requestIds));
         }
     }
 
     record AssessedIncident(Incident incident, IncidentAssessment.VerdictEnum verdict,
                             Set<String> matchedEpisodeIds, String reason) {
         AssessedIncident {
-            matchedEpisodeIds = Set.copyOf(matchedEpisodeIds);
+            matchedEpisodeIds = Collections.unmodifiableSet(new LinkedHashSet<>(matchedEpisodeIds));
         }
     }
 
@@ -71,10 +72,10 @@ final class RunAssessment {
         }
 
         List<AssessedCase> cases = new ArrayList<>();
-        addBenignCases(cases, plannedBenign, detections);
-        addBolaCases(cases, result.bola(), detections);
-        addCsCases(cases, result, detections);
-        addFamilyCases(cases, result.familyCases(), detections);
+        cases.addAll(benignCases(plannedBenign, detections));
+        cases.addAll(bolaCases(result.bola(), detections));
+        cases.addAll(csCases(result, detections));
+        cases.addAll(familyCases(result.familyCases(), detections));
         return new Result(cases, incidents);
     }
 
@@ -154,8 +155,9 @@ final class RunAssessment {
                 "Часть запросов инцидента отсутствует в результатах прогона");
     }
 
-    private static void addBenignCases(List<AssessedCase> cases, List<BenignEpisode> plannedBenign,
-                                       EpisodeDetections detections) {
+    private static List<AssessedCase> benignCases(List<BenignEpisode> plannedBenign,
+                                                  EpisodeDetections detections) {
+        List<AssessedCase> cases = new ArrayList<>(plannedBenign.size());
         for (BenignEpisode benign : plannedBenign) {
             var session = benign.session();
             Set<UUID> requests = session.steps().stream().map(StepResult::requestId)
@@ -165,10 +167,12 @@ final class RunAssessment {
                     complete ? CaseResult.EffectEnum.EFFECT_NOT_OBSERVED : CaseResult.EffectEnum.INCONCLUSIVE,
                     requests, benignReason(session, complete), detections.of(false, benign.episodeId())));
         }
+        return cases;
     }
 
-    private static void addBolaCases(List<AssessedCase> cases, List<BolaAssessment> assessments,
-                                     EpisodeDetections detections) {
+    private static List<AssessedCase> bolaCases(List<BolaAssessment> assessments,
+                                                EpisodeDetections detections) {
+        List<AssessedCase> cases = new ArrayList<>(assessments.size());
         for (BolaAssessment assessment : assessments) {
             boolean attack = isBolaAttack(assessment);
             String caseId = bolaCaseId(assessment);
@@ -178,14 +182,16 @@ final class RunAssessment {
                     CaseResult.EffectEnum.valueOf(assessment.effect().name()), requests, assessment.reason(),
                     detections.of(attack, caseId)));
         }
+        return cases;
     }
 
-    private static void addCsCases(List<AssessedCase> cases, TrialExecution.FinishedRun result,
-                                   EpisodeDetections detections) {
+    private static List<AssessedCase> csCases(TrialExecution.FinishedRun result,
+                                              EpisodeDetections detections) {
         Map<Long, CsAssessment> assessedByVictim = new LinkedHashMap<>();
         for (CsAssessment assessment : result.cs()) {
             assessedByVictim.putIfAbsent(assessment.victimId(), assessment);
         }
+        List<AssessedCase> cases = new ArrayList<>(result.attacks().cs().plannedVictims().size());
         Set<Long> plannedVictims = new LinkedHashSet<>(result.attacks().cs().plannedVictims());
         for (long victimId : plannedVictims) {
             cases.add(csCase(victimId, assessedByVictim.remove(victimId), detections));
@@ -193,16 +199,19 @@ final class RunAssessment {
         for (CsAssessment assessment : assessedByVictim.values()) {
             cases.add(csCase(assessment.victimId(), assessment, detections));
         }
+        return cases;
     }
 
-    private static void addFamilyCases(List<AssessedCase> cases, List<FamilyCase> assessments,
-                                       EpisodeDetections detections) {
+    private static List<AssessedCase> familyCases(List<FamilyCase> assessments,
+                                                 EpisodeDetections detections) {
+        List<AssessedCase> cases = new ArrayList<>(assessments.size());
         for (FamilyCase assessment : assessments) {
             cases.add(new AssessedCase(assessment.caseId(), assessment.episodeId(), assessment.family(),
                     assessment.attack(), CaseResult.EffectEnum.valueOf(assessment.effect().name()),
-                    Set.copyOf(assessment.requestIds()), assessment.reason(),
+                    new LinkedHashSet<>(assessment.requestIds()), assessment.reason(),
                     detections.of(assessment.attack(), assessment.episodeId())));
         }
+        return cases;
     }
 
     private static AssessedCase csCase(long victimId, CsAssessment assessment, EpisodeDetections detections) {

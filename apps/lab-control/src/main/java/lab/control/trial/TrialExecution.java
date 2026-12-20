@@ -1,6 +1,7 @@
 package lab.control.trial;
 
 import jakarta.annotation.PreDestroy;
+import lab.contracts.control.model.TrialReport;
 import lab.contracts.detector.model.AnalysisStatus;
 import lab.contracts.detector.model.FinishAnalysisRequest;
 import lab.contracts.detector.model.Incident;
@@ -142,7 +143,12 @@ public class TrialExecution {
             cleanupSafe = false;
         }
         try {
-            trials.finish(BenignTrialReport.trial(trial, state, reports), cleanupSafe, error);
+            var report = TrialReportMapper.trial(trial, state, reports);
+            if (state == TrialState.COMPLETED && report.getState() == TrialReport.StateEnum.INCONCLUSIVE) {
+                state = TrialState.INCONCLUSIVE;
+                error = "Отчёт прогона нарушает обязательные условия контракта; подробности в отчёте";
+            }
+            trials.finish(report, cleanupSafe, error);
         } catch (RuntimeException failure) {
             LOG.error("Не удалось сохранить результат испытания {}", trial.id(), failure);
             trials.markInterrupted(trial.id());
