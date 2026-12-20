@@ -422,7 +422,7 @@ public class CaseResult {
    * Итог по всем запросам проверки при полном снимке. FORWARDED означает, что Gateway получил заголовки ответа Shop, BLOCKED означает, что политика Gateway остановила запрос до передачи в Shop. UNKNOWN применяется при неподтверждённом исходе, разных итогах запросов, пустом наборе запросов или неполном снимке. Вычисляется независимо от effect и detection.
    * @return gatewayDecision
    */
-  @NotNull
+  @NotNull 
   @JsonProperty("gatewayDecision")
   public GatewayDecisionEnum getGatewayDecision() {
     return gatewayDecision;
