@@ -34,6 +34,7 @@ import java.util.stream.Collectors;
 @Component
 public class BusinessLogicEvaluator {
     public static final String EPISODE = "bl-01";
+    public static final String BENIGN_EPISODE = EPISODE + "-control";
     private static final String FAMILY = "BUSINESS_LOGIC";
 
     public List<FamilyCase> assess(BlPlan plan, BlRun run, BusinessSnapshot snapshot,
@@ -340,6 +341,6 @@ public class BusinessLogicEvaluator {
 
     private static FamilyCase caseOf(String caseId, boolean attack, FamilyCase.Effect effect,
                                       List<UUID> requestIds, String reason) {
-        return new FamilyCase(caseId, EPISODE, FAMILY, attack, effect, requestIds, reason);
+        return new FamilyCase(caseId, attack ? EPISODE : BENIGN_EPISODE, FAMILY, attack, effect, requestIds, reason);
     }
 }

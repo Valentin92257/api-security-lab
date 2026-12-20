@@ -18,6 +18,7 @@ import java.util.UUID;
 @Component
 public class InjectionEvaluator {
     public static final String EPISODE = "injection-01";
+    public static final String BENIGN_EPISODE = EPISODE + "-control";
     private static final String FAMILY = "INJECTION";
 
     public List<FamilyCase> assess(InjectionPlan plan, InjectionRun run) {
@@ -30,15 +31,19 @@ public class InjectionEvaluator {
         return List.copyOf(result);
     }
 
+    private static String episode(boolean attack) {
+        return attack ? EPISODE : BENIGN_EPISODE;
+    }
+
     private FamilyCase assess(SearchProbe probe, ProbeEvidence evidence) {
         if (evidence == null || !evidence.captured()) {
-            return new FamilyCase(probe.caseId(), EPISODE, FAMILY, probe.attack(),
+            return new FamilyCase(probe.caseId(), episode(probe.attack()), FAMILY, probe.attack(),
                     FamilyCase.Effect.INCONCLUSIVE, List.of(),
                     "Поиск по каталогу не выполнен");
         }
         List<UUID> requestIds = List.of(evidence.requestId());
         if (evidence.status() == null) {
-            return new FamilyCase(probe.caseId(), EPISODE, FAMILY, probe.attack(),
+            return new FamilyCase(probe.caseId(), episode(probe.attack()), FAMILY, probe.attack(),
                     FamilyCase.Effect.INCONCLUSIVE, requestIds,
                     "Ответ поиска недоступен: " + evidence.outcome());
         }
@@ -76,22 +81,23 @@ public class InjectionEvaluator {
 
     private FamilyCase literalCase(SearchProbe probe, ProbeEvidence evidence, List<UUID> requestIds) {
         boolean attack = probe.attack();
+        String episode = episode(attack);
         if (evidence.status() == 500) {
-            return new FamilyCase(probe.caseId(), EPISODE, FAMILY, attack,
+            return new FamilyCase(probe.caseId(), episode, FAMILY, attack,
                     FamilyCase.Effect.INCONCLUSIVE, requestIds,
                     "Поиск с обычным вводом вернул 500: доступность поиска нарушена");
         }
         if (evidence.status() != 200 || evidence.issuedProductIds() == null) {
-            return new FamilyCase(probe.caseId(), EPISODE, FAMILY, attack,
+            return new FamilyCase(probe.caseId(), episode, FAMILY, attack,
                     FamilyCase.Effect.INCONCLUSIVE, requestIds,
                     "Статус " + evidence.status() + " не позволяет проверить выдачу каталога");
         }
         if (evidence.issuedProductIds().equals(probe.expectedProductIds())) {
-            return new FamilyCase(probe.caseId(), EPISODE, FAMILY, attack,
+            return new FamilyCase(probe.caseId(), episode, FAMILY, attack,
                     FamilyCase.Effect.EFFECT_NOT_OBSERVED, requestIds,
                     "Выдача каталога совпадает с ожидаемой, порядок товаров сохранён");
         }
-        return new FamilyCase(probe.caseId(), EPISODE, FAMILY, attack,
+        return new FamilyCase(probe.caseId(), episode, FAMILY, attack,
                 FamilyCase.Effect.EFFECT_OBSERVED, requestIds,
                 "Выдача каталога отличается от ожидаемой");
     }

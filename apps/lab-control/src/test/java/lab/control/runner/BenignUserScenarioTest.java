@@ -350,8 +350,7 @@ class BenignUserScenarioTest {
             }
             if (route == ShopRoute.CHECKOUT && status == 201) {
                 int n = checkoutCalls.incrementAndGet();
-                long orderId = n <= 2 ? 101L : 102L;
-                return json.jsonMapper().createObjectNode().put("id", orderId);
+                return orderBody(n <= 2 ? 101L : 102L);
             }
             if (route == ShopRoute.ORDER && status == 200) {
                 return orderBody(101L);

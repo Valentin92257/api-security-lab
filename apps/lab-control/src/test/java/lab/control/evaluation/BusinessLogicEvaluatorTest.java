@@ -262,7 +262,7 @@ class BusinessLogicEvaluatorTest {
         assertThat(result).allSatisfy(item -> {
             assertThat(item.effect()).isEqualTo(FamilyCase.Effect.INCONCLUSIVE);
             assertThat(item.requestIds()).isEmpty();
-            assertThat(item.episodeId()).isEqualTo("bl-01");
+            assertThat(item.episodeId()).isEqualTo(item.attack() ? "bl-01" : "bl-01-control");
         });
     }
 

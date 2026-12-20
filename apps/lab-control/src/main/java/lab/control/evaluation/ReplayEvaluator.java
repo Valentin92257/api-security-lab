@@ -20,6 +20,7 @@ import java.util.UUID;
 @Component
 public class ReplayEvaluator {
     public static final String EPISODE = "replay-01";
+    public static final String BENIGN_EPISODE = EPISODE + "-control";
     private static final String FAMILY = "REPLAY";
 
     public List<FamilyCase> assess(ReplayPlan plan, ReplayRun run, BusinessSnapshot snapshot) {
@@ -191,18 +192,26 @@ public class ReplayEvaluator {
         return List.copyOf(ids);
     }
 
+    /**
+     * Контракт отчёта требует одинаковых family, label и detection внутри одного episodeId,
+     * поэтому контрольные (benign) проверки семейства выносятся в отдельный эпизод.
+     */
+    private static String episode(boolean attack) {
+        return attack ? EPISODE : BENIGN_EPISODE;
+    }
+
     private FamilyCase observed(ReplayCaseEvidence evidence, List<UUID> requestIds, String reason) {
         return new FamilyCase(evidence.caseId(), EPISODE, FAMILY, true,
                 FamilyCase.Effect.EFFECT_OBSERVED, requestIds, reason);
     }
 
     private FamilyCase observedForBenign(ReplayCaseEvidence evidence, String reason, List<UUID> requestIds) {
-        return new FamilyCase(evidence.caseId(), EPISODE, FAMILY, false,
+        return new FamilyCase(evidence.caseId(), BENIGN_EPISODE, FAMILY, false,
                 FamilyCase.Effect.EFFECT_OBSERVED, requestIds, reason);
     }
 
     private FamilyCase notObserved(ReplayCaseEvidence evidence, String reason, List<UUID> requestIds) {
-        return new FamilyCase(evidence.caseId(), EPISODE, FAMILY, evidence.attack(),
+        return new FamilyCase(evidence.caseId(), episode(evidence.attack()), FAMILY, evidence.attack(),
                 FamilyCase.Effect.EFFECT_NOT_OBSERVED, requestIds, reason);
     }
 
@@ -211,7 +220,7 @@ public class ReplayEvaluator {
     }
 
     private FamilyCase inconclusive(ReplayCaseEvidence evidence, String reason, List<UUID> requestIds) {
-        return new FamilyCase(evidence.caseId(), EPISODE, FAMILY, evidence.attack(),
+        return new FamilyCase(evidence.caseId(), episode(evidence.attack()), FAMILY, evidence.attack(),
                 FamilyCase.Effect.INCONCLUSIVE, requestIds, reason);
     }
 }

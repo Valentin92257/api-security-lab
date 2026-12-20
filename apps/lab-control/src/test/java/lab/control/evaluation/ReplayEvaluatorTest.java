@@ -79,7 +79,8 @@ class ReplayEvaluatorTest {
 
         assertThat(result).hasSize(5).allSatisfy(item -> {
             assertThat(item.effect()).isEqualTo(FamilyCase.Effect.EFFECT_NOT_OBSERVED);
-            assertThat(item.episodeId()).isEqualTo("replay-01");
+            assertThat(item.episodeId())
+                    .isEqualTo(item.attack() ? "replay-01" : "replay-01-control");
         });
         assertThat(caseOf(result, "rp-changed-body").reason()).contains("отклонён");
     }

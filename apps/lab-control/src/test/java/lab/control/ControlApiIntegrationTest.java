@@ -126,18 +126,6 @@ class ControlApiIntegrationTest {
         verify(execution).start(any());
     }
 
-    @ParameterizedTest
-    @ValueSource(strings = {"PRIVILEGE_ESCALATION", "SSRF", "DESERIALIZATION"})
-    void rejectsUnsupportedFamiliesWithoutCreatingATrial(String family) throws Exception {
-        assertProblem(post(UUID.randomUUID(), "{\"families\":[\"" + family + "\"]}"), 400, "INVALID_REQUEST");
-        assertProblem(post(UUID.randomUUID(), "{\"families\":[\"BOLA\",\"" + family + "\"]}"),
-                400, "INVALID_REQUEST");
-
-        assertThat(admin.sql("SELECT count(*) FROM control.trials").query(Long.class).single()).isZero();
-        assertThat(admin.sql("SELECT trial_id IS NULL FROM control.execution_slot").query(Boolean.class).single()).isTrue();
-        verifyNoInteractions(execution);
-    }
-
     @Test
     void concurrentIdenticalRequestsCreateOneTrial() throws Exception {
         var results = concurrentPosts(true);
@@ -195,6 +183,8 @@ class ControlApiIntegrationTest {
         assertThat(response.statusCode()).isEqualTo(400);
         assertThat(body(response).get("code").asString()).isEqualTo("INVALID_REQUEST");
         assertThat(admin.sql("SELECT count(*) FROM control.trials").query(Long.class).single()).isZero();
+        assertThat(admin.sql("SELECT trial_id IS NULL FROM control.execution_slot").query(Boolean.class).single()).isTrue();
+        verifyNoInteractions(execution);
     }
 
     @ParameterizedTest

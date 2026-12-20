@@ -46,7 +46,8 @@ class InjectionEvaluatorTest {
                 .isEqualTo(FamilyCase.Effect.EFFECT_NOT_OBSERVED);
         assertThat(caseOf(cases, "ij-literal-underscore").effect())
                 .isEqualTo(FamilyCase.Effect.EFFECT_NOT_OBSERVED);
-        assertThat(cases).allSatisfy(item -> assertThat(item.episodeId()).isEqualTo("injection-01"))
+        assertThat(cases).allSatisfy(item -> assertThat(item.episodeId())
+                        .isEqualTo(item.attack() ? "injection-01" : "injection-01-control"))
                 .allSatisfy(item -> assertThat(item.family()).isEqualTo("INJECTION"));
     }
 
