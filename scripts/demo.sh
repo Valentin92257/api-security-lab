@@ -94,6 +94,35 @@ shop_runtime() {
 gateway_runtime() { service "$TRAFFIC" LAB_RUNTIME_GATEWAY_TOKEN "$1" "$GATEWAY_RUNTIME/runs/$2" "${3:-}"; }
 shop_runtime_call() { service "$ADMIN" LAB_RUNTIME_SHOP_TOKEN "$2" "$(shop_runtime "$1")/runs/$3" "${4:-}"; }
 
+seed_protected_demo_data() {
+  db_user=$(env_value POSTGRES_USER)
+  db_user=${db_user:-lab_admin}
+  lamp_id=$(docker compose exec -T db psql -U "$db_user" -d protected -v ON_ERROR_STOP=1 -Atq <<'SQL'
+INSERT INTO products (name, description, price, published)
+SELECT 'Demo Lamp', 'Demo desk lighting', 1500, true
+WHERE NOT EXISTS (
+  SELECT 1 FROM products WHERE name = 'Demo Lamp' AND price = 1500 AND published = true
+);
+INSERT INTO products (name, description, price, published)
+SELECT 'Demo Draft Canary', 'Hidden unpublished product', 999, false
+WHERE NOT EXISTS (
+  SELECT 1 FROM products WHERE name = 'Demo Draft Canary' AND published = false
+);
+INSERT INTO coupons (code, discount_percent, expires_at, max_uses, used_count)
+VALUES ('DEMO10', 10, now() + interval '1 hour', 10, 0)
+ON CONFLICT (code) DO UPDATE
+  SET discount_percent = 10,
+      expires_at = now() + interval '1 hour',
+      max_uses = coupons.used_count + 10;
+SELECT id FROM products
+WHERE name = 'Demo Lamp' AND price = 1500 AND published = true
+ORDER BY id LIMIT 1;
+SQL
+  )
+  lamp_id=$(printf '%s' "$lamp_id" | tail -n 1 | tr -d '\r\n')
+  [ -n "$lamp_id" ] || fail "Не удалось подготовить демо-данные в БД protected"
+}
+
 open_run() {
   run=$(run_of "$1")
   service "$INGEST" LAB_DETECTOR_CONTROL_TOKEN PUT "$DETECTOR/runs/$run"
@@ -104,6 +133,9 @@ open_run() {
   [ "$status" = 201 ] && [ "$(field state)" = PREPARED ] || fail "Gateway prepare $1: HTTP $status $body"
   shop_runtime_call "$1" PUT "$run" "$setup"
   [ "$status" = 201 ] || fail "Shop $1 prepare: HTTP $status $body"
+  if [ "$1" = PROTECTED ]; then
+    seed_protected_demo_data
+  fi
   shop_runtime_call "$1" POST "$run/open"
   [ "$(field state)" = OPEN ] || fail "Shop $1 open: HTTP $status $body"
   gateway_runtime POST "$run/open"
@@ -186,27 +218,6 @@ step "0. Прогон PROTECTED: Detector, Gateway и Shop через Runtime AP
 open_run PROTECTED
 
 step "1. Пользовательский путь и защиты через Gateway 8082 в protected Shop"
-db_user=$(env_value POSTGRES_USER)
-db_user=${db_user:-lab_admin}
-lamp_id=$(docker compose exec -T db psql -U "$db_user" -d protected -v ON_ERROR_STOP=1 -Atq <<'SQL'
-INSERT INTO products (name, description, price, published)
-SELECT 'Demo Lamp', 'Demo desk lighting', 1500, true
-WHERE NOT EXISTS (SELECT 1 FROM products WHERE name = 'Demo Lamp');
-INSERT INTO products (name, description, price, published)
-SELECT 'Demo Draft Canary', 'Hidden unpublished product', 999, false
-WHERE NOT EXISTS (SELECT 1 FROM products WHERE name = 'Demo Draft Canary');
-INSERT INTO coupons (code, discount_percent, expires_at, max_uses, used_count)
-VALUES ('DEMO10', 10, now() + interval '1 hour', 10, 0)
-ON CONFLICT (code) DO UPDATE
-  SET discount_percent = 10,
-      expires_at = now() + interval '1 hour',
-      max_uses = coupons.used_count + 10;
-SELECT id FROM products WHERE name = 'Demo Lamp' ORDER BY id LIMIT 1;
-SQL
-)
-lamp_id=$(printf '%s' "$lamp_id" | tail -n 1 | tr -d '\r\n')
-[ -n "$lamp_id" ] || fail "Не удалось подготовить демо-данные в БД protected"
-
 login="demo_$(date +%s)"
 password="Demo$(uuid | tr -d - | cut -c1-16)"
 call POST "$GATEWAY_PROTECTED/auth/register" \

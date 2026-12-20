@@ -4,7 +4,6 @@ import lab.shop.api.OrderFlowIntegrationTest;
 import lab.shop.application.model.NewOrder;
 import lab.shop.application.repository.CartRepository;
 import lab.shop.application.repository.OrderRepository;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.dao.DataAccessResourceFailureException;
@@ -24,8 +23,7 @@ import java.util.Map;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
-import static org.mockito.Mockito.doThrow;
-import static org.mockito.Mockito.reset;
+import static org.mockito.Mockito.*;
 
 @ActiveProfiles("protected")
 class ProtectedOrderFlowIntegrationTest extends OrderFlowIntegrationTest {
@@ -35,11 +33,6 @@ class ProtectedOrderFlowIntegrationTest extends OrderFlowIntegrationTest {
 
     @MockitoSpyBean
     private CartRepository cartRepository;
-
-    @AfterEach
-    void resetRepositorySpies() {
-        reset(orderRepository, cartRepository);
-    }
 
     @Override
     protected boolean isProtected() {
@@ -268,10 +261,12 @@ class ProtectedOrderFlowIntegrationTest extends OrderFlowIntegrationTest {
         assertThat(insertFailed.statusCode()).isEqualTo(500);
         assertCheckoutRolledBack(user, couponId);
 
-        // 2. Сбой при очистке корзины после tryConsume купона и вставки заказа -> полный откат всех шагов
+        // 2. Сбой сразу после очистки корзины -> полный откат списания купона, заказа и очистки корзины
         reset(orderRepository);
-        doThrow(new DataAccessResourceFailureException("Сбой очистки корзины"))
-                .when(cartRepository).clear(anyLong(), any(Instant.class));
+        doAnswer(invocation -> {
+            invocation.callRealMethod();
+            throw new DataAccessResourceFailureException("Сбой после очистки корзины");
+        }).when(cartRepository).clear(anyLong(), any(Instant.class));
         HttpResponse<String> clearFailed = checkout(user.token(), key, 2L, 2700L);
         assertThat(clearFailed.statusCode()).isEqualTo(500);
         assertCheckoutRolledBack(user, couponId);
@@ -308,6 +303,8 @@ class ProtectedOrderFlowIntegrationTest extends OrderFlowIntegrationTest {
         JsonNode cart = json(get("/cart", user.token()));
         assertThat(cart.get("revision").asLong()).isEqualTo(2L);
         assertThat(cart.get("items").size()).isOne();
+        assertThat(cart.get("items").get(0).get("productId").asLong()).isEqualTo(lampId);
+        assertThat(cart.get("items").get(0).get("quantity").asInt()).isEqualTo(2);
         assertThat(cart.get("coupon").get("code").asString()).isEqualTo("ROLLBACK10");
     }
 

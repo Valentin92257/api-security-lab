@@ -18,14 +18,14 @@ public final class DecisionLogCapture implements AutoCloseable {
     private static final JsonMapper JSON_MAPPER = JsonMapper.builder().build();
 
     private final Logger logger = (Logger) LoggerFactory.getLogger("lab.decision");
-    private final List<JsonNode> decisions = new CopyOnWriteArrayList<>();
+    private final List<String> rawDecisions = new CopyOnWriteArrayList<>();
     private final AppenderBase<ILoggingEvent> appender;
 
     private DecisionLogCapture() {
         this.appender = new AppenderBase<>() {
             @Override
             protected void append(ILoggingEvent event) {
-                decisions.add(JSON_MAPPER.readTree(event.getFormattedMessage()));
+                rawDecisions.add(event.getFormattedMessage());
             }
         };
         this.appender.start();
@@ -37,7 +37,8 @@ public final class DecisionLogCapture implements AutoCloseable {
     }
 
     public List<JsonNode> forRequest(String requestId) {
-        return decisions.stream()
+        return rawDecisions.stream()
+                .map(JSON_MAPPER::readTree)
                 .filter(node -> requestId.equals(node.path("requestId").asString()))
                 .toList();
     }
@@ -52,6 +53,6 @@ public final class DecisionLogCapture implements AutoCloseable {
     public void close() {
         logger.detachAppender(appender);
         appender.stop();
-        decisions.clear();
+        rawDecisions.clear();
     }
 }
