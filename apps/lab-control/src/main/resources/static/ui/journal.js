@@ -1,5 +1,6 @@
-import {button, el, field, link, modes, pagination, placeholder, problem, row, select, table, time, trialHref, uuid} from "./dom.js";
+import {button, el, field, link, modes, pagination, placeholder, problem, select, trialHref, uuid} from "./dom.js";
 import {fetchRelatedSteps, relatedRequestIds} from "./report-data.js";
+import {stepsTable} from "./steps-table.js";
 
 export function journal({api, notify, signal}, id, query) {
     const requestedMode = query.get("mode");
@@ -89,20 +90,15 @@ export function journal({api, notify, signal}, id, query) {
             const key = JSON.stringify(page.items);
             if (key !== loadedKey) {
                 const focusedRequest = data.contains(document.activeElement) ? document.activeElement.dataset.copyId : null;
-                const rows = page.items.map(step => {
-                    const identifier = el("code", null, step.requestId);
-                    const copy = button("Копировать", () => copyId(step.requestId, identifier), "copy-button");
-                    copy.dataset.copyId = step.requestId;
-                    copy.setAttribute("aria-label", "Копировать Request ID " + step.requestId);
-                    return row(time(step.startedAt), step.mode,
-                        el("code", {class: "http-route"}, el("strong", null, step.method), " ", step.route),
-                        el("code", null, step.status ?? ""), el("code", null, step.outcome),
-                        el("span", {class: "numbers"}, step.durationMillis + " мс"),
-                        el("span", {class: "request-id"}, identifier, copy));
+                const built = stepsTable(page.items, (value, identifier) => {
+                    const copy = button("Копировать", () => copyId(value, identifier), "copy-button");
+                    copy.dataset.copyId = value;
+                    copy.setAttribute("aria-label", "Копировать Request ID " + value);
+                    return copy;
                 });
-                data.replaceChildren(rows.length
-                    ? table("Журнал шагов", ["Начало", "Режим", "Запрос", "HTTP", "Итог", "Длительность", "Request ID"], rows, "steps-table")
-                    : placeholder(offset ? "На этой странице шагов нет." : "Нет шагов для выбранного фильтра."));
+                data.replaceChildren(built ?? placeholder(offset
+                    ? "На этой странице шагов нет."
+                    : "Нет шагов для выбранного фильтра."));
                 if (focusedRequest) {
                     data.querySelector('[data-copy-id="' + CSS.escape(focusedRequest) + '"]')?.focus({preventScroll: true});
                 }

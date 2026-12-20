@@ -4,8 +4,8 @@ const trialPath = id => "/trials/" + encodeURIComponent(id);
 export function createControlClient(onExpired) {
     let bearer = "";
 
-    async function request(path, {
-        signal, method = "GET", authorization = bearer, signingIn = false,
+    async function send(path, {
+        signal, method = "GET", authorization = bearer, signingIn = false, headers = {}, body,
     } = {}) {
         let response;
         try {
@@ -14,7 +14,9 @@ export function createControlClient(onExpired) {
                 headers: {
                     Accept: "application/json, application/problem+json",
                     Authorization: "Bearer " + authorization,
+                    ...headers,
                 },
+                body,
             });
         } catch (error) {
             if (signal?.aborted) throw error;
@@ -31,12 +33,14 @@ export function createControlClient(onExpired) {
         }
 
         try {
-            return await response.json();
+            return {status: response.status, body: await response.json()};
         } catch (error) {
             if (signal?.aborted) throw error;
             throw new ControlError(0, "Control вернул нечитаемый ответ");
         }
     }
+
+    const request = async (path, options) => (await send(path, options)).body;
 
     return {
         hasSession: () => bearer !== "",
@@ -46,7 +50,15 @@ export function createControlClient(onExpired) {
             signal.throwIfAborted();
             bearer = token;
         },
+        scenarios: signal => request("/scenarios", {signal}),
         trials: (limit, offset, signal) => request("/trials?" + new URLSearchParams({limit, offset}), {signal}),
+        async start(body, key, signal) {
+            const response = await send("/trials", {
+                method: "POST", signal, body: JSON.stringify(body),
+                headers: {"Content-Type": "application/json", "Idempotency-Key": key},
+            });
+            return {trial: response.body, replayed: response.status === 200};
+        },
         trial: (id, signal) => request(trialPath(id), {signal}),
         report: (id, signal) => request(trialPath(id) + "/report", {signal}),
         cancel: (id, signal) => request(trialPath(id) + "/cancel", {method: "POST", signal}),

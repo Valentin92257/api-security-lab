@@ -9,7 +9,7 @@ const lines = [
     ["absent", "Ни в одном режиме", "absent"],
 ];
 
-export function reportInsights(runs, families, episode) {
+export function reportInsights(runs, families, episode, onSelect) {
     const pairs = pairCases(runs).filter(pair =>
         !episode || [...pair.values()].some(item => item.episodeId === episode));
     const available = episode
@@ -34,6 +34,7 @@ export function reportInsights(runs, families, episode) {
 
     function update() {
         const selected = new Set(fields.filter(([input]) => input.checked).map(([input]) => input.value));
+        onSelect?.(selected);
         if (!selected.size) {
             summary.textContent = "";
             body.replaceChildren(placeholder(fields.length ? "Выберите хотя бы одно семейство." : "В отчёте пока нет кейсов для разбора."));

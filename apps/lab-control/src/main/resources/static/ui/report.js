@@ -1,32 +1,32 @@
-import {badge, el, link, modes, placeholder, problem, row, stateBadge, table, trialHref, trialName} from "./dom.js";
+import {el, hint, link, modes, placeholder, problem, row, stateBadge, table, trialHref, trialName} from "./dom.js";
+import {detectorBadge, effectBadge, gatewayBadge} from "./case-badges.js";
 import {attackEffect, pairCases, runMetrics} from "./report-data.js";
 import {reportInsights} from "./report-insights.js";
 import {incidentDetail, incidentList} from "./incidents.js";
 import {stepsHref, trialNavigation} from "./trial-navigation.js";
 
 const percent = new Intl.NumberFormat("ru-RU", {style: "percent", maximumFractionDigits: 1});
-const effects = new Map([
-    ["EFFECT_OBSERVED", ["Эффект есть", "danger"]],
-    ["EFFECT_NOT_OBSERVED", ["Эффекта нет", "okay"]],
-    ["INCONCLUSIVE", ["Нет вывода", "warn"]],
-]);
-const gateway = new Map([
-    ["FORWARDED", ["Пропущен", "active"]],
-    ["BLOCKED", ["Заблокирован", "active"]],
-    ["UNKNOWN", ["Недостаточно записей", "warn"]],
-]);
-const detector = new Map([
-    ["DETECTED", ["Обнаружен", "okay"]],
-    ["MISSED", ["Пропущен", "danger"]],
-    ["FALSE_POSITIVE", ["Ложное срабатывание", "danger"]],
-    ["CLEAN", ["Без срабатывания", "neutral"]],
-    ["INCONCLUSIVE", ["Нет вывода", "warn"]],
-]);
 const metricNames = [
-    ["ASR", "Доля кейсов с эффектом", "asr"],
-    ["Precision", "Точность обнаружения", "precision"],
-    ["Recall", "Полнота обнаружения", "recall"],
-    ["FPR", "Доля ложных срабатываний", "fpr"],
+    ["ASR", "Доля кейсов с эффектом", "asr",
+        "Доля атакующих кейсов, в которых атака дала эффект. Считается по кейсам с подтверждённым эффектом.",
+        "В VULNERABLE доля обычно высокая, в PROTECTED - низкая: так виден эффект защиты."],
+    ["Precision", "Точность обнаружения", "precision",
+        "Из всех инцидентов, которые поднял детектор, какая доля пришлась на настоящие атаки.",
+        "Низкая точность - детектор шумит на обычных запросах."],
+    ["Recall", "Полнота обнаружения", "recall",
+        "Какую долю атак детектор заметил. Считается по эпизодам атак.",
+        "Низкая полнота - часть атак прошла незамеченной."],
+    ["FPR", "Доля ложных срабатываний", "fpr",
+        "Как часто детектор срабатывал на обычных запросах. Считается по эпизодам без атаки.",
+        "Чем меньше, тем лучше."],
+];
+const incompleteRows = [
+    ["Неполные кейсы", "incompleteCases",
+        "Кейсы, по которым нет подтверждённого эффекта или вердикта детектора.",
+        "Такие кейсы не попадают в ASR."],
+    ["Неполные эпизоды", "incompleteEpisodes",
+        "Эпизоды без оценки детектора.",
+        "Такие эпизоды не попадают в Precision, Recall и FPR."],
 ];
 
 export function showReport(view, id, section, detail, query) {
@@ -85,10 +85,10 @@ function comparison(report, id, query) {
                 effectChart(report.families, runs)),
             el("section", {"aria-labelledby": "metrics-title"}, el("h2", {id: "metrics-title"}, "Сводка по режимам"),
                 table("Сводка по режимам", ["Показатель", ...modes],
-                    [...metricNames.map(([code, label, name]) => row(
-                        el("span", {class: "metric-name", title: label}, code), ...metrics.map(item => metricValue(item?.[name])))),
-                    row("Неполные кейсы", ...metrics.map(item => item?.incompleteCases ?? "Нет данных")),
-                    row("Неполные эпизоды", ...metrics.map(item => item?.incompleteEpisodes ?? "Нет данных"))],
+                    [...metricNames.map(([code, label, name, ...text]) => row(
+                        el("span", {class: "metric-name"}, code, hint(label, ...text)), ...metrics.map(item => metricValue(item?.[name])))),
+                    ...incompleteRows.map(([label, name, ...text]) => row(
+                        el("span", {class: "metric-name"}, label, hint(label, ...text)), ...metrics.map(item => item?.[name] ?? "Нет данных")))],
                     "metrics-table"))),
         el("div", {class: "run-notes"}, ...modes.map((mode, i) => runNote(mode, runs[i]))),
         reportInsights(report.runs, report.families, episode),
@@ -136,9 +136,9 @@ function comparisonTable(pairs, id) {
             const item = pair.get(mode);
             if (!item) return [el("td", {colspan: fields.length, class: "muted"}, "Результат кейса отсутствует")];
             return [
-                el("td", null, badge(...(effects.get(item.effect) ?? ["Нет данных"]))),
-                el("td", null, badge(...(gateway.get(item.gatewayDecision) ?? ["Нет данных"]))),
-                el("td", null, badge(...(detector.get(item.detection) ?? ["Нет данных"]))),
+                el("td", null, effectBadge(item.effect)),
+                el("td", null, gatewayBadge(item.gatewayDecision)),
+                el("td", null, detectorBadge(item.detection)),
                 el("td", null, el("p", null, item.reason),
                     item.requestIds.length ? link("Открыть шаги", stepsHref(id, mode, "case", item.caseId)) : null),
             ];

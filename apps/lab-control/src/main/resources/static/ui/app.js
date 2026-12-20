@@ -3,6 +3,7 @@ import {el, field, link, placeholder, problem, uuid} from "./dom.js";
 import {showHistory} from "./history.js";
 import {showLearning} from "./learn.js";
 import {showReport} from "./report.js";
+import {showStart} from "./start.js";
 import {showTrial} from "./trial.js";
 
 const main = document.querySelector("main");
@@ -40,13 +41,15 @@ function render(loginMessage = "", focus = false) {
         return;
     }
 
-    const view = {api, root: main, signal: screen.signal, notify};
+    const view = {api, root: main, signal: screen.signal, notify, navigate};
     const [, id = "", section, incident] = location.pathname.match(
         /^\/trials\/([^/]+)(?:\/(report|incidents)(?:\/([^/]+))?)?$/,
     ) ?? [];
     const query = new URLSearchParams(location.search);
     if (location.pathname === "/" || location.pathname === "/index.html") {
         showHistory(view);
+    } else if (currentPath === "/new") {
+        showStart(view, query);
     } else if (currentPath === "/learn") {
         showLearning(view);
     } else if (uuid.test(id) && !section) {
@@ -57,6 +60,13 @@ function render(loginMessage = "", focus = false) {
         main.append(el("h1", null, "Страница не найдена"), link("Открыть историю", "/"));
     }
     if (focus) main.focus();
+}
+
+function navigate(href) {
+    if (href === location.href) return;
+    history.pushState(null, "", href);
+    window.scrollTo(0, 0);
+    render("", true);
 }
 
 function showLogin(signal, message) {
@@ -128,10 +138,7 @@ document.addEventListener("click", event => {
     const anchor = event.target.closest?.("a[data-route]");
     if (!anchor || anchor.origin !== location.origin) return;
     event.preventDefault();
-    if (anchor.href === location.href) return;
-    history.pushState(null, "", anchor.href);
-    window.scrollTo(0, 0);
-    render("", true);
+    navigate(anchor.href);
 });
 
 window.addEventListener("popstate", () => render("", true));

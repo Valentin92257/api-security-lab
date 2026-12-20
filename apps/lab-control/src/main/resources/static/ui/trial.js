@@ -68,7 +68,9 @@ export function showTrial(view, id, query) {
         header.replaceChildren(
             el("div", {class: "headline-row"}, el("h1", {class: "page-title"}, name), cancel),
             el("div", {class: "trial-meta"}, stateBadge(trial.state), time(trial.createdAt),
-                el("span", null, "Seed ", el("code", null, trial.seed)), el("span", null, trial.families.join(", "))),
+                el("span", null, "Seed ", el("code", null, trial.seed)), el("span", null, trial.families.join(", ")),
+                el("span", null, "Версия данных ", trial.businessTimeBase ? time(trial.businessTimeBase) : "время создания"),
+                link("Повторить", "/new?from=" + encodeURIComponent(id))),
             el("div", {class: "total-progress"}, progressValue(trial, "Общий прогресс"),
                 badge(trial.cleanupSafe ? "Очистка подтверждена" : "Очистка не подтверждена",
                     trial.cleanupSafe ? "okay" : "neutral")),

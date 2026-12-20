@@ -79,8 +79,96 @@ export function select(id, options) {
     return field;
 }
 
-export function field(label, input, hint) {
-    return el("div", {class: "field"}, el("label", {for: input.id}, label), input, hint);
+let hintSequence = 0;
+
+export function hint(title, ...paragraphs) {
+    const id = "hint-" + (++hintSequence);
+    const tip = el("span", {id, role: "tooltip", class: "hint-tip"},
+        el("strong", null, title), ...paragraphs.map(text => el("span", null, text)));
+    const mark = el("button", {type: "button", class: "hint-mark", "aria-label": "Подробнее: " + title,
+        "aria-describedby": id, "aria-expanded": "false"}, "?");
+    const element = el("span", {class: "hint"}, mark, tip);
+
+    function clipBox() {
+        for (let node = element.parentElement; node && node !== document.body; node = node.parentElement) {
+            const style = getComputedStyle(node);
+            if (style.overflowX !== "visible" || style.overflowY !== "visible") return node.getBoundingClientRect();
+        }
+        return null;
+    }
+
+    function place() {
+        tip.classList.remove("hint-left", "hint-fixed", "hint-up", "hint-float");
+        tip.style.top = "";
+        tip.style.left = "";
+        const viewport = document.documentElement.clientWidth;
+        if (viewport <= 680) {
+            tip.classList.add("hint-fixed");
+            tip.style.top = (mark.getBoundingClientRect().bottom + 8) + "px";
+            return;
+        }
+        tip.style.display = "block";
+        const box = tip.getBoundingClientRect();
+        tip.style.display = "";
+        if (box.right > viewport - 12) tip.classList.add("hint-left");
+        const clip = clipBox();
+        if (!clip || box.bottom <= clip.bottom) return;
+
+        tip.classList.add("hint-up");
+        tip.style.display = "block";
+        const flipped = tip.getBoundingClientRect();
+        tip.style.display = "";
+        if (flipped.top >= clip.top) return;
+
+        tip.classList.remove("hint-up", "hint-left");
+        tip.classList.add("hint-float");
+        const markBox = mark.getBoundingClientRect();
+        tip.style.top = Math.max(8, Math.min(markBox.bottom + 8, window.innerHeight - box.height - 8)) + "px";
+        tip.style.left = Math.max(16, Math.min(markBox.left, viewport - box.width - 16)) + "px";
+    }
+
+    let pinned = false;
+
+    function outside(event) {
+        if (!element.isConnected || !element.contains(event.target)) close();
+    }
+
+    function close() {
+        pinned = false;
+        element.classList.remove("hint-open");
+        mark.setAttribute("aria-expanded", "false");
+        document.removeEventListener("pointerdown", outside, true);
+    }
+
+    element.addEventListener("pointerenter", place);
+    element.addEventListener("focusin", place);
+    element.addEventListener("pointerleave", () => {
+        if (!pinned) close();
+    });
+    element.addEventListener("focusout", () => {
+        if (!pinned) close();
+    });
+    element.addEventListener("keydown", event => {
+        if (event.key === "Escape") close();
+    });
+    mark.addEventListener("click", () => {
+        if (pinned) {
+            close();
+            return;
+        }
+        pinned = true;
+        element.classList.add("hint-open");
+        mark.setAttribute("aria-expanded", "true");
+        place();
+        document.addEventListener("pointerdown", outside, true);
+    });
+    return element;
+}
+
+export function field(label, input, note, mark) {
+    const caption = el("label", {for: input.id}, label);
+    return el("div", {class: "field"},
+        mark ? el("div", {class: "field-head"}, caption, mark) : caption, input, note);
 }
 
 export function pagination(label, onChange) {

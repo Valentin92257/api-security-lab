@@ -41,9 +41,10 @@ export function showHistory({api, root, signal, notify}) {
                 el("code", null, trial.seed),
                 el("span", {class: "numbers"}, trial.finishedSteps + " / " + trial.plannedSteps),
                 trial.error || "—",
+                link("Повторить", "/new?from=" + encodeURIComponent(trial.trialId)),
             ));
             data.replaceChildren(results.length
-                ? table("История проверок", ["Проверка", "Состояние", "Создана", "Семейства", "Seed", "Шаги", "Ошибка"], results, "history-table")
+                ? table("История проверок", ["Проверка", "Состояние", "Создана", "Семейства", "Seed", "Шаги", "Ошибка", "Повтор"], results, "history-table")
                 : offset === 0 ? emptyHistory() : placeholder("На этой странице проверок нет."));
             if (manual) notify("История обновлена");
         } catch (error) {
