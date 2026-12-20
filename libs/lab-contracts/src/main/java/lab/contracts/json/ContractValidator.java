@@ -11,6 +11,8 @@ import lab.contracts.control.model.CaseResult;
 import lab.contracts.control.model.CreateTrialRequest;
 import lab.contracts.control.model.IncidentAssessment;
 import lab.contracts.control.model.RunReport;
+import lab.contracts.control.model.Step;
+import lab.contracts.control.model.StepPage;
 import lab.contracts.control.model.Trial;
 import lab.contracts.control.model.TrialPage;
 import lab.contracts.control.model.TrialReport;
@@ -53,6 +55,8 @@ public class ContractValidator {
             Map.entry(IncidentAssessment.class, "control.yaml"),
             Map.entry(RunReport.class, "control.yaml"),
             Map.entry(TrialReport.class, "control.yaml"),
+            Map.entry(Step.class, "control.yaml"),
+            Map.entry(StepPage.class, "control.yaml"),
             Map.entry(AccessLog.class, "logs.yaml"),
             Map.entry(LogBatch.class, "logs.yaml"),
             Map.entry(AnalysisStatus.class, "detector.yaml"),
