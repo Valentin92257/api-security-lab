@@ -7,17 +7,20 @@ import lab.contracts.control.model.TrialReport;
 import lab.contracts.detector.model.Incident;
 import lab.control.evaluation.BolaAssessment;
 import lab.control.evaluation.CsAssessment;
+import lab.control.evaluation.FamilyCase;
 import lab.control.fixture.ShopTarget;
 import lab.control.runner.*;
 import lab.control.runner.CredentialStuffingScenario.AttemptEvidence;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.EnumSource;
 
 import java.time.OffsetDateTime;
 import java.util.*;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.tuple;
 
 class TrialReportMapperTest {
     private static final OffsetDateTime NOW = OffsetDateTime.parse("2026-12-14T12:00:00Z");
@@ -471,81 +474,38 @@ class TrialReportMapperTest {
         });
     }
 
-    @Test
-    void mapsFamilyAttackAndBenignCasesToSeparateEpisodesWithDetection() {
-        UUID attackRequest = UUID.randomUUID();
-        UUID controlRequest = UUID.randomUUID();
-        List<StepResult> steps = List.of(
-                step(attackRequest, "POST", "/api/v1/orders", 201),
-                step(controlRequest, "POST", "/api/v1/orders", 201));
-        List<lab.control.evaluation.FamilyCase> familyCases = List.of(
-                new lab.control.evaluation.FamilyCase("rp-same-request", "replay-01", "REPLAY",
-                        true, lab.control.evaluation.FamilyCase.Effect.EFFECT_OBSERVED,
-                        List.of(attackRequest), "Повтор создал второй заказ"),
-                new lab.control.evaluation.FamilyCase("rp-benign-retry", "replay-01-control", "REPLAY",
-                        false, lab.control.evaluation.FamilyCase.Effect.EFFECT_NOT_OBSERVED,
-                        List.of(controlRequest), "Повтор вернул прежний заказ"));
+    @ParameterizedTest
+    @CsvSource({
+            "replay-01,         TRUE_POSITIVE,  DETECTED, CLEAN",
+            "replay-01-control, FALSE_POSITIVE, MISSED,   FALSE_POSITIVE"
+    })
+    void mapsIncidentToItsEpisode(String episode, IncidentAssessment.VerdictEnum verdict,
+                                  CaseResult.DetectionEnum attackDetection, CaseResult.DetectionEnum controlDetection) {
+        UUID attack = UUID.randomUUID();
+        UUID control = UUID.randomUUID();
+        UUID matched = episode.equals("replay-01") ? attack : control;
+        RunReport report = pairedReport(attack, control, "replay-01-control", List.of(incident(matched)))
+                .getRuns().getFirst();
 
-        RunReport report = runOf(List.of("REPLAY")).steps(steps)
-                .incidents(List.of(incident(attackRequest))).familyCases(familyCases).build();
-
-        assertThat(report.getIncidents()).singleElement().satisfies(incident -> {
-            assertThat(incident.getVerdict()).isEqualTo(IncidentAssessment.VerdictEnum.TRUE_POSITIVE);
-            assertThat(incident.getMatchedEpisodeIds()).containsExactly("replay-01");
+        assertThat(report.getIncidents()).singleElement().satisfies(item -> {
+            assertThat(item.getVerdict()).isEqualTo(verdict);
+            assertThat(item.getMatchedEpisodeIds()).containsExactly(episode);
         });
-        assertThat(report.getCases()).hasSize(2).allSatisfy(caseResult -> {
-            assertThat(caseResult.getFamily()).isEqualTo(CaseResult.FamilyEnum.REPLAY);
-        });
-        assertThat(report.getCases()).filteredOn(caseResult -> caseResult.getLabel() == CaseResult.LabelEnum.ATTACK)
-                .singleElement().satisfies(caseResult -> {
-                    assertThat(caseResult.getEpisodeId()).isEqualTo("replay-01");
-                    assertThat(caseResult.getDetection()).isEqualTo(CaseResult.DetectionEnum.DETECTED);
-                    assertThat(caseResult.getEffect()).isEqualTo(CaseResult.EffectEnum.EFFECT_OBSERVED);
-                    assertThat(caseResult.getRequestIds()).containsExactly(attackRequest);
-                });
-        assertThat(report.getCases()).filteredOn(caseResult -> caseResult.getLabel() == CaseResult.LabelEnum.BENIGN)
-                .singleElement().satisfies(caseResult -> {
-                    assertThat(caseResult.getEpisodeId()).isEqualTo("replay-01-control");
-                    assertThat(caseResult.getDetection()).isEqualTo(CaseResult.DetectionEnum.CLEAN);
-                    assertThat(caseResult.getRequestIds()).containsExactly(controlRequest);
-                });
-    }
-
-    @Test
-    void familyControlIncidentIsAFalsePositiveForTheControlEpisode() {
-        UUID attackRequest = UUID.randomUUID();
-        UUID controlRequest = UUID.randomUUID();
-        List<StepResult> steps = List.of(
-                step(attackRequest, "POST", "/api/v1/orders", 201),
-                step(controlRequest, "POST", "/api/v1/orders", 201));
-        List<lab.control.evaluation.FamilyCase> familyCases = List.of(
-                new lab.control.evaluation.FamilyCase("rp-same-request", "replay-01", "REPLAY",
-                        true, lab.control.evaluation.FamilyCase.Effect.EFFECT_OBSERVED,
-                        List.of(attackRequest), "Повтор создал второй заказ"),
-                new lab.control.evaluation.FamilyCase("rp-benign-retry", "replay-01-control", "REPLAY",
-                        false, lab.control.evaluation.FamilyCase.Effect.EFFECT_NOT_OBSERVED,
-                        List.of(controlRequest), "Повтор вернул прежний заказ"));
-
-        RunReport report = runOf(List.of("REPLAY")).steps(steps)
-                .incidents(List.of(incident(controlRequest))).familyCases(familyCases).build();
-
-        assertThat(report.getIncidents()).singleElement().satisfies(incident -> {
-            assertThat(incident.getVerdict()).isEqualTo(IncidentAssessment.VerdictEnum.FALSE_POSITIVE);
-            assertThat(incident.getMatchedEpisodeIds()).containsExactly("replay-01-control");
-        });
-        assertThat(report.getCases()).filteredOn(caseResult -> caseResult.getLabel() == CaseResult.LabelEnum.ATTACK)
-                .singleElement().satisfies(caseResult ->
-                        assertThat(caseResult.getDetection()).isEqualTo(CaseResult.DetectionEnum.MISSED));
-        assertThat(report.getCases()).filteredOn(caseResult -> caseResult.getLabel() == CaseResult.LabelEnum.BENIGN)
-                .singleElement().satisfies(caseResult ->
-                        assertThat(caseResult.getDetection()).isEqualTo(CaseResult.DetectionEnum.FALSE_POSITIVE));
+        assertThat(report.getCases()).allMatch(c -> c.getFamily() == CaseResult.FamilyEnum.REPLAY)
+                .extracting(CaseResult::getLabel, CaseResult::getEpisodeId, CaseResult::getDetection,
+                        CaseResult::getEffect, CaseResult::getRequestIds)
+                .containsExactlyInAnyOrder(
+                        tuple(CaseResult.LabelEnum.ATTACK, "replay-01", attackDetection,
+                                CaseResult.EffectEnum.EFFECT_OBSERVED, Set.of(attack)),
+                        tuple(CaseResult.LabelEnum.BENIGN, "replay-01-control", controlDetection,
+                                CaseResult.EffectEnum.EFFECT_NOT_OBSERVED, Set.of(control)));
     }
 
     @Test
     void unexecutedFamilyChecksStayInTheReportAsInconclusive() {
-        List<lab.control.evaluation.FamilyCase> familyCases = List.of(
-                new lab.control.evaluation.FamilyCase("ij-canary-leak", "injection-01", "INJECTION",
-                        true, lab.control.evaluation.FamilyCase.Effect.INCONCLUSIVE,
+        List<FamilyCase> familyCases = List.of(
+                new FamilyCase("ij-canary-leak", "injection-01", "INJECTION",
+                        true, FamilyCase.Effect.INCONCLUSIVE,
                         List.of(), "Проверка не выполнена"));
 
         RunReport report = runOf(List.of("INJECTION")).familyCases(familyCases).build();
@@ -603,21 +563,26 @@ class TrialReportMapperTest {
     void mixedLabelsInOneEpisodeDoNotPublishTheReportAsCompleted() {
         UUID attackRequest = UUID.randomUUID();
         UUID controlRequest = UUID.randomUUID();
+        TrialReport trial = pairedReport(attackRequest, controlRequest, "replay-01", List.of());
+
+        assertThat(trial.getState()).isEqualTo(TrialReport.StateEnum.INCONCLUSIVE);
+        assertThat(trial.getRuns().getFirst().getState()).isEqualTo(RunReport.StateEnum.INCONCLUSIVE);
+        assertThat(trial.getRuns().getFirst().getError()).contains("Эпизод replay-01");
+    }
+
+    private TrialReport pairedReport(UUID attackRequest, UUID controlRequest, String controlEpisode,
+                                     List<Incident> incidents) {
         List<StepResult> steps = List.of(
                 step(attackRequest, "POST", "/api/v1/orders", 201),
                 step(controlRequest, "POST", "/api/v1/orders", 201));
-        List<lab.control.evaluation.FamilyCase> familyCases = List.of(
-                new lab.control.evaluation.FamilyCase("rp-same-request", "replay-01", "REPLAY",
-                        true, lab.control.evaluation.FamilyCase.Effect.EFFECT_OBSERVED,
+        List<FamilyCase> familyCases = List.of(
+                new FamilyCase("rp-same-request", "replay-01", "REPLAY",
+                        true, FamilyCase.Effect.EFFECT_OBSERVED,
                         List.of(attackRequest), "Повтор создал второй заказ"),
-                new lab.control.evaluation.FamilyCase("rp-benign-retry", "replay-01", "REPLAY",
-                        false, lab.control.evaluation.FamilyCase.Effect.EFFECT_NOT_OBSERVED,
+                new FamilyCase("rp-benign-retry", controlEpisode, "REPLAY",
+                        false, FamilyCase.Effect.EFFECT_NOT_OBSERVED,
                         List.of(controlRequest), "Повтор вернул прежний заказ"));
-
-        TrialReport trial = runOf(List.of("REPLAY")).steps(steps).familyCases(familyCases).buildTrial();
-
-        assertThat(trial.getState()).isEqualTo(TrialReport.StateEnum.INCONCLUSIVE);
-        assertThat(trial.getRuns().getFirst().getError()).contains("Эпизод replay-01");
+        return runOf(List.of("REPLAY")).steps(steps).incidents(incidents).familyCases(familyCases).buildTrial();
     }
 
     @Test
@@ -625,12 +590,12 @@ class TrialReportMapperTest {
         UUID known = UUID.randomUUID();
         UUID unknown = UUID.randomUUID();
         List<StepResult> steps = List.of(step(known, "GET", "/api/v1/products", 200));
-        List<lab.control.evaluation.FamilyCase> familyCases = List.of(
-                new lab.control.evaluation.FamilyCase("ij-canary-leak", "injection-01", "INJECTION",
-                        true, lab.control.evaluation.FamilyCase.Effect.EFFECT_OBSERVED,
+        List<FamilyCase> familyCases = List.of(
+                new FamilyCase("ij-canary-leak", "injection-01", "INJECTION",
+                        true, FamilyCase.Effect.EFFECT_OBSERVED,
                         List.of(known), "Утечка"),
-                new lab.control.evaluation.FamilyCase("ij-literal-percent", "injection-01-control",
-                        "INJECTION", false, lab.control.evaluation.FamilyCase.Effect.EFFECT_NOT_OBSERVED,
+                new FamilyCase("ij-literal-percent", "injection-01-control",
+                        "INJECTION", false, FamilyCase.Effect.EFFECT_NOT_OBSERVED,
                         List.of(unknown), "Контроль"));
 
         TrialReport trial = runOf(List.of("INJECTION")).steps(steps).familyCases(familyCases).buildTrial();
@@ -703,7 +668,7 @@ class TrialReportMapperTest {
         private List<Long> plannedVictims;
         private int plannedAttempts = -1;
         private List<StepResult> steps = List.of();
-        private List<lab.control.evaluation.FamilyCase> familyCases = List.of();
+        private List<FamilyCase> familyCases = List.of();
 
         private RunBuilder(List<String> families) {
             this.families = families;
@@ -769,7 +734,7 @@ class TrialReportMapperTest {
             return this;
         }
 
-        RunBuilder familyCases(List<lab.control.evaluation.FamilyCase> value) {
+        RunBuilder familyCases(List<FamilyCase> value) {
             familyCases = value;
             return this;
         }
