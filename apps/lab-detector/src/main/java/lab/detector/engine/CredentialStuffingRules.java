@@ -6,7 +6,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-import lab.detector.engine.RuleBasedAnalysisEngine.LoginAttempt;
+import lab.detector.engine.CredentialStuffingDetector.LoginAttempt;
 
 /** Fixed v1 thresholds, evaluated in event-time order with inclusive window boundaries. */
 final class CredentialStuffingRules {
@@ -20,7 +20,7 @@ final class CredentialStuffingRules {
         }
     }
 
-    static void evaluate(List<LoginAttempt> attempts, IncidentEpisodes episodes) {
+    static void evaluate(List<LoginAttempt> attempts, CredentialStuffingEpisodes episodes) {
         var burst = new Window(attempts, Duration.ofSeconds(60), false);
         var diverse = new Window(attempts, Duration.ofMinutes(5), true);
         var sustained = new Window(attempts, Duration.ofMinutes(30), false);

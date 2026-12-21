@@ -35,6 +35,12 @@ lab:
     shop-token: ${LAB_DETECTOR_SHOP_TOKEN:}
     poll-interval-ms: 500
     max-incidents: 10000
+    bola:
+      resources:
+        - route: /api/v1/users/{id}
+          check-self-access: true
+        - route: /api/v1/orders/{id}
+          check-successful-enumeration: true
 logging:
   structured:
     format:
