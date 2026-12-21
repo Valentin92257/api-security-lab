@@ -117,6 +117,12 @@ public class RunReport {
   @JsonInclude(JsonInclude.Include.ALWAYS)
   private List<@Valid IncidentAssessment> incidents;
 
+  @JsonInclude(JsonInclude.Include.ALWAYS)
+  private List<lab.contracts.runtime.model.@Valid GatewayDecision> gatewayDecisions;
+
+  @JsonInclude(JsonInclude.Include.NON_NULL)
+  private Boolean gatewayDecisionsComplete;
+
   private @Nullable String error = null;
 
   public RunReport() {
@@ -126,12 +132,14 @@ public class RunReport {
   /**
    * Constructor with only required parameters
    */
-  public RunReport(UUID runId, ModeEnum mode, StateEnum state, List<@Valid CaseResult> cases, List<@Valid IncidentAssessment> incidents) {
+  public RunReport(UUID runId, ModeEnum mode, StateEnum state, List<@Valid CaseResult> cases, List<@Valid IncidentAssessment> incidents, List<lab.contracts.runtime.model.@Valid GatewayDecision> gatewayDecisions, Boolean gatewayDecisionsComplete) {
     this.runId = runId;
     this.mode = mode;
     this.state = state;
     this.cases = cases;
     this.incidents = incidents;
+    this.gatewayDecisions = gatewayDecisions;
+    this.gatewayDecisionsComplete = gatewayDecisionsComplete;
   }
 
   public RunReport runId(UUID runId) {
@@ -250,6 +258,54 @@ public class RunReport {
     this.incidents = incidents;
   }
 
+  public RunReport gatewayDecisions(List<lab.contracts.runtime.model.@Valid GatewayDecision> gatewayDecisions) {
+    this.gatewayDecisions = gatewayDecisions;
+    return this;
+  }
+
+  public RunReport addGatewayDecisionsItem(lab.contracts.runtime.model.GatewayDecision gatewayDecisionsItem) {
+    if (this.gatewayDecisions == null) {
+      this.gatewayDecisions = new ArrayList<>();
+    }
+    this.gatewayDecisions.add(gatewayDecisionsItem);
+    return this;
+  }
+
+  /**
+   * Один итог Gateway на requestId. null при недоступности, пустой массив для полного снимка без запросов.
+   * @return gatewayDecisions
+   */
+  @Size(max = 10000) 
+  @JsonProperty("gatewayDecisions")
+  public List<lab.contracts.runtime.model.@Valid GatewayDecision> getGatewayDecisions() {
+    return gatewayDecisions;
+  }
+
+  @JsonProperty("gatewayDecisions")
+  public void setGatewayDecisions(List<lab.contracts.runtime.model.@Valid GatewayDecision> gatewayDecisions) {
+    this.gatewayDecisions = gatewayDecisions;
+  }
+
+  public RunReport gatewayDecisionsComplete(Boolean gatewayDecisionsComplete) {
+    this.gatewayDecisionsComplete = gatewayDecisionsComplete;
+    return this;
+  }
+
+  /**
+   * Все решения получены и сопоставлены с запросами.
+   * @return gatewayDecisionsComplete
+   */
+  @NotNull 
+  @JsonProperty("gatewayDecisionsComplete")
+  public Boolean getGatewayDecisionsComplete() {
+    return gatewayDecisionsComplete;
+  }
+
+  @JsonProperty("gatewayDecisionsComplete")
+  public void setGatewayDecisionsComplete(Boolean gatewayDecisionsComplete) {
+    this.gatewayDecisionsComplete = gatewayDecisionsComplete;
+  }
+
   public RunReport error(@Nullable String error) {
     this.error = error;
     return this;
@@ -284,12 +340,14 @@ public class RunReport {
         Objects.equals(this.state, runReport.state) &&
         Objects.equals(this.cases, runReport.cases) &&
         Objects.equals(this.incidents, runReport.incidents) &&
+        Objects.equals(this.gatewayDecisions, runReport.gatewayDecisions) &&
+        Objects.equals(this.gatewayDecisionsComplete, runReport.gatewayDecisionsComplete) &&
         Objects.equals(this.error, runReport.error);
   }
 
   @Override
   public int hashCode() {
-    return Objects.hash(runId, mode, state, cases, incidents, error);
+    return Objects.hash(runId, mode, state, cases, incidents, gatewayDecisions, gatewayDecisionsComplete, error);
   }
 
   @Override
@@ -301,6 +359,8 @@ public class RunReport {
     sb.append("    state: ").append(toIndentedString(state)).append("\n");
     sb.append("    cases: ").append(toIndentedString(cases)).append("\n");
     sb.append("    incidents: ").append(toIndentedString(incidents)).append("\n");
+    sb.append("    gatewayDecisions: ").append(toIndentedString(gatewayDecisions)).append("\n");
+    sb.append("    gatewayDecisionsComplete: ").append(toIndentedString(gatewayDecisionsComplete)).append("\n");
     sb.append("    error: ").append(toIndentedString(error)).append("\n");
     sb.append("}");
     return sb.toString();

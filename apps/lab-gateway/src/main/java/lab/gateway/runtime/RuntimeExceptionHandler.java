@@ -5,6 +5,7 @@ import java.util.UUID;
 
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import jakarta.validation.ConstraintViolationException;
 import lab.gateway.http.ProblemResponseWriter;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.http.converter.HttpMessageNotReadableException;
@@ -37,8 +38,9 @@ class RuntimeExceptionHandler {
         write(request, response, 409, "CONFLICT", conflict.getMessage());
     }
 
-    @ExceptionHandler({HttpMessageNotReadableException.class, MethodArgumentTypeMismatchException.class,
-            MethodArgumentNotValidException.class, HandlerMethodValidationException.class})
+    @ExceptionHandler({ConstraintViolationException.class, HttpMessageNotReadableException.class,
+            MethodArgumentTypeMismatchException.class, MethodArgumentNotValidException.class,
+            HandlerMethodValidationException.class})
     void invalid(HttpServletRequest request, HttpServletResponse response) throws IOException {
         write(request, response, 400, "INVALID_REQUEST", "Request does not match the contract");
     }

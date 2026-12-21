@@ -162,7 +162,7 @@ public class CaseResult {
   private String reason;
 
   /**
-   * Решение Gateway по запросам проверки: FORWARDED - дошли до Shop, BLOCKED - Gateway ответил сам (есть запись Gateway без записи Shop), UNKNOWN - записей недостаточно. Не зависит от effect и detection.
+   * Итог по всем запросам проверки при полном снимке. FORWARDED означает, что Gateway получил заголовки ответа Shop, BLOCKED означает, что политика Gateway остановила запрос до передачи в Shop. UNKNOWN применяется при неподтверждённом исходе, разных итогах запросов, пустом наборе запросов или неполном снимке. Вычисляется независимо от effect и detection.
    */
   public enum GatewayDecisionEnum {
     FORWARDED("FORWARDED"),
@@ -199,7 +199,7 @@ public class CaseResult {
   }
 
   @JsonInclude(JsonInclude.Include.NON_NULL)
-  private @Nullable GatewayDecisionEnum gatewayDecision;
+  private GatewayDecisionEnum gatewayDecision;
 
   /**
    * Вычисляется для episodeId по итоговым IncidentAssessment и полноте шагов согласно semantics.md; одинаково у всех cases эпизода, независимо от effect.
@@ -252,7 +252,7 @@ public class CaseResult {
   /**
    * Constructor with only required parameters
    */
-  public CaseResult(String caseId, String episodeId, FamilyEnum family, LabelEnum label, EffectEnum effect, Set<UUID> requestIds, String reason, DetectionEnum detection) {
+  public CaseResult(String caseId, String episodeId, FamilyEnum family, LabelEnum label, EffectEnum effect, Set<UUID> requestIds, String reason, GatewayDecisionEnum gatewayDecision, DetectionEnum detection) {
     this.caseId = caseId;
     this.episodeId = episodeId;
     this.family = family;
@@ -260,6 +260,7 @@ public class CaseResult {
     this.effect = effect;
     this.requestIds = requestIds;
     this.reason = reason;
+    this.gatewayDecision = gatewayDecision;
     this.detection = detection;
   }
 
@@ -412,23 +413,23 @@ public class CaseResult {
     this.reason = reason;
   }
 
-  public CaseResult gatewayDecision(@Nullable GatewayDecisionEnum gatewayDecision) {
+  public CaseResult gatewayDecision(GatewayDecisionEnum gatewayDecision) {
     this.gatewayDecision = gatewayDecision;
     return this;
   }
 
   /**
-   * Решение Gateway по запросам проверки: FORWARDED - дошли до Shop, BLOCKED - Gateway ответил сам (есть запись Gateway без записи Shop), UNKNOWN - записей недостаточно. Не зависит от effect и detection.
+   * Итог по всем запросам проверки при полном снимке. FORWARDED означает, что Gateway получил заголовки ответа Shop, BLOCKED означает, что политика Gateway остановила запрос до передачи в Shop. UNKNOWN применяется при неподтверждённом исходе, разных итогах запросов, пустом наборе запросов или неполном снимке. Вычисляется независимо от effect и detection.
    * @return gatewayDecision
    */
-  
+  @NotNull 
   @JsonProperty("gatewayDecision")
-  public @Nullable GatewayDecisionEnum getGatewayDecision() {
+  public GatewayDecisionEnum getGatewayDecision() {
     return gatewayDecision;
   }
 
   @JsonProperty("gatewayDecision")
-  public void setGatewayDecision(@Nullable GatewayDecisionEnum gatewayDecision) {
+  public void setGatewayDecision(GatewayDecisionEnum gatewayDecision) {
     this.gatewayDecision = gatewayDecision;
   }
 

@@ -16,6 +16,10 @@ import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
 import tools.jackson.databind.json.JsonMapper;
 
+import static lab.contracts.runtime.model.GatewayDecision.KindEnum.SECURITY;
+import static lab.contracts.runtime.model.GatewayDecision.KindEnum.TECHNICAL;
+import static lab.gateway.logging.DecisionLog.Decision.ALLOW;
+import static lab.gateway.logging.DecisionLog.Decision.BLOCK;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -34,8 +38,8 @@ class DecisionLogTest {
                 var futures = ids.stream().map(id -> executor.submit(() -> {
                     MDC.put("secret", "token-secret");
                     try {
-                        DecisionLog.record(id, "shop.object-owner", DecisionLog.Kind.SECURITY,
-                                DecisionLog.Decision.BLOCK, "OWNER_MISMATCH");
+                        new DecisionLog(id).record("shop.object-owner", SECURITY,
+                                BLOCK, "OWNER_MISMATCH");
                     } finally {
                         MDC.clear();
                     }
@@ -50,8 +54,8 @@ class DecisionLogTest {
         }
         appender = attach(logger, file);
         try {
-            DecisionLog.record(ids.getFirst(), "http.request-id", DecisionLog.Kind.TECHNICAL,
-                    DecisionLog.Decision.ALLOW, "VALID_REQUEST_ID");
+            new DecisionLog(ids.getFirst()).record("http.request-id", TECHNICAL,
+                    ALLOW, "VALID_REQUEST_ID");
         } finally {
             logger.detachAppender(appender);
             appender.stop();
@@ -79,12 +83,11 @@ class DecisionLogTest {
     @Test
     void rejectsFreeTextReasonsAndInvalidIdentifiers() {
         String id = UUID.randomUUID().toString();
-        assertThatThrownBy(() -> DecisionLog.record(id, "http.request-id", DecisionLog.Kind.TECHNICAL,
-                DecisionLog.Decision.BLOCK, "password=secret\nforged")).isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> DecisionLog.record(id, "bad\npolicy", DecisionLog.Kind.TECHNICAL,
-                DecisionLog.Decision.BLOCK, "REJECTED")).isInstanceOf(IllegalArgumentException.class);
-        assertThatThrownBy(() -> DecisionLog.record("1-1-1-1-1", "http.request-id", DecisionLog.Kind.TECHNICAL,
-                DecisionLog.Decision.ALLOW, "VALID_REQUEST_ID")).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new DecisionLog(id).record("http.request-id", TECHNICAL,
+                BLOCK, "password=secret\nforged")).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new DecisionLog(id).record("bad\npolicy", TECHNICAL,
+                BLOCK, "REJECTED")).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new DecisionLog("1-1-1-1-1")).isInstanceOf(IllegalArgumentException.class);
     }
 
     private FileAppender<ILoggingEvent> attach(Logger logger, Path file) {

@@ -4,6 +4,7 @@ import java.net.ConnectException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpConnectTimeoutException;
+import java.net.http.HttpTimeoutException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -13,13 +14,16 @@ import lab.contracts.detector.model.AnalysisStatus;
 import lab.contracts.detector.model.FinishAnalysisRequest;
 import lab.contracts.detector.model.IncidentPage;
 import lab.contracts.json.ContractJsonCodec;
+import lab.contracts.runtime.model.GatewayDecisionPage;
 import lab.contracts.runtime.model.RunSetup;
 import lab.contracts.runtime.model.RuntimeStatus;
 import lab.control.fixture.ShopTarget;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpMethod;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.ResourceAccessException;
@@ -75,6 +79,11 @@ class TrialEndpoints {
         return new Runtime(gateway, "Gateway", runId);
     }
 
+    GatewayDecisionPage gatewayDecisions(UUID runId, int offset) {
+        return send(gateway, "Gateway", HttpMethod.GET, RUN + "/decisions?limit=100&offset={offset}",
+                new Object[]{runId, offset}, null, GatewayDecisionPage.class);
+    }
+
     Runtime shop(ShopTarget target, UUID runId) {
         return new Runtime(target == ShopTarget.VULNERABLE ? vulnerableShop : protectedShop, "Shop", runId);
     }
@@ -104,6 +113,11 @@ class TrialEndpoints {
 
     private <T> T send(RestClient client, String service, HttpMethod method, String path, Object[] args,
                        Object body, Class<T> type) {
+        return sendResponse(client, service, method, path, args, body, type).getBody();
+    }
+
+    private <T> ResponseEntity<T> sendResponse(RestClient client, String service, HttpMethod method, String path,
+                                               Object[] args, Object body, Class<T> type) {
         var request = client.method(method).uri(path, args).accept(MediaType.APPLICATION_JSON)
                 .header("X-Request-Id", UUID.randomUUID().toString());
         if (body != null) {
@@ -116,7 +130,7 @@ class TrialEndpoints {
                     boolean rejected = status >= 400 && status < 500 && status != 409 && status != 429;
                     throw new CallFailed(service + " вернул HTTP " + status, !rejected);
                 }
-                return codec.read(response.getBody(), type);
+                return ResponseEntity.status(response.getStatusCode()).body(codec.read(response.getBody(), type));
             });
         } catch (CallFailed failure) {
             throw failure;
@@ -124,7 +138,7 @@ class TrialEndpoints {
             boolean connectionFailed = failure instanceof ResourceAccessException
                     && (failure.getCause() instanceof ConnectException
                         || failure.getCause() instanceof HttpConnectTimeoutException);
-            throw new CallFailed("Не удалось получить ответ от " + service, !connectionFailed);
+            throw new CallFailed("Не удалось получить ответ от " + service, !connectionFailed, failure);
         }
     }
 
@@ -148,13 +162,10 @@ class TrialEndpoints {
                     RuntimeStatus.class);
         }
 
-        RuntimeStatus closeRun() {
-            return send(client, service, HttpMethod.POST, RUN + "/close", new Object[]{runId}, null,
+        CloseReply closeRun() {
+            var response = sendResponse(client, service, HttpMethod.POST, RUN + "/close", new Object[]{runId}, null,
                     RuntimeStatus.class);
-        }
-
-        RuntimeStatus status() {
-            return send(client, service, HttpMethod.GET, RUN, new Object[]{runId}, null, RuntimeStatus.class);
+            return new CloseReply(response.getBody(), !response.getStatusCode().equals(HttpStatus.ACCEPTED));
         }
 
         String service() {
@@ -162,16 +173,28 @@ class TrialEndpoints {
         }
     }
 
+    record CloseReply(RuntimeStatus status, boolean completed) {
+    }
+
     static final class CallFailed extends RuntimeException {
         private final boolean mayHaveReachedService;
 
         CallFailed(String message, boolean mayHaveReachedService) {
-            super(message);
+            this(message, mayHaveReachedService, null);
+        }
+
+        CallFailed(String message, boolean mayHaveReachedService, Throwable cause) {
+            super(message, cause);
             this.mayHaveReachedService = mayHaveReachedService;
         }
 
         boolean mayHaveReachedService() {
             return mayHaveReachedService;
+        }
+
+        boolean responseTimedOut() {
+            return mayHaveReachedService && getCause() instanceof ResourceAccessException access
+                    && access.getCause() instanceof HttpTimeoutException;
         }
     }
 

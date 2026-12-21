@@ -9,11 +9,11 @@
 | Control → Shop/Gateway | [Runtime API](runtime-api.openapi.yaml) |
 | Дашборд → Control | [Control API](control-api.openapi.yaml) |
 
-- Gateway не выполняет защитные политики бизнес-трафика: JWT, schema validation и login limits находятся в Shop. JWT обязателен в обоих Shop; protected применяет все защитные проверки, vulnerable допускает документированные учебные нарушения и не применяет login limiter. Gateway пишет user=null и передаёт Authorization в Shop; Runtime admission и ServiceBearer остаются инфраструктурой.
+- Gateway проверяет JWT на защищённом маршруте. Оба Shop самостоятельно проверяют JWT, protected также применяет ограничения схем и попыток входа. Gateway пишет `user=null` и передаёт Authorization в Shop.
 - Control запускает выбранные семейства атак сначала в vulnerable, затем в protected с одинаковыми seed и исходными данными. Одновременно активно одно испытание; сброс БД допустим только после безопасного завершения предыдущего.
 - Генератор и подготовка БД - модули Control. Служебный Runtime API задаёт активный runId; бизнес-запросы передают X-Request-Id и IP виртуального клиента в доверенном X-Forwarded-For.
 - Shop/Gateway передают Detector по HTTP/JSON одну итоговую access-запись на запрос у каждого producer. [Формат](schemas/logs.yaml), [пример](examples/log-batch.json). Detector хранит логи и возвращает только итоговые инциденты; family необязателен.
-- Control проверяет эффект атаки по ответам и БД, сопоставляет инциденты с эталоном и формирует общий отчёт двух режимов. Счётчики и метрики дашборд вычисляет из отчёта по [общим правилам](semantics.md).
+- Control проверяет эффект по ответам и БД, получает по одному итогу на запрос через `GET /internal/v1/runs/{runId}/decisions` только у Gateway и оценивает инциденты Detector. [Правила оценки](semantics.md#результаты) и [пример отчёта](examples/report.json).
 
 ## API дашборда
 
@@ -39,7 +39,7 @@ POST запуска требует Idempotency-Key: тот же ключ и body
 
 - Control: запрос запуска, состояние испытания, общий отчёт, результат одного режима, результат проверки и оценка инцидента.
 - Detector: состояние анализа, границы логов для завершения и инцидент.
-- Runtime: настройки прогона и состояние процесса.
+- Runtime: настройки прогона, состояние процесса и страница решений Gateway.
 - Логи: одна access-запись и пачка. Успешный приём - 204 без отдельного DTO.
 - Страницы Control/Detector: только items и total.
 

@@ -89,6 +89,7 @@
               <generateModels>true</generateModels>
               <schemaMappings>
                 <schemaMapping>Incident=lab.contracts.detector.model.Incident</schemaMapping>
+                <schemaMapping>GatewayDecision=lab.contracts.runtime.model.GatewayDecision</schemaMapping>
                 <schemaMapping>Problem=lab.contracts.common.model.Problem</schemaMapping>
               </schemaMappings>
             </configuration>

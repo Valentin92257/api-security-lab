@@ -158,7 +158,8 @@ class DetectorDeliveryTest {
             assertThat(batch.path()).isEqualTo("/internal/v1/runs/" + runId + "/log-batches");
             assertThat(batch.authorization()).isEqualTo("Bearer " + DETECTOR_TOKEN);
             assertThat(JSON.readTree(batch.body()).get("producer").asString()).isEqualTo("GATEWAY");
-            assertThat(batch.body()).doesNotContain("query-secret", token, RUNTIME_TOKEN);
+            assertThat(batch.body()).doesNotContain("query-secret", token, RUNTIME_TOKEN, "policyId", "gateway.jwt",
+                    "gatewayDecisions", "MISSING_TOKEN");
         });
     }
 
@@ -203,6 +204,15 @@ class DetectorDeliveryTest {
         assertThat(status.get("state").asString()).isEqualTo("ERROR");
         assertThat(status.get("error").asString()).isEqualTo("Detector delivery failed: HTTP 503");
         assertThat(DETECTOR.received()).hasSize(2);
+        var decisions = runtime("GET", "/decisions", null);
+        assertThat(decisions.statusCode()).isEqualTo(200);
+        JsonNode snapshot = JSON.readTree(decisions.body());
+        assertThat(snapshot.get("complete").asBoolean()).isTrue();
+        assertThat(snapshot.get("items").size()).isEqualTo(1);
+        var item = snapshot.get("items").get(0);
+        assertThat(item.get("decision").asString()).isEqualTo("FORWARDED");
+        assertThat(item.get("shopStatus").asInt()).isEqualTo(201);
+        assertThat(item.has("policyId")).isFalse();
     }
 
     private HttpResponse<String> business() throws Exception {
