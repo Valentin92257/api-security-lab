@@ -85,7 +85,7 @@ class TrialExecutionTest {
         when(benignGenerator.generate(any(), any(), eq(42), eq(120))).thenReturn(
                 List.of(mock(BenignSession.class)));
         var trial = new TrialSnapshot(UUID.randomUUID(), List.of("BOLA"), 42, null, "PREPARING",
-                OffsetDateTime.now(), 0, 0, false, null);
+                OffsetDateTime.now(), 0, 0, false, null, null, null);
         var manifest = new FixtureGenerator(new ContractJsonCodec()).generate(42, trial.createdAt().toInstant());
         when(fixtures.generate(42, trial.createdAt().toInstant())).thenReturn(manifest);
         when(fixtures.prepare(manifest)).thenReturn(new PreparedFixture(manifest, Map.of()));
@@ -209,7 +209,7 @@ class TrialExecutionTest {
         var fixture = new PreparedFixture(manifest, Map.of());
         var trialId = UUID.randomUUID();
         var trial = new TrialSnapshot(trialId, List.of("BOLA"), 42, 42,
-                "PREPARING", NOW, 0, 0, false, null);
+                "PREPARING", NOW, 0, 0, false, null, null, null);
         var trials = mock(TrialRepository.class);
         var steps = mock(StepResultRepository.class);
         var assessments = mock(BolaAssessmentRepository.class);

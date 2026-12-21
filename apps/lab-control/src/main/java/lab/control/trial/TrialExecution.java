@@ -107,7 +107,7 @@ public class TrialExecution {
         try {
             checkCancellation(trial.id());
             endpoints.requireCredentials();
-            var fixture = fixtures.prepare(fixtures.generate(trial.seed(), trial.createdAt().toInstant()));
+            var fixture = fixtures.prepare(fixtures.generate(trial.seed(), trial.businessTimeBase().toInstant()));
             var attackPlan = attacks.plan(trial.families(), fixture.manifest());
             long remainingSteps = RunContext.maxSteps() - attackPlan.plannedSteps();
             int benignBudget = (int) Math.min(remainingSteps, DEFAULT_BENIGN_STEP_BUDGET);
