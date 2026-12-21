@@ -34,6 +34,49 @@ class RuleBasedAnalysisEngineTest {
     private final RuleBasedAnalysisEngine engine = new RuleBasedAnalysisEngine(CLOCK);
     private int sequence;
 
+    @Test
+    void additionalFamilyReceivesTheSameStreamIncludingRequestsMatchedByOtherFamilies() {
+        var snapshots = new ArrayList<List<Observation>>();
+        var extended = new RuleBasedAnalysisEngine(CLOCK, List.of(
+                CredentialStuffingDetector::new, BolaDetector::new, () -> new RecordingFamily(snapshots)));
+        var logins = failures(10, Duration.ZERO, Duration.ofSeconds(9), 1);
+        var profile = log(Duration.ofSeconds(10), ADDRESS, 200, null);
+        ((ObjectNode) profile.payload()).put("method", "GET").put("path", "/api/v1/users/8").put("user", 7);
+        var unrelated = log(Duration.ofSeconds(11), ADDRESS, 500, null);
+        var gateway = new Observation("GATEWAY", 1, profile.requestId(), profile.time(), profile.payload());
+        var observations = new ArrayList<>(logins);
+        observations.add(gateway);
+        observations.add(profile);
+        observations.add(unrelated);
+
+        var incidents = extended.analyze(RUN, observations.stream());
+
+        assertThat(incidents).hasSize(2);
+        assertThat(incidents.get(0).getRequestIds()).containsExactlyElementsOf(ids(logins));
+        assertThat(incidents.get(1).getRequestIds()).containsExactly(profile.requestId());
+        assertThat(extended.analyze(RUN, Stream.empty())).isEmpty();
+        assertThat(extended.analyze(UUID.randomUUID(), Stream.of(unrelated))).isEmpty();
+        assertThat(snapshots).containsExactly(observations, List.of(), List.of(unrelated));
+    }
+
+    private static final class RecordingFamily implements RuleFamily {
+        private final List<Observation> received = new ArrayList<>();
+
+        RecordingFamily(List<List<Observation>> snapshots) {
+            snapshots.add(received);
+        }
+
+        @Override
+        public void accept(Observation observation) {
+            received.add(observation);
+        }
+
+        @Override
+        public List<Incident> incidents(UUID runId, OffsetDateTime detectedAt) {
+            return List.of();
+        }
+    }
+
     static Stream<Arguments> burstBoundaries() {
         return Stream.of(Arguments.of(9, Duration.ZERO, false),
                 Arguments.of(10, Duration.ofSeconds(60), true),
