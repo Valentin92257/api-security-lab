@@ -31,14 +31,14 @@ class RuleBasedAnalysisEngineTest {
     private static final Instant START = Instant.parse("2026-11-16T10:00:00Z");
     private static final Clock CLOCK = Clock.fixed(Instant.parse("2026-11-23T12:00:00Z"), ZoneOffset.UTC);
     private static final String ADDRESS = "192.0.2.10";
-    private final RuleBasedAnalysisEngine engine = new RuleBasedAnalysisEngine(CLOCK);
+    private final RuleBasedAnalysisEngine engine = TestAnalysisEngines.create(CLOCK);
     private int sequence;
 
     @Test
     void additionalFamilyReceivesTheSameStreamIncludingRequestsMatchedByOtherFamilies() {
         var snapshots = new ArrayList<List<Observation>>();
         var extended = new RuleBasedAnalysisEngine(CLOCK, List.of(
-                CredentialStuffingDetector::new, BolaDetector::new, () -> new RecordingFamily(snapshots)));
+                CredentialStuffingDetector::new, TestAnalysisEngines.bolaFactory(), () -> new RecordingFamily(snapshots)));
         var logins = failures(10, Duration.ZERO, Duration.ofSeconds(9), 1);
         var profile = log(Duration.ofSeconds(10), ADDRESS, 200, null);
         ((ObjectNode) profile.payload()).put("method", "GET").put("path", "/api/v1/users/8").put("user", 7);
@@ -263,14 +263,14 @@ class RuleBasedAnalysisEngineTest {
     }
 
     @Test
-    void separatesAddressesAndNonOverlappingEpisodes() {
+    void groupsEpisodesByFirstSeenAddressRegardlessOfDeliveryOrder() {
         var first = failures(10, Duration.ZERO, Duration.ofSeconds(9), 1);
         var later = failures(10, Duration.ofMinutes(10), Duration.ofSeconds(9), 1);
         var logs = new ArrayList<>(first);
         logs.addAll(later);
         var anotherAddress = new ArrayList<Observation>();
         for (int i = 0; i < 10; i++) {
-            anotherAddress.add(log(Duration.ofSeconds(i), "192.0.2.20", 401, null));
+            anotherAddress.add(log(Duration.ofSeconds(i + 1), "192.0.2.1", 401, null));
         }
         logs.addAll(anotherAddress);
         var incidents = analyze(logs);
@@ -278,6 +278,8 @@ class RuleBasedAnalysisEngineTest {
         assertThat(incidents.get(0).getRequestIds()).containsExactlyElementsOf(ids(first));
         assertThat(incidents.get(1).getRequestIds()).containsExactlyElementsOf(ids(later));
         assertThat(incidents.get(2).getRequestIds()).containsExactlyElementsOf(ids(anotherAddress));
+        Collections.reverse(logs);
+        assertThat(analyze(logs)).isEqualTo(incidents);
     }
 
     @Test
@@ -305,7 +307,7 @@ class RuleBasedAnalysisEngineTest {
         assertThat(original.getDetectedAt()).isEqualTo(OffsetDateTime.now(CLOCK));
         CODEC.validate(original);
 
-        var laterEngine = new RuleBasedAnalysisEngine(Clock.offset(CLOCK, Duration.ofHours(1)));
+        var laterEngine = TestAnalysisEngines.create(Clock.offset(CLOCK, Duration.ofHours(1)));
         Incident later = laterEngine.analyze(RUN, logs.stream()).getFirst();
         assertThat(later.getIncidentId()).isEqualTo(original.getIncidentId());
         assertThat(later.getDetectedAt()).isAfter(original.getDetectedAt());

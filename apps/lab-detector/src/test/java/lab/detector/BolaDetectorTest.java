@@ -13,6 +13,7 @@ import lab.contracts.detector.model.Incident;
 import lab.contracts.json.ContractJsonCodec;
 import lab.detector.engine.AnalysisEngine.Observation;
 import lab.detector.engine.RuleBasedAnalysisEngine;
+import lab.detector.engine.TestAnalysisEngines;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -26,7 +27,35 @@ class BolaDetectorTest {
     private static final Instant START = Instant.parse("2026-11-16T10:00:00Z");
     private static final String ORDERS = "/api/v1/orders/";
     private static final String USERS = "/api/v1/users/";
-    private final RuleBasedAnalysisEngine engine = new RuleBasedAnalysisEngine(Clock.fixed(START, ZoneOffset.UTC));
+    private final RuleBasedAnalysisEngine engine = TestAnalysisEngines.create(Clock.fixed(START, ZoneOffset.UTC));
+
+    @Test
+    void unknownRoutesDetectOnlyDenialsAndKeepParentIdsSeparate() {
+        String path = "/api/v2/accounts/5/documents/";
+        var first = deniedAs(7, 1, path + "41", 403);
+        var second = deniedAs(7, 2, path + "42", 404);
+        var other = deniedAs(7, 3, "/api/v2/accounts/6/documents/43", 404);
+        var third = deniedAs(7, 4, path + "043?view=full", 404);
+
+        assertThat(analyze(first, second, other)).isEmpty();
+        assertThat(analyze(first, second, other, third)).singleElement().satisfies(incident -> {
+            assertThat(incident.getDescription()).contains("BOLA-01", path + "{id}").doesNotContain("view=full");
+            assertThat(incident.getRequestIds()).containsExactly(first.requestId(), second.requestId(), third.requestId());
+        });
+        assertThat(analyze(readAs(7, 1, path + "41", 0), readAs(7, 2, path + "42", 1),
+                readAs(7, 3, path + "43", 2))).isEmpty();
+    }
+
+    @Test
+    void longRoutesRemainDistinctAndFitTheIncidentContract() {
+        String prefix = "/" + "a".repeat(8000);
+        var first = deniedAs(7, 1, prefix + "/files/1", 403);
+        var second = deniedAs(7, 2, prefix + "/files/2", 404);
+        var other = deniedAs(7, 3, prefix + "/accounts/3", 404);
+        assertThat(analyze(first, second, other)).isEmpty();
+        var incident = analyze(first, second, deniedAs(7, 4, prefix + "/files/3", 404)).getFirst();
+        new ContractJsonCodec().validate(incident);
+    }
 
     @Test
     void bo01DetectsSuccessfulOrderEnumerationWithoutInferringOwnership() {
@@ -43,7 +72,7 @@ class BolaDetectorTest {
         var incident = incidents.getFirst();
         assertThat(incident.getFamily()).isEqualTo(Incident.FamilyEnum.BOLA);
         assertThat(incident.getRequestIds()).containsExactly(first.requestId(), second.requestId(), third.requestId());
-        assertThat(incident.getDescription()).contains("BO-01", "200", "Принадлежность объектов неизвестна");
+        assertThat(incident.getDescription()).contains("BOLA-02", "200", "Принадлежность объектов неизвестна");
         new ContractJsonCodec().validate(incident);
     }
 
@@ -164,7 +193,7 @@ class BolaDetectorTest {
         var incident = incidents.getFirst();
         assertThat(incident.getFamily()).isEqualTo(Incident.FamilyEnum.BOLA);
         assertThat(incident.getRequestIds()).containsExactly(other.requestId());
-        assertThat(incident.getDescription()).contains("BO-02", "пользователь 7", "профиль 8", "ответ 200");
+        assertThat(incident.getDescription()).contains("BOLA-03", "пользователь 7", "объект 8", "ответ 200");
         assertThat(analyze(other, gateway)).isEqualTo(incidents);
         new ContractJsonCodec().validate(incident);
     }
@@ -190,7 +219,7 @@ class BolaDetectorTest {
         var incident = incidents.getFirst();
         assertThat(incident.getFamily()).isEqualTo(Incident.FamilyEnum.BOLA);
         assertThat(incident.getRequestIds()).containsExactly(first.requestId(), second.requestId(), third.requestId());
-        assertThat(incident.getDescription()).contains("BOLA-01", "BO-01", "/api/v1/orders/{orderId}",
+        assertThat(incident.getDescription()).contains("BOLA-01", "/api/v1/orders/{id}",
                 "Принадлежность объектов неизвестна");
         new ContractJsonCodec().validate(incident);
 
@@ -244,7 +273,7 @@ class BolaDetectorTest {
                 observation("GATEWAY", 2, USERS + "12?x=4", 403, START),
                 observation("GATEWAY", 3, USERS + "11?x=5", 404, START));
         assertThat(incidents).hasSize(1);
-        assertThat(incidents.getFirst().getDescription()).contains("BO-02", "/api/v1/users/{userId}");
+        assertThat(incidents.getFirst().getDescription()).contains("BOLA-01", "/api/v1/users/{id}");
     }
 
     @ParameterizedTest

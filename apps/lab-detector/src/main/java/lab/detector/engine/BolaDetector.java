@@ -14,27 +14,28 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.BinaryOperator;
-import java.util.regex.Pattern;
 
 import lab.contracts.detector.model.Incident;
+import lab.contracts.logging.SecretMasker;
 import lab.detector.engine.AnalysisEngine.Observation;
+import lab.detector.engine.BolaProperties.Resource;
 
-/** Object access signals for BO-01 (orders) and BO-02 (profiles) in one run snapshot. */
+/** All object routes support denial detection. Successful reads use the configured check. */
 final class BolaDetector implements RuleFamily {
-    private static final String RULESET_VERSION = "object-enumeration-v1";
-    private static final String ORDERS = "/api/v1/orders/{orderId}";
-    private static final String USERS = "/api/v1/users/{userId}";
+    private static final String RULESET_VERSION = "object-enumeration-v2";
     private static final int THRESHOLD = 3;
     private static final Duration WINDOW = Duration.ofSeconds(60);
-    private static final long MAX_OBJECT_ID = 9_007_199_254_740_991L;
-    // Limit significant digits, not the number of leading zeros in the raw path.
-    private static final Pattern PATH = Pattern.compile("/api/v1/(orders|users)/0*([1-9][0-9]{0,15})(?:\\?.*)?");
     private static final Comparator<Access> ORDER = Comparator.comparing(Access::time)
             .thenComparingInt(Access::sequence).thenComparing(Access::requestId);
     private static final Comparator<Access> PREFERRED = Comparator.comparing(Access::shop).reversed()
             .thenComparing(ORDER);
 
+    private final Map<String, Resource> resources;
     private final Map<UUID, Access> byRequest = new HashMap<>();
+
+    BolaDetector(Map<String, Resource> resources) {
+        this.resources = resources;
+    }
 
     @Override
     public void accept(Observation observation) {
@@ -49,19 +50,15 @@ final class BolaDetector implements RuleFamily {
         if (!successful && status != 403 && status != 404) {
             return;
         }
-        var path = PATH.matcher(payload.get("path").asString());
-        if (!path.matches()) {
+        var object = ObjectPathResolver.resolve(payload.get("path").asString());
+        if (object == null || (successful && !resources.containsKey(object.route()))) {
             return;
         }
-        long id = Long.parseLong(path.group(2));
-        if (id > MAX_OBJECT_ID) {
-            return;
-        }
-        String route = path.group(1).equals("orders") ? ORDERS : USERS;
         var user = payload.get("user");
         Long actor = shop && user != null && user.isIntegralNumber() ? user.asLong() : null;
-        var key = new Key(payload.get("remote_addr").asString(), route, successful);
-        var access = new Access(key, id, observation.requestId(), observation.time(), observation.sequence(), shop, actor);
+        var key = new Key(payload.get("remote_addr").asString(), object.route(), successful);
+        var access = new Access(key, object.id(), observation.requestId(), observation.time(),
+                observation.sequence(), shop, actor);
         byRequest.merge(access.requestId(), access, BinaryOperator.minBy(PREFERRED));
     }
 
@@ -71,11 +68,14 @@ final class BolaDetector implements RuleFamily {
         Map<Key, List<Access>> groups = new LinkedHashMap<>();
         for (Access access : byRequest.values().stream().sorted(ORDER).toList()) {
             Key key = access.key();
-            if (key.successful() && USERS.equals(key.route())) {
-                if (access.actor() != null && access.actor() != access.id()) {
-                    incidents.add(profileIncident(runId, detectedAt, access));
+            if (key.successful()) {
+                Resource resource = resources.get(key.route());
+                if (resource.checkSelfAccess() && access.actor() != null && access.actor() != access.id()) {
+                    incidents.add(selfAccessIncident(runId, detectedAt, access));
                 }
-                continue;
+                if (!resource.checkSuccessfulEnumeration()) {
+                    continue;
+                }
             }
             groups.computeIfAbsent(key, ignored -> new ArrayList<>()).add(access);
         }
@@ -158,13 +158,13 @@ final class BolaDetector implements RuleFamily {
         return true;
     }
 
-    private static Incident profileIncident(UUID runId, OffsetDateTime detectedAt, Access access) {
+    private static Incident selfAccessIncident(UUID runId, OffsetDateTime detectedAt, Access access) {
         Key key = access.key();
         UUID id = IncidentSupport.incidentId(RULESET_VERSION, runId, key.address(), access.requestId());
-        String description = "BO-02. Возможная подмена ID профиля. IP %s, пользователь %d, GET %s, "
-                + "запрошен профиль %d, ответ 200. Раскрытие данных по access-логу не установлено.";
+        String description = "BOLA-03. Возможный доступ к чужому объекту. IP %s, пользователь %d, GET %s, "
+                + "запрошен объект %d, ответ 200. Раскрытие данных по access-логу не установлено.";
         return new Incident(id, detectedAt, Set.of(access.requestId()),
-                description.formatted(key.address(), access.actor(), key.route(), access.id()))
+                description.formatted(key.address(), access.actor(), key.displayRoute(), access.id()))
                 .family(Incident.FamilyEnum.BOLA);
     }
 
@@ -177,16 +177,20 @@ final class BolaDetector implements RuleFamily {
         UUID id = IncidentSupport.incidentId(RULESET_VERSION, runId, key.address(), first.requestId());
         var requests = new LinkedHashSet<UUID>();
         series.forEach(access -> requests.add(access.requestId()));
-        // Order IDs and user IDs are unrelated. Even a 200 does not identify the owner.
-        String scenario = ORDERS.equals(key.route()) ? "BO-01" : "BO-02";
-        String rule = key.successful() ? "Возможная подмена ID заказа" : "BOLA-01. Возможный перебор объектов";
-        String description = "%s (%s). IP %s, GET %s, интервал %s–%s. "
+        String rule = key.successful() ? "BOLA-02. Возможный успешный перебор объектов"
+                : "BOLA-01. Возможный перебор объектов";
+        String description = "%s. IP %s, GET %s, интервал %s–%s. "
                 + "Запросов с последовательными ID и ответами %s — %d. Принадлежность объектов неизвестна.";
-        return new Incident(id, detectedAt, requests, description.formatted(rule, scenario, key.address(),
-                key.route(), first.time(), series.getLast().time(), key.successful() ? "200" : "403/404",
+        return new Incident(id, detectedAt, requests, description.formatted(rule, key.address(),
+                key.displayRoute(), first.time(), series.getLast().time(), key.successful() ? "200" : "403/404",
                 requests.size())).family(Incident.FamilyEnum.BOLA);
     }
 
-    private record Key(String address, String route, boolean successful) {}
+    private record Key(String address, String route, boolean successful) {
+        String displayRoute() {
+            // Keep the full grouping key even if the path exceeds the incident description limit.
+            return route.length() > 200 ? "/…/{id}" : SecretMasker.mask(route);
+        }
+    }
     private record Access(Key key, long id, UUID requestId, Instant time, int sequence, boolean shop, Long actor) {}
 }

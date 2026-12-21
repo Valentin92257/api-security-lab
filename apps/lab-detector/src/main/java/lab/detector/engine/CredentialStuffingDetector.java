@@ -5,9 +5,9 @@ import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.TreeMap;
 import java.util.UUID;
 
 import lab.contracts.detector.model.Incident;
@@ -33,7 +33,7 @@ final class CredentialStuffingDetector implements RuleFamily {
     public List<Incident> incidents(UUID runId, OffsetDateTime detectedAt) {
         attempts.sort(ORDER);
         var seen = new HashSet<UUID>();
-        Map<String, List<LoginAttempt>> byAddress = new TreeMap<>();
+        Map<String, List<LoginAttempt>> byAddress = new LinkedHashMap<>();
         for (LoginAttempt attempt : attempts) {
             if (seen.add(attempt.requestId())) {
                 byAddress.computeIfAbsent(attempt.address(), ignored -> new ArrayList<>()).add(attempt);
@@ -63,6 +63,8 @@ final class CredentialStuffingDetector implements RuleFamily {
         int query = path.indexOf('?');
         String effectiveRoute = route != null ? route : query < 0 ? path : path.substring(0, query);
         int status = payload.get("status").asInt();
+        // Only these outcomes contribute to the rules: invalid credentials (401),
+        // success after a burst of failures (200, CS-03) and rate limiting (429, CS-05).
         return LOGIN_ROUTE.equals(effectiveRoute) && (status == 200 || status == 401 || status == 429);
     }
 

@@ -437,9 +437,12 @@ ID и detectedAt первого обнаружения сохраняются; �
 правилам подозрительных входов CS-01–CS-05: всплеск отказов, разные тела запросов,
 успех после всплеска, длительная серия и серия с ограничением входа. Пороги,
 корреляция и evidence описаны в [правилах Detector](docs/04-events-and-detection.md#реализованные-правила-входа).
-Для [обнаружения BOLA](docs/04-events-and-detection.md#обнаружение-bola) движок проверяет
-серии обращений к заказам и профилям, а также совпадение ID запрошенного профиля с пользователем Shop.
-Наборы правил `credential-stuffing-v1` и `object-enumeration-v1` зафиксированы в коде.
+Для [обнаружения BOLA](docs/04-events-and-detection.md#обнаружение-bola) Detector ищет
+три последовательных числовых ID с ответами 403/404 за 60 секунд на любом GET-маршруте
+с ID в конце пути. Для ответов Shop с кодом 200 проверки задаются в
+[`lab.detector.bola.resources`](apps/lab-detector/src/main/resources/application.yaml).
+По умолчанию Detector ищет серии успешных чтений заказов и сравнивает ID профиля с ID пользователя.
+Версии правил — `credential-stuffing-v1` и `object-enumeration-v2`.
 Оценку качества обнаружения выполняет Control отдельно.
 AccessLog доставляют и Shop, и Gateway (см. [Доставка AccessLog Gateway](#доставка-accesslog-gateway-в-detector));
 вызовы оркестрации из Control остаются отдельной задачей.

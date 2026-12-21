@@ -31,6 +31,26 @@ class BolaDetectionIntegrationTest extends AbstractDetectorDatabaseTest {
     private ContractJsonCodec codec;
 
     @Test
+    void unconfiguredRouteCombinesGatewayAndShopDenialsOnlyOnce() {
+        UUID run = UUID.randomUUID();
+        analyses.prepare(run);
+        var first = read(1, "/documents/41").put("status", 404).put("time", "2026-11-16T10:00:01Z");
+        var second = read(2, "/documents/42?view=full").put("status", 403).put("time", "2026-11-16T10:00:02Z");
+        var third = read(3, "/documents/43").put("status", 404).put("time", "2026-11-16T10:00:03Z");
+        analyses.ingest(run, codec.read(batch("GATEWAY", first, second, third), LogBatch.class));
+        var shop = second.deepCopy().put("sequence", 1).put("user", 7).put("route", "/api/v1/documents/{docId}");
+        analyses.ingest(run, codec.read(batch("SHOP", shop), LogBatch.class));
+        analyses.finish(run, new FinishSpec(3, 1, Instant.now().plusSeconds(30)));
+
+        await().atMost(Duration.ofSeconds(10)).untilAsserted(() ->
+                assertThat(analyses.get(run).getState()).isEqualTo(AnalysisStatus.StateEnum.COMPLETED));
+        assertThat(analyses.incidents(run, 100, 0).getItems()).singleElement().satisfies(incident -> {
+            assertThat(incident.getDescription()).contains("BOLA-01", "/api/v1/documents/{id}");
+            assertThat(incident.getRequestIds()).containsExactly(new UUID(0, 1), new UUID(0, 2), new UUID(0, 3));
+        });
+    }
+
+    @Test
     void gatewayDenialsKeepTheirFirstDetectionWhileShopConfirmsOneUser() {
         UUID run = UUID.randomUUID();
         analyses.prepare(run);
@@ -90,7 +110,7 @@ class BolaDetectionIntegrationTest extends AbstractDetectorDatabaseTest {
             assertThat(analyses.incidents(run, 100, 0).getItems()).hasSize(i < 2 ? 0 : 1);
         }
         var preview = analyses.incidents(run, 100, 0).getItems().getFirst();
-        assertThat(preview.getDescription()).contains("BO-01");
+        assertThat(preview.getDescription()).contains("BOLA-02");
         assertThat(preview.getRequestIds()).containsExactly(new UUID(0, 1), new UUID(0, 2), new UUID(0, 3));
 
         analyses.finish(run, new FinishSpec(5, 5, Instant.now().plusSeconds(30)));
@@ -105,7 +125,7 @@ class BolaDetectionIntegrationTest extends AbstractDetectorDatabaseTest {
         assertThat(incidents).hasSize(2).contains(preview);
         assertThat(incidents).allMatch(incident -> incident.getFamily() == Incident.FamilyEnum.BOLA);
         assertThat(incidents).anySatisfy(incident -> {
-            assertThat(incident.getDescription()).contains("BO-02");
+            assertThat(incident.getDescription()).contains("BOLA-03");
             assertThat(incident.getRequestIds()).containsExactly(new UUID(0, 5));
         });
     }
