@@ -43,6 +43,7 @@ export function journal({api, notify, signal}, id, query) {
     let allRelated;
     let current;
     let loadedKey = null;
+    let queued = false;
     pages.update(offset, limit, total);
 
     filters.addEventListener("submit", event => {
@@ -70,7 +71,10 @@ export function journal({api, notify, signal}, id, query) {
     });
 
     async function load(passive = false) {
-        if (passive && current) return;
+        if (passive && current) {
+            queued = true;
+            return;
+        }
         current?.abort();
         const local = new AbortController();
         current = local;
@@ -90,6 +94,8 @@ export function journal({api, notify, signal}, id, query) {
             const key = JSON.stringify(page.items);
             if (key !== loadedKey) {
                 const focusedRequest = data.contains(document.activeElement) ? document.activeElement.dataset.copyId : null;
+                const scroller = passive ? data.querySelector(".table-scroll") : null;
+                const scroll = scroller ? {left: scroller.scrollLeft, top: scroller.scrollTop} : null;
                 const built = stepsTable(page.items, (value, identifier) => {
                     const copy = button("Копировать", () => copyId(value, identifier), "copy-button");
                     copy.dataset.copyId = value;
@@ -102,6 +108,13 @@ export function journal({api, notify, signal}, id, query) {
                 if (focusedRequest) {
                     data.querySelector('[data-copy-id="' + CSS.escape(focusedRequest) + '"]')?.focus({preventScroll: true});
                 }
+                if (scroll) {
+                    const next = data.querySelector(".table-scroll");
+                    if (next) {
+                        next.scrollLeft = scroll.left;
+                        next.scrollTop = scroll.top;
+                    }
+                }
                 loadedKey = key;
             }
             alert.replaceChildren();
@@ -112,6 +125,10 @@ export function journal({api, notify, signal}, id, query) {
         } finally {
             if (current === local) current = null;
             if (!requestSignal.aborted) pages.update(offset, limit, total);
+            if (queued && !signal.aborted) {
+                queued = false;
+                void load(true);
+            }
         }
     }
 
