@@ -67,6 +67,43 @@ Gateway и оба Shop пишут отдельный operational-журнал `d
 
 При недоступном каталоге на старте ошибка конфигурации Logback препятствует нормальному запуску. Ошибки записи во время работы диагностирует Logback; подтверждения долговечной записи и отката бизнес-операции нет. Стенд предполагает исправное локальное хранилище. Для расчёта метрик применяется отдельный контракт полноты access-логов.
 
+## Решения Gateway в результате прогона
+
+Для каждого принятого запроса Gateway сохраняет в [результате прогона](../contracts/semantics.md#решения-gateway)
+одну запись. Все шаги проверки доступны в `decisions.jsonl`. Например, если JWT
+прошёл проверку, а размер тела превысил лимит, отчёт содержит только итог блокировки.
+
+```json
+{
+  "requestId": "01234567-89ab-4cde-8fab-0123456789ab",
+  "decision": "BLOCKED",
+  "policyId": "gateway.request-size",
+  "kind": "TECHNICAL",
+  "reason": "REQUEST_LIMIT_EXCEEDED"
+}
+```
+
+Ответ Shop с HTTP 401 даёт `FORWARDED` и `shopStatus=401`. Отказ JWT на Gateway
+с тем же статусом даёт `BLOCKED` и `kind=SECURITY`. Если связи с Shop нет и
+ни одна политика не остановила запрос, Gateway фиксирует `UNKNOWN`.
+Detector по-прежнему получает только HTTP-наблюдения. В `LogBatch` не попадают
+решения политик, итог Gateway, эталон и оценки Control.
+
+Gateway хранит итоги в памяти в порядке завершения запросов. Запросы вне прогона
+остаются только в локальном журнале. В `CLOSED` Control получает неизменяемые страницы
+через `GET /internal/v1/runs/{runId}/decisions?limit=100&offset=0` со служебным токеном
+Gateway. При ошибке доставки логов Gateway отдаёт снимок в `ERROR` после завершения
+принятых запросов. До готовности возвращается 409. Подготовка следующего прогона
+вытесняет предыдущий снимок, после чего чтение старого снимка возвращает 404.
+
+Снимок вмещает до 10 000 уникальных запросов. При превышении лимита или повторе
+`requestId` Gateway возвращает `complete=false` и продолжает доставку access-логов.
+Дублирующийся идентификатор получает один итог `UNKNOWN`. Control проверяет
+`instanceId`, смещения, число записей и их соответствие сохранённым отправкам.
+При `CLOSED` дополнительно проверяется `lastSequence`. При потере страницы
+Control сохраняет уже полученные итоги с `gatewayDecisionsComplete=false`.
+Итоговые сведения читаются из отчёта Control без обращения к Gateway.
+
 ## Операционные логи и маскирование
 
 Каждый Java-сервис пишет stdout только JSON-событиями формата logstash; `trace_id` в MDC равен X-Request-Id. Это вход LGTM и оператора, а не Detector. Пароли, JWT, заголовок Authorization, cookies и тела запросов в логи не пишутся. Сообщения исключений фреймворков, которые могут повторять фрагменты запроса, Shop заменяет типом исключения. Общий `SecretMasker` из `lab-contracts` маскирует оставшиеся шаблоны секретов (Bearer/Basic, JWT, значения ключей password/token/secret/api_key/cookie) во всех строковых полях события. Проверка стенда - `scripts/check-logs.sh`, она входит в CI. Подробности - в README.
@@ -215,9 +252,14 @@ Incident содержит incidentId, detectedAt, requestIds, description и н�
 
 Control отдельно сопоставляет итоговые incidents с attack-specific steps/episodes и независимым эталоном. IncidentAssessment содержит incident, verdict TRUE_POSITIVE/FALSE_POSITIVE/UNASSESSED, matchedEpisodeIds и reason. Блокированная попытка может быть TP. Ошибка или отсутствие family не меняет вердикт обнаружения; ошибку классификации Control поясняет в reason. Подготовительный login и общий IP сами по себе не подтверждают атакующий episode.
 
-FN хранится в detection результата case/episode без искусственного incident. Поле detection выводится из оценок инцидентов и полноты шагов по [общим правилам](../contracts/semantics.md), одинаково у всех cases episode и независимо от effect. Связанный TP не может сочетаться с MISSED. При незавершённом анализе incidents=null и detection=INCONCLUSIVE.
+Пропуск фиксируется как `MISSED` без искусственного инцидента. Control вычисляет
+`detection` по [итоговым инцидентам и полноте наблюдений](../contracts/semantics.md#инциденты-detector-и-оценка-обнаружения)
+один раз для эпизода, независимо от `effect` и решений Gateway. Пока нет всех страниц
+завершённого анализа, `incidents=null` и `detection=INCONCLUSIVE`.
 
-UI: выбор families/seed, создание и запуск trial одной командой, cancel, общий progress и причина неполноты, cases и итоговые incidents с assessment. JSON-отчёт сохраняется на стороне UI. Operator Bearer, escaping, pagination и отсутствие секретов обязательны; Control использует явный Authorization, без cookie-аутентификации. Grafana отражает техническое здоровье; показатели безопасности UI вычисляет из отчёта.
+Control сохраняет JSON-отчёт и выдаёт его через `GET /control/v1/trials/{trialId}/report`.
+UI может экспортировать копию и вычислять показатели по отчёту. Для доступа используется
+явный Operator Bearer без cookie-аутентификации. Техническое здоровье отражает Grafana.
 
 <!-- BEGIN LEGACY LAB MODEL -->
 ## Архив: прежняя физическая модель lab

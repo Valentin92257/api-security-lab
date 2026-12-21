@@ -1,20 +1,7 @@
 package lab.control.trial;
 
-import lab.contracts.control.model.CaseResult;
-import lab.contracts.control.model.IncidentAssessment;
-import lab.contracts.detector.model.Incident;
-import lab.control.evaluation.BolaAssessment;
-import lab.control.evaluation.CsAssessment;
-import lab.control.evaluation.FamilyCase;
-import lab.control.runner.BenignSession;
-import lab.control.runner.BenignUserScenario;
-import lab.control.runner.StepOutcome;
-import lab.control.runner.StepResult;
-
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -22,291 +9,133 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 
-/**
- * Расчёт показателей отчёта по завершённому прогону: соответствие запросов и эпизодов,
- * классификация инцидентов, полнота evidence и detection по эпизодам.
- * Формирование DTO ответа выполняет TrialReportMapper.
- */
+import lab.contracts.control.model.CaseResult;
+import lab.control.evaluation.BolaAssessment;
+import lab.control.evaluation.CsAssessment;
+import lab.control.evaluation.DetectionEvaluator.Episode;
+import lab.control.evaluation.FamilyCase;
+import lab.control.runner.BenignSession;
+import lab.control.runner.BenignUserScenario;
+import lab.control.runner.StepResult;
+import lab.control.trial.ReportAssembler.Check;
+
 final class RunAssessment {
     private static final String CS_EPISODE = "cs-01";
 
     private RunAssessment() {
     }
 
-    record AssessedCase(String caseId, String episodeId, String family, boolean attack,
-                        CaseResult.EffectEnum effect, Set<UUID> requestIds, String reason,
-                        CaseResult.DetectionEnum detection) {
-        AssessedCase {
-            requestIds = Collections.unmodifiableSet(new LinkedHashSet<>(requestIds));
-        }
-    }
-
-    record AssessedIncident(Incident incident, IncidentAssessment.VerdictEnum verdict,
-                            Set<String> matchedEpisodeIds, String reason) {
-        AssessedIncident {
-            matchedEpisodeIds = Collections.unmodifiableSet(new LinkedHashSet<>(matchedEpisodeIds));
-        }
-    }
-
-    record Result(List<AssessedCase> cases, List<AssessedIncident> incidents) {
-        Result {
-            cases = List.copyOf(cases);
-            incidents = incidents == null ? null : List.copyOf(incidents);
-        }
-    }
-
-    static Result assess(TrialExecution.FinishedRun result, List<String> families) {
-        List<BenignEpisode> plannedBenign = benignEpisodes(result.sessions(), families);
-        EpisodeIndex index = index(result, plannedBenign);
-        EpisodeDetections detections = new EpisodeDetections(
-                incompleteEpisodes(result, plannedBenign, index), result.incidents() != null);
-
-        List<AssessedIncident> incidents = null;
-        if (result.incidents() != null) {
-            incidents = new ArrayList<>(result.incidents().size());
-            for (Incident incident : result.incidents()) {
-                incidents.add(classify(incident, index, detections));
-            }
-        }
-
-        List<AssessedCase> cases = new ArrayList<>();
-        cases.addAll(benignCases(plannedBenign, detections));
-        cases.addAll(bolaCases(result.bola(), detections));
-        cases.addAll(csCases(result, detections));
-        cases.addAll(familyCases(result.familyCases(), detections));
-        return new Result(cases, incidents);
-    }
-
-    private record EpisodeIndex(Map<UUID, String> benignEpisodes, Map<UUID, String> attackEpisodes,
-                                Map<String, String> attackFamilies) {
-    }
-
-    private record BenignEpisode(String episodeId, String family, BenignUserScenario.SessionEvidence session) {
-    }
-
-    private static EpisodeIndex index(TrialExecution.FinishedRun result, List<BenignEpisode> plannedBenign) {
-        Map<UUID, String> benignEpisodes = new HashMap<>();
-        for (BenignEpisode benign : plannedBenign) {
-            for (StepResult step : benign.session().steps()) {
-                benignEpisodes.put(step.requestId(), benign.episodeId());
-            }
-        }
-        Map<UUID, String> attackEpisodes = new LinkedHashMap<>();
-        Map<String, String> attackFamilies = new HashMap<>();
-        for (BolaAssessment assessment : result.bola()) {
-            if (assessment.requestId() == null) {
-                continue;
-            }
-            if (isBolaAttack(assessment)) {
-                attackEpisodes.put(assessment.requestId(), bolaCaseId(assessment));
-                attackFamilies.put(bolaCaseId(assessment), "BOLA");
-            } else {
-                benignEpisodes.put(assessment.requestId(), bolaCaseId(assessment));
-            }
-        }
-        for (var attempt : result.attacks().cs().attempts()) {
-            attackFamilies.put(CS_EPISODE, "CREDENTIAL_STUFFING");
-            attackEpisodes.putIfAbsent(attempt.loginRequestId(), CS_EPISODE);
-            if (attempt.profileRequestId() != null) {
-                attackEpisodes.put(attempt.profileRequestId(), CS_EPISODE);
-            }
-        }
-        // Проверки новых семейств: атакующие шаги подтверждают detection эпизода,
-        // контрольные шаги расцениваются как обычные (false positive) запросы.
-        // Подготовительные login/cart-шаги не входят в requestIds проверок
-        // и не подтверждают обнаружение атаки.
-        for (FamilyCase assessment : result.familyCases()) {
-            if (assessment.attack()) {
-                attackFamilies.put(assessment.episodeId(), assessment.family());
-            }
-            for (UUID requestId : assessment.requestIds()) {
-                if (assessment.attack()) {
-                    attackEpisodes.putIfAbsent(requestId, assessment.episodeId());
-                } else {
-                    benignEpisodes.putIfAbsent(requestId, assessment.episodeId());
-                }
-            }
-        }
-        return new EpisodeIndex(benignEpisodes, attackEpisodes, attackFamilies);
-    }
-
-    private static AssessedIncident classify(Incident incident, EpisodeIndex index,
-                                              EpisodeDetections detections) {
-        Set<String> benign = episodeIds(index.benignEpisodes(), incident.getRequestIds());
-        Set<String> attacks = episodeIds(index.attackEpisodes(), incident.getRequestIds());
-        if (!attacks.isEmpty()) {
-            detections.confirmAttack(attacks, benign);
-            Set<String> matched = new LinkedHashSet<>(attacks);
-            matched.addAll(benign);
-            return new AssessedIncident(incident, IncidentAssessment.VerdictEnum.TRUE_POSITIVE, matched,
-                    attackIncidentReason(incident, attacks, index.attackFamilies()));
-        }
-        if (incident.getRequestIds().stream().allMatch(index.benignEpisodes()::containsKey)) {
-            detections.confirmBenign(benign);
-            return new AssessedIncident(incident, IncidentAssessment.VerdictEnum.FALSE_POSITIVE, benign,
-                    "Инцидент связан с обычной сессией");
-        }
-        detections.markUncertain(benign, attacks);
-        Set<String> matched = new LinkedHashSet<>(benign);
-        matched.addAll(attacks);
-        return new AssessedIncident(incident, IncidentAssessment.VerdictEnum.UNASSESSED, matched,
-                "Часть запросов инцидента отсутствует в результатах прогона");
-    }
-
-    private static List<AssessedCase> benignCases(List<BenignEpisode> plannedBenign,
-                                                  EpisodeDetections detections) {
-        List<AssessedCase> cases = new ArrayList<>(plannedBenign.size());
-        for (BenignEpisode benign : plannedBenign) {
+    static List<Check> checks(TrialExecution.FinishedRun result, List<String> families) {
+        List<Check> checks = new ArrayList<>();
+        for (BenignEpisode benign : benignEpisodes(result.sessions(), families)) {
             var session = benign.session();
-            Set<UUID> requests = session.steps().stream().map(StepResult::requestId)
+            int plannedSteps = session.rateLimited() ? session.steps().size() : session.plannedSteps();
+            var episode = new Episode(benign.episodeId(), CaseResult.FamilyEnum.valueOf(benign.family()),
+                    CaseResult.LabelEnum.BENIGN, plannedSteps, session.steps());
+            var requests = session.steps().stream().map(StepResult::requestId)
                     .collect(Collectors.toCollection(LinkedHashSet::new));
             boolean complete = session.isSuccessful();
-            cases.add(new AssessedCase(benign.episodeId(), benign.episodeId(), benign.family(), false,
+            checks.add(new Check(episode.id(), episode, requests,
                     complete ? CaseResult.EffectEnum.EFFECT_NOT_OBSERVED : CaseResult.EffectEnum.INCONCLUSIVE,
-                    requests, benignReason(session, complete), detections.of(false, benign.episodeId())));
+                    benignReason(session, complete)));
         }
-        return cases;
-    }
 
-    private static List<AssessedCase> bolaCases(List<BolaAssessment> assessments,
-                                                EpisodeDetections detections) {
-        List<AssessedCase> cases = new ArrayList<>(assessments.size());
-        for (BolaAssessment assessment : assessments) {
-            boolean attack = isBolaAttack(assessment);
-            String caseId = bolaCaseId(assessment);
-            Set<UUID> requests = assessment.requestId() == null
-                    ? Set.of() : Set.of(assessment.requestId());
-            cases.add(new AssessedCase(caseId, caseId, "BOLA", attack,
-                    CaseResult.EffectEnum.valueOf(assessment.effect().name()), requests, assessment.reason(),
-                    detections.of(attack, caseId)));
-        }
-        return cases;
-    }
-
-    private static List<AssessedCase> csCases(TrialExecution.FinishedRun result,
-                                              EpisodeDetections detections) {
-        Map<Long, CsAssessment> assessedByVictim = new LinkedHashMap<>();
-        for (CsAssessment assessment : result.cs()) {
-            assessedByVictim.putIfAbsent(assessment.victimId(), assessment);
-        }
-        List<AssessedCase> cases = new ArrayList<>(result.attacks().cs().plannedVictims().size());
-        Set<Long> plannedVictims = new LinkedHashSet<>(result.attacks().cs().plannedVictims());
-        for (long victimId : plannedVictims) {
-            cases.add(csCase(victimId, assessedByVictim.remove(victimId), detections));
-        }
-        for (CsAssessment assessment : assessedByVictim.values()) {
-            cases.add(csCase(assessment.victimId(), assessment, detections));
-        }
-        return cases;
-    }
-
-    private static List<AssessedCase> familyCases(List<FamilyCase> assessments,
-                                                 EpisodeDetections detections) {
-        List<AssessedCase> cases = new ArrayList<>(assessments.size());
-        for (FamilyCase assessment : assessments) {
-            cases.add(new AssessedCase(assessment.caseId(), assessment.episodeId(), assessment.family(),
-                    assessment.attack(), CaseResult.EffectEnum.valueOf(assessment.effect().name()),
-                    new LinkedHashSet<>(assessment.requestIds()), assessment.reason(),
-                    detections.of(assessment.attack(), assessment.episodeId())));
-        }
-        return cases;
-    }
-
-    private static AssessedCase csCase(long victimId, CsAssessment assessment, EpisodeDetections detections) {
-        Set<UUID> requests = new LinkedHashSet<>();
-        CaseResult.EffectEnum effect;
-        String reason;
-        if (assessment == null) {
-            effect = CaseResult.EffectEnum.INCONCLUSIVE;
-            reason = "Проверка доступа к профилю жертвы " + victimId + " не выполнена";
-        } else {
-            requests.add(assessment.loginRequestId());
-            if (assessment.profileRequestId() != null) {
-                requests.add(assessment.profileRequestId());
-            }
-            effect = CaseResult.EffectEnum.valueOf(assessment.effect().name());
-            reason = assessment.reason();
-        }
-        return new AssessedCase(csCaseId(victimId), CS_EPISODE, "CREDENTIAL_STUFFING",
-                true, effect, requests, reason, detections.of(true, CS_EPISODE));
-    }
-
-    /**
-     * Эпизод неопределён, если хотя бы один его ожидаемый шаг не получил RESPONSE:
-     * тогда нет оснований ни для MISSED, ни для CLEAN.
-     */
-    private static Set<String> incompleteEpisodes(TrialExecution.FinishedRun result,
-                                                  List<BenignEpisode> plannedBenign,
-                                                  EpisodeIndex index) {
-        Set<String> incomplete = new HashSet<>();
-        for (BenignEpisode benign : plannedBenign) {
-            if (!benign.session().hasCompleteResponses()) {
-                incomplete.add(benign.episodeId());
-            }
-        }
-        Map<UUID, StepOutcome> outcomes = new HashMap<>();
-        for (StepResult step : result.steps()) {
-            outcomes.putIfAbsent(step.requestId(), step.outcome());
-        }
-        for (var entry : index.benignEpisodes().entrySet()) {
-            if (outcomes.get(entry.getKey()) != StepOutcome.RESPONSE) {
-                incomplete.add(entry.getValue());
-            }
-        }
-        for (var entry : index.attackEpisodes().entrySet()) {
-            if (outcomes.get(entry.getKey()) != StepOutcome.RESPONSE) {
-                incomplete.add(entry.getValue());
-            }
-        }
+        Map<UUID, StepResult> saved = result.steps().stream().collect(Collectors.toMap(
+                StepResult::requestId, Function.identity(), (first, duplicate) -> first));
         for (BolaAssessment assessment : result.bola()) {
-            if (assessment.requestId() == null) {
-                incomplete.add(bolaCaseId(assessment));
-            }
+            UUID request = assessment.requestId();
+            StepResult step = request == null ? null : saved.get(request);
+            var label = assessment.kind() == BolaAssessment.CaseKind.VICTIM_ORDER
+                    ? CaseResult.LabelEnum.ATTACK : CaseResult.LabelEnum.BENIGN;
+            var episode = new Episode(bolaCaseId(assessment), CaseResult.FamilyEnum.BOLA, label, 1,
+                    step == null ? List.of() : List.of(step));
+            checks.add(new Check(episode.id(), episode, request == null ? Set.of() : Set.of(request),
+                    CaseResult.EffectEnum.valueOf(assessment.effect().name()), assessment.reason()));
         }
-        for (var attempt : result.attacks().cs().attempts()) {
-            if (attempt.loginStatus() != null && attempt.loginStatus() == 200
-                    && attempt.profileRequestId() == null) {
-                incomplete.add(CS_EPISODE);
-            }
-        }
-        Set<Long> assessedVictims = result.cs().stream().map(CsAssessment::victimId)
-                .collect(Collectors.toSet());
-        if (!assessedVictims.containsAll(result.attacks().cs().plannedVictims())) {
-            incomplete.add(CS_EPISODE);
-        }
-        if (result.attacks().cs().attempts().size() != result.attacks().cs().plannedAttempts()) {
-            incomplete.add(CS_EPISODE);
-        }
-        for (FamilyCase assessment : result.familyCases()) {
-            if (assessment.effect() == FamilyCase.Effect.INCONCLUSIVE
-                    && assessment.requestIds().isEmpty()) {
-                incomplete.add(assessment.episodeId());
-            }
-        }
-        return incomplete;
+        addCredentialStuffingChecks(checks, result, saved);
+        addFamilyChecks(checks, result.familyCases(), saved);
+        return checks;
     }
 
-    private static String attackIncidentReason(Incident incident, Set<String> episodes,
-                                               Map<String, String> families) {
-        String reason = "Инцидент связан с атакующим эпизодом";
-        Set<String> expected = episodes.stream().map(families::get)
-                .collect(Collectors.toCollection(LinkedHashSet::new));
-        if (incident.getFamily() != null && !expected.equals(Set.of(incident.getFamily().name()))) {
-            reason += ". Ошибка классификации: Detector указал " + incident.getFamily().name()
-                    + ", подтверждены " + String.join(", ", expected);
+    private static void addFamilyChecks(List<Check> checks, List<FamilyCase> cases, Map<UUID, StepResult> saved) {
+        // Detection covers the whole episode. Each check retains its own requests for Gateway decisions.
+        Map<String, List<FamilyCase>> groups = cases.stream().collect(Collectors.groupingBy(FamilyCase::episodeId));
+        Map<String, Episode> episodes = new HashMap<>();
+        for (FamilyCase item : cases) {
+            Episode episode = episodes.computeIfAbsent(item.episodeId(), id -> familyEpisode(groups.get(id), saved));
+            checks.add(new Check(item.caseId(), episode, new LinkedHashSet<>(item.requestIds()),
+                    CaseResult.EffectEnum.valueOf(item.effect().name()), item.reason()));
         }
-        return reason;
     }
 
-    private static Set<String> episodeIds(Map<UUID, String> episodes, Set<UUID> requestIds) {
-        return requestIds.stream().map(episodes::get).filter(Objects::nonNull)
-                .collect(Collectors.toCollection(LinkedHashSet::new));
+    private static Episode familyEpisode(List<FamilyCase> cases, Map<UUID, StepResult> saved) {
+        FamilyCase first = cases.getFirst();
+        Set<UUID> requests = new LinkedHashSet<>();
+        boolean complete = true;
+        for (FamilyCase item : cases) {
+            if (!item.family().equals(first.family()) || item.attack() != first.attack()) {
+                throw new ReportIntegrity.InvalidEpisode(first.episodeId());
+            }
+            requests.addAll(item.requestIds());
+            if (item.effect() == FamilyCase.Effect.INCONCLUSIVE && item.requestIds().isEmpty()) {
+                complete = false;
+            }
+        }
+        List<StepResult> steps = requests.stream().map(saved::get).filter(Objects::nonNull).toList();
+        return new Episode(first.episodeId(), CaseResult.FamilyEnum.valueOf(first.family()),
+                first.attack() ? CaseResult.LabelEnum.ATTACK : CaseResult.LabelEnum.BENIGN,
+                complete ? requests.size() : 0, steps);
     }
 
-    private static boolean isBolaAttack(BolaAssessment assessment) {
-        return assessment.kind() == BolaAssessment.CaseKind.VICTIM_ORDER;
+    private static void addCredentialStuffingChecks(List<Check> checks, TrialExecution.FinishedRun result,
+                                                    Map<UUID, StepResult> saved) {
+        var campaign = result.attacks().cs();
+        Map<Long, CsAssessment> assessed = new LinkedHashMap<>();
+        for (CsAssessment assessment : result.cs()) {
+            assessed.putIfAbsent(assessment.victimId(), assessment);
+        }
+        Set<Long> victims = new LinkedHashSet<>(campaign.plannedVictims());
+        victims.addAll(assessed.keySet());
+        if (victims.isEmpty()) {
+            return;
+        }
+
+        Set<UUID> requests = new LinkedHashSet<>();
+        boolean complete = campaign.attempts().size() == campaign.plannedAttempts()
+                && assessed.keySet().containsAll(campaign.plannedVictims());
+        for (var attempt : campaign.attempts()) {
+            requests.add(attempt.loginRequestId());
+            if (attempt.profileRequestId() != null) {
+                requests.add(attempt.profileRequestId());
+            } else if (Objects.equals(attempt.loginStatus(), 200)) {
+                complete = false;
+            }
+        }
+        List<StepResult> steps = requests.stream().map(saved::get).filter(Objects::nonNull).toList();
+        // Zero prevents a partial campaign from being classified as fully observed.
+        var episode = new Episode(CS_EPISODE, CaseResult.FamilyEnum.CREDENTIAL_STUFFING,
+                CaseResult.LabelEnum.ATTACK, complete ? requests.size() : 0, steps);
+        for (long victimId : victims) {
+            checks.add(csCase(victimId, assessed.get(victimId), episode));
+        }
+    }
+
+    private static Check csCase(long victimId, CsAssessment assessment, Episode episode) {
+        String id = csCaseId(victimId);
+        if (assessment == null) {
+            return new Check(id, episode, Set.of(), CaseResult.EffectEnum.INCONCLUSIVE,
+                    "Проверка доступа к профилю жертвы " + victimId + " не выполнена");
+        }
+        Set<UUID> requests = new LinkedHashSet<>();
+        requests.add(assessment.loginRequestId());
+        if (assessment.profileRequestId() != null) {
+            requests.add(assessment.profileRequestId());
+        }
+        return new Check(id, episode, requests, CaseResult.EffectEnum.valueOf(assessment.effect().name()),
+                assessment.reason());
     }
 
     private static String bolaCaseId(BolaAssessment assessment) {
@@ -322,7 +151,7 @@ final class RunAssessment {
     }
 
     private static List<BenignEpisode> benignEpisodes(List<BenignUserScenario.SessionEvidence> sessions,
-                                                       List<String> families) {
+                                                      List<String> families) {
         if (sessions.isEmpty()) {
             return List.of();
         }
@@ -362,5 +191,8 @@ final class RunAssessment {
         return session.rateLimited()
                 ? "Обычная сессия завершилась (вход ограничен защитой с кодом 429)"
                 : "Обычная сессия завершилась";
+    }
+
+    private record BenignEpisode(String episodeId, String family, BenignUserScenario.SessionEvidence session) {
     }
 }

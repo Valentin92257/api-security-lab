@@ -12,6 +12,7 @@ import lab.control.evaluation.BolaEvaluator;
 import lab.control.evaluation.BusinessLogicEvaluator;
 import lab.control.evaluation.CredentialStuffingEvaluator;
 import lab.control.evaluation.CsAssessment;
+import lab.control.evaluation.DetectionEvaluator.Analysis;
 import lab.control.evaluation.FamilyCase;
 import lab.control.evaluation.InjectionEvaluator;
 import lab.control.evaluation.ReplayEvaluator;
@@ -229,7 +230,7 @@ public class TrialExecution {
         }
         var closeDeadline = Instant.now().plus(FINALIZATION_TIMEOUT);
         boolean cleanupSafe = runnerStopped;
-        List<Incident> incidents = null;
+        Analysis analysis = null;
         Integer gatewaySequence = null;
         Integer shopSequence = null;
         try {
@@ -251,9 +252,29 @@ public class TrialExecution {
         }
 
         List<StepResult> saved = steps.findByRun(trial.id(), runId, gatewayTarget);
+        var decisions = gateway.instanceId != null
+                ? GatewayDecisionMapper.collect(endpoints, runId, gateway.instanceId, gatewaySequence, saved,
+                        Instant.now().plus(FINALIZATION_TIMEOUT))
+                : GatewayDecisionMapper.Snapshot.unavailable("Gateway не подтвердил закрытие прогона");
+        if (!runnerStopped && decisions.complete()) {
+            decisions = new GatewayDecisionMapper.Snapshot(decisions.byRequest(),
+                    "Исполнитель не подтвердил завершение прогона");
+        }
+        if (!decisions.complete() && gateway.instanceId != null) {
+            state = TrialState.INCONCLUSIVE;
+            if (error == null) {
+                error = decisions.error();
+            }
+        }
         if (detectorInstance != null && gatewaySequence != null && shopSequence != null) {
             try {
-                incidents = finishAnalysis(runId, detectorInstance, gatewaySequence, shopSequence, saved);
+                analysis = finishAnalysis(runId, detectorInstance, gatewaySequence, shopSequence);
+                if (!analysis.coversResponses(saved)) {
+                    state = TrialState.INCONCLUSIVE;
+                    if (error == null) {
+                        error = "В Detector отсутствуют записи о завершённых HTTP-запросах";
+                    }
+                }
             } catch (TrialEndpoints.CallFailed | RunFailed failure) {
                 state = TrialState.INCONCLUSIVE;
                 if (error == null) {
@@ -303,7 +324,7 @@ public class TrialExecution {
                 error = error == null ? "Не удалось оценить кейсы attack-семейств" : error;
             }
         }
-        return new FinishedRun(runId, target, state, evidence.get(), incidents, error, saved.size(), cleanupSafe,
+        return new FinishedRun(runId, target, state, evidence.get(), decisions, analysis, error, saved.size(), cleanupSafe,
                 bola, cs, saved, attackEvidence.get(), cases);
     }
 
@@ -411,8 +432,7 @@ public class TrialExecution {
     private record FamilyAssessment(List<FamilyCase> cases, List<String> failed) {
     }
 
-    private List<Incident> finishAnalysis(UUID runId, UUID instanceId, int gatewaySequence, int shopSequence,
-                                          List<StepResult> saved) {
+    private Analysis finishAnalysis(UUID runId, UUID instanceId, int gatewaySequence, int shopSequence) {
         Instant deadline = Instant.now().plus(FINALIZATION_TIMEOUT);
         AnalysisStatus status = endpoints.finishAnalysis(runId,
                 new FinishAnalysisRequest(gatewaySequence, shopSequence, utc(deadline)));
@@ -431,28 +451,36 @@ public class TrialExecution {
         }
 
         Set<UUID> observed = status.getObservedRequestIds();
-        if (observed == null || saved.stream().filter(step -> step.status() != null)
-                .anyMatch(step -> !observed.contains(step.requestId()))) {
-            throw new RunFailed("В Detector отсутствуют записи о завершённых HTTP-запросах");
+        if (observed == null) {
+            throw new RunFailed("Detector не вернул идентификаторы запросов");
         }
 
         List<Incident> incidents = new ArrayList<>();
-        long total;
+        Set<UUID> incidentIds = new HashSet<>();
+        long total = -1;
         do {
             if (!Instant.now().isBefore(deadline)) {
                 throw new RunFailed("Истёк срок чтения итоговых инцидентов");
             }
             var page = endpoints.incidents(runId, incidents.size());
-            total = page.getTotal();
-            if (total > 10000 || (page.getItems().isEmpty() && total > incidents.size())) {
+            if (total < 0) {
+                total = page.getTotal();
+            }
+            if (total > 10000 || total != page.getTotal() || incidents.size() + page.getItems().size() > total
+                    || (page.getItems().isEmpty() && total > incidents.size())) {
                 throw new RunFailed("Некорректная страница итоговых инцидентов");
             }
-            incidents.addAll(page.getItems());
+            for (Incident incident : page.getItems()) {
+                if (!incidentIds.add(incident.getIncidentId())) {
+                    throw new RunFailed("Detector вернул повторяющийся инцидент");
+                }
+                incidents.add(incident);
+            }
         } while (incidents.size() < total);
         if (!instanceId.equals(endpoints.analysisStatus(runId).getInstanceId())) {
             throw new RunFailed("Detector перезапустился при чтении итоговых инцидентов");
         }
-        return List.copyOf(incidents);
+        return new Analysis(incidents, observed);
     }
 
     private void checkCancellation(UUID trialId) {
@@ -524,37 +552,52 @@ public class TrialExecution {
             if (!attempted) {
                 return 0;
             }
-            RuntimeStatus status = endpoint.closeRun();
-            if (instanceId == null) {
-                instanceId = status.getInstanceId();
-            }
             while (true) {
+                TrialEndpoints.CloseReply close;
+                try {
+                    close = endpoint.closeRun();
+                } catch (TrialEndpoints.CallFailed failure) {
+                    if (!failure.responseTimedOut()) {
+                        throw failure;
+                    }
+                    pause(deadline, failure.getMessage());
+                    continue;
+                }
+                var status = close.status();
+                if (instanceId == null) {
+                    instanceId = status.getInstanceId();
+                }
                 if (!instanceId.equals(status.getInstanceId())) {
                     throw new RunFailed(endpoint.service() + " перезапустился во время прогона");
                 }
                 if (status.getState() == RuntimeStatus.StateEnum.CLOSED) {
                     return status.getLastSequence();
                 }
-                requireState(status, RuntimeStatus.StateEnum.CLOSING);
-                pause(deadline, endpoint.service() + " не подтвердил закрытие прогона");
-                status = endpoint.status();
+                // HTTP 202 can accompany ERROR while admitted requests are still in flight.
+                if (close.completed() || status.getState() != RuntimeStatus.StateEnum.ERROR) {
+                    requireState(status, RuntimeStatus.StateEnum.CLOSING);
+                }
+                pause(deadline, runtimeError(status, endpoint.service() + " не подтвердил закрытие прогона"));
             }
         }
 
         private void requireState(RuntimeStatus status, RuntimeStatus.StateEnum expected) {
             if (!Objects.equals(instanceId, status.getInstanceId()) || status.getState() != expected) {
-                String message = endpoint.service() + " не подтвердил состояние " + expected;
-                if (status.getState() == RuntimeStatus.StateEnum.ERROR && status.getError() != null) {
-                    message += ", ERROR: " + status.getError();
-                }
-                throw new RunFailed(message.length() <= 500 ? message : message.substring(0, 500));
+                throw new RunFailed(runtimeError(status, endpoint.service() + " не подтвердил состояние " + expected));
             }
+        }
+
+        private String runtimeError(RuntimeStatus status, String message) {
+            if (status.getState() == RuntimeStatus.StateEnum.ERROR && status.getError() != null) {
+                message += ", ERROR: " + status.getError();
+            }
+            return message.length() <= 500 ? message : message.substring(0, 500);
         }
     }
 
     record FinishedRun(UUID id, ShopTarget target, TrialState state,
-                       List<BenignUserScenario.SessionEvidence> sessions, List<Incident> incidents,
-                       String error, int finished, boolean cleanupSafe,
+                       List<BenignUserScenario.SessionEvidence> sessions, GatewayDecisionMapper.Snapshot decisions,
+                       Analysis analysis, String error, int finished, boolean cleanupSafe,
                        List<BolaAssessment> bola, List<CsAssessment> cs,
                        List<StepResult> steps, AttackScenarios.AttackRun attacks,
                        List<FamilyCase> familyCases) {

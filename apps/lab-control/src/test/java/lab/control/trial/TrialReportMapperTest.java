@@ -5,8 +5,10 @@ import lab.contracts.control.model.IncidentAssessment;
 import lab.contracts.control.model.RunReport;
 import lab.contracts.control.model.TrialReport;
 import lab.contracts.detector.model.Incident;
+import lab.contracts.runtime.model.GatewayDecision;
 import lab.control.evaluation.BolaAssessment;
 import lab.control.evaluation.CsAssessment;
+import lab.control.evaluation.DetectionEvaluator.Analysis;
 import lab.control.evaluation.FamilyCase;
 import lab.control.fixture.ShopTarget;
 import lab.control.runner.*;
@@ -18,11 +20,14 @@ import org.junit.jupiter.params.provider.EnumSource;
 
 import java.time.OffsetDateTime;
 import java.util.*;
+import java.util.stream.Collectors;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.tuple;
 
 class TrialReportMapperTest {
+    private static final GatewayDecisionMapper.Snapshot NO_DECISIONS =
+            GatewayDecisionMapper.Snapshot.unavailable("Unavailable");
     private static final OffsetDateTime NOW = OffsetDateTime.parse("2026-12-14T12:00:00Z");
 
     private final UUID trialId = UUID.randomUUID();
@@ -220,7 +225,7 @@ class TrialReportMapperTest {
     }
 
     @Test
-    void keepsConfirmedDetectionWhenAnIncidentAlsoContainsAnUnknownRequest() {
+    void leavesPartlyMatchedAttackIncidentUnassessed() {
         UUID okLogin = UUID.randomUUID();
         UUID okProfile = UUID.randomUUID();
         List<StepResult> steps = List.of(
@@ -233,9 +238,9 @@ class TrialReportMapperTest {
                 attempts, assessments, steps, List.of(incident(okLogin, UUID.randomUUID())));
 
         assertThat(report.getCases()).singleElement().satisfies(caseResult ->
-                assertThat(caseResult.getDetection()).isEqualTo(CaseResult.DetectionEnum.DETECTED));
+                assertThat(caseResult.getDetection()).isEqualTo(CaseResult.DetectionEnum.INCONCLUSIVE));
         assertThat(report.getIncidents()).singleElement().satisfies(incident -> {
-            assertThat(incident.getVerdict()).isEqualTo(IncidentAssessment.VerdictEnum.TRUE_POSITIVE);
+            assertThat(incident.getVerdict()).isEqualTo(IncidentAssessment.VerdictEnum.UNASSESSED);
             assertThat(incident.getMatchedEpisodeIds()).containsExactly("cs-01");
         });
     }
@@ -471,8 +476,8 @@ class TrialReportMapperTest {
     }
 
     @ParameterizedTest
-    @EnumSource(ShopTarget.class)
-    void doesNotMarkAnUnfinishedCampaignAsMissedAfterAllVictimsWereAssessed(ShopTarget target) {
+    @CsvSource({"VULNERABLE,200", "PROTECTED,200", "VULNERABLE,3", "PROTECTED,3"})
+    void doesNotMarkCampaignAsMissedWhenAttemptCountDiffersFromPlan(ShopTarget target, int plannedAttempts) {
         List<StepResult> steps = new ArrayList<>();
         List<AttemptEvidence> attempts = new ArrayList<>();
         List<CsAssessment> assessed = new ArrayList<>();
@@ -487,9 +492,14 @@ class TrialReportMapperTest {
             attempts.add(new AttemptEvidence(victim, login, 200, profile, 200, victim));
             assessed.add(observed(victim, login, profile));
         }
+        if (plannedAttempts == victims.size()) {
+            attempts.add(new AttemptEvidence(104L, UUID.randomUUID(), null, null, null, null));
+        }
         var finished = new TrialExecution.FinishedRun(runId, target, TrialState.CANCELLED,
-                List.of(), List.of(), null, steps.size(), true, List.of(), assessed, steps,
-                attackRun(new AttackScenarios.CredentialStuffingRun(attempts, attempts, victims, 200)),
+                List.of(), NO_DECISIONS, analysis(List.of(), steps),
+                null, steps.size(), true, List.of(), assessed, steps,
+                attackRun(new AttackScenarios.CredentialStuffingRun(attempts, attempts.subList(0, victims.size()),
+                        victims, plannedAttempts)),
                 List.of());
 
         RunReport report = trialReport(List.of("CREDENTIAL_STUFFING"), finished).getRuns().getFirst();
@@ -550,6 +560,38 @@ class TrialReportMapperTest {
                                 CaseResult.EffectEnum.EFFECT_OBSERVED, Set.of(attack)),
                         tuple(CaseResult.LabelEnum.BENIGN, "replay-01-control", controlDetection,
                                 CaseResult.EffectEnum.EFFECT_NOT_OBSERVED, Set.of(control)));
+    }
+
+    @Test
+    void sharesDetectionAcrossFamilyCasesButKeepsEachGatewayDecision() {
+        UUID first = UUID.randomUUID();
+        UUID second = UUID.randomUUID();
+        List<StepResult> steps = List.of(step(first, "GET", "/api/v1/products", 200),
+                step(second, "GET", "/api/v1/products", 403));
+        var decisions = new GatewayDecisionMapper.Snapshot(Map.of(
+                first, new GatewayDecision(first, GatewayDecision.DecisionEnum.FORWARDED).shopStatus(200),
+                second, new GatewayDecision(second, GatewayDecision.DecisionEnum.BLOCKED)
+                        .policyId("gateway.test").kind(GatewayDecision.KindEnum.SECURITY).reason("DENIED")), null);
+        var cases = List.of(
+                new FamilyCase("first", "injection-01", "INJECTION", true,
+                        FamilyCase.Effect.EFFECT_OBSERVED, List.of(first), "Observed"),
+                new FamilyCase("second", "injection-01", "INJECTION", true,
+                        FamilyCase.Effect.EFFECT_NOT_OBSERVED, List.of(second), "Blocked"));
+        var finished = new TrialExecution.FinishedRun(runId, ShopTarget.VULNERABLE, TrialState.COMPLETED,
+                List.of(), decisions, analysis(List.of(incident(second)), steps), null, steps.size(), true,
+                List.of(), List.of(), steps, AttackScenarios.planned(
+                        new AttackScenarios.Plan(null, null, List.of(), null, null, null, 0)), cases);
+
+        RunReport run = trialReport(List.of("INJECTION"), finished).getRuns().getFirst();
+
+        assertThat(run.getState()).isEqualTo(RunReport.StateEnum.COMPLETED);
+        assertThat(run.getGatewayDecisionsComplete()).isTrue();
+        assertThat(run.getGatewayDecisions()).containsExactlyElementsOf(decisions.items());
+        assertThat(run.getCases()).extracting(CaseResult::getCaseId, CaseResult::getDetection,
+                        CaseResult::getGatewayDecision)
+                .containsExactly(
+                        tuple("first", CaseResult.DetectionEnum.DETECTED, CaseResult.GatewayDecisionEnum.FORWARDED),
+                        tuple("second", CaseResult.DetectionEnum.DETECTED, CaseResult.GatewayDecisionEnum.BLOCKED));
     }
 
     @Test
@@ -656,20 +698,23 @@ class TrialReportMapperTest {
 
     @Test
     void reportIntegrityRejectsVerdictsThatContradictEpisodeLabels() {
-        var benignCase = new RunAssessment.AssessedCase("rp-benign", "ep-ben", "REPLAY", false,
-                CaseResult.EffectEnum.EFFECT_NOT_OBSERVED, Set.of(), "r", CaseResult.DetectionEnum.CLEAN);
-        var attackCase = new RunAssessment.AssessedCase("rp-attack", "ep-attack", "REPLAY", true,
-                CaseResult.EffectEnum.EFFECT_OBSERVED, Set.of(), "r", CaseResult.DetectionEnum.DETECTED);
-        var truePositiveWithoutAttack = new RunAssessment.AssessedIncident(incident(),
+        var benignCase = new CaseResult("rp-benign", "ep-ben", CaseResult.FamilyEnum.REPLAY, CaseResult.LabelEnum.BENIGN,
+                CaseResult.EffectEnum.EFFECT_NOT_OBSERVED, Set.of(), "r", CaseResult.GatewayDecisionEnum.UNKNOWN,
+                CaseResult.DetectionEnum.CLEAN);
+        var attackCase = new CaseResult("rp-attack", "ep-attack", CaseResult.FamilyEnum.REPLAY, CaseResult.LabelEnum.ATTACK,
+                CaseResult.EffectEnum.EFFECT_OBSERVED, Set.of(), "r", CaseResult.GatewayDecisionEnum.UNKNOWN,
+                CaseResult.DetectionEnum.DETECTED);
+        var truePositiveWithoutAttack = new IncidentAssessment(incident(),
                 IncidentAssessment.VerdictEnum.TRUE_POSITIVE, Set.of("ep-ben"), "r");
-        var falsePositiveWithAttack = new RunAssessment.AssessedIncident(incident(),
+        var falsePositiveWithAttack = new IncidentAssessment(incident(),
                 IncidentAssessment.VerdictEnum.FALSE_POSITIVE, Set.of("ep-attack"), "r");
-        var matchedUnknownEpisode = new RunAssessment.AssessedIncident(incident(),
+        var matchedUnknownEpisode = new IncidentAssessment(incident(),
                 IncidentAssessment.VerdictEnum.TRUE_POSITIVE, Set.of("ep-attack", "ep-ghost"), "r");
 
         var finished = finishedRun(List.of(), List.of(), List.of(), List.of());
-        var assessed = new RunAssessment.Result(List.of(benignCase, attackCase),
-                List.of(truePositiveWithoutAttack, falsePositiveWithAttack, matchedUnknownEpisode));
+        var assessed = new RunReport(runId, RunReport.ModeEnum.VULNERABLE, RunReport.StateEnum.COMPLETED,
+                List.of(benignCase, attackCase),
+                List.of(truePositiveWithoutAttack, falsePositiveWithAttack, matchedUnknownEpisode), List.of(), true);
 
         assertThat(ReportIntegrity.problems(finished, assessed)).hasSize(3);
     }
@@ -683,7 +728,8 @@ class TrialReportMapperTest {
                 new Incident(incidentId, NOW, new LinkedHashSet<>(List.of(requestId)), "synthetic"),
                 new Incident(incidentId, NOW, new LinkedHashSet<>(List.of(requestId)), "synthetic"));
         var finished = new TrialExecution.FinishedRun(runId, ShopTarget.VULNERABLE, TrialState.INCONCLUSIVE,
-                List.of(session(steps)), incidents, "Не удалось оценить кейсы attack-семейств: REPLAY",
+                List.of(session(steps)), NO_DECISIONS, analysis(incidents, steps),
+                "Не удалось оценить кейсы attack-семейств: REPLAY",
                 steps.size(), true, List.of(), List.of(), steps,
                 attackRun(new AttackScenarios.CredentialStuffingRun(List.of(), List.of(), List.of(), 0)),
                 List.of());
@@ -699,12 +745,14 @@ class TrialReportMapperTest {
     @Test
     void keepsTheOtherRunWhenOneRunReportCannotBeAssembled() {
         var broken = new TrialExecution.FinishedRun(runId, ShopTarget.VULNERABLE, TrialState.COMPLETED,
-                List.of(), List.of(), null, 0, true, List.of(), List.of(), List.of(),
+                List.of(), NO_DECISIONS, analysis(List.of(), List.of()), null, 0, true,
+                List.of(), List.of(), List.of(),
                 attackRun(new AttackScenarios.CredentialStuffingRun(List.of(), List.of(), List.of(), 0)),
                 List.of(new FamilyCase("ij-canary-leak", "injection-01", "UNKNOWN_FAMILY",
                         true, FamilyCase.Effect.INCONCLUSIVE, List.of(), "Проверка не выполнена")));
         var healthy = new TrialExecution.FinishedRun(UUID.randomUUID(), ShopTarget.PROTECTED,
-                TrialState.COMPLETED, List.of(), List.of(), null, 0, true, List.of(), List.of(), List.of(),
+                TrialState.COMPLETED, List.of(), NO_DECISIONS, analysis(List.of(), List.of()), null, 0, true,
+                List.of(), List.of(), List.of(),
                 attackRun(new AttackScenarios.CredentialStuffingRun(List.of(), List.of(), List.of(), 0)),
                 List.of());
         var trial = new TrialSnapshot(trialId, List.of("INJECTION"), 42, null, "RUNNING", NOW, 0, 0, true, null);
@@ -766,7 +814,7 @@ class TrialReportMapperTest {
                                                    List<StepResult> steps, List<Incident> runIncidents,
                                                    List<FamilyCase> familyCases) {
         return new TrialExecution.FinishedRun(runId, ShopTarget.VULNERABLE, TrialState.COMPLETED,
-                sessions, runIncidents, null, steps.size(), true, List.of(), List.of(), steps,
+                sessions, NO_DECISIONS, analysis(runIncidents, steps), null, steps.size(), true, List.of(), List.of(), steps,
                 attackRun(new AttackScenarios.CredentialStuffingRun(List.of(), List.of(), List.of(), 0)),
                 familyCases);
     }
@@ -794,7 +842,8 @@ class TrialReportMapperTest {
                              TrialState state,
                              String error) {
         var finished = new TrialExecution.FinishedRun(runId, ShopTarget.VULNERABLE, state,
-                sessions, runIncidents, error, steps.size(), true, bola, assessments, steps,
+                sessions, NO_DECISIONS, analysis(runIncidents, steps),
+                error, steps.size(), true, bola, assessments, steps,
                 attackRun(new AttackScenarios.CredentialStuffingRun(attempts, attempts, plannedVictims, attempts.size())),
                 List.of());
         return trialReport(families, finished).getRuns().getFirst();
@@ -804,6 +853,11 @@ class TrialReportMapperTest {
         return new AttackScenarios.AttackRun(cs, InjectionScenario.planned(null),
                 new ReplayScenario.ReplayRun(List.of()),
                 new BusinessLogicScenario.BlRun(List.of(), List.of()));
+    }
+
+    private Analysis analysis(List<Incident> incidents, List<StepResult> steps) {
+        return incidents == null ? null : new Analysis(incidents, steps.stream()
+                .filter(step -> step.status() != null).map(StepResult::requestId).collect(Collectors.toSet()));
     }
 
     private StepResult step(UUID requestId, String method, String route, Integer status) {
@@ -842,7 +896,8 @@ class TrialReportMapperTest {
         var session = new BenignUserScenario.SessionEvidence(BenignSession.CUSTOM_PROFILE, "BOLA",
                 "198.51.100.1", "shopper", plannedSteps, List.of(step), plannedSteps == 1, false);
         return new TrialExecution.FinishedRun(runId, target, state, List.of(session),
-                analysisIncomplete ? null : List.of(), analysisIncomplete ? "Detector не завершил анализ" : null,
+                NO_DECISIONS, analysisIncomplete ? null : analysis(List.of(), List.of(step)),
+                analysisIncomplete ? "Detector не завершил анализ" : null,
                 1, true, List.of(), List.of(), List.of(step),
                 attackRun(new AttackScenarios.CredentialStuffingRun(List.of(), List.of(), List.of(), 0)),
                 List.of());

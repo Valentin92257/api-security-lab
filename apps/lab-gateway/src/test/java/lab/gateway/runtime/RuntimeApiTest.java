@@ -24,6 +24,9 @@ import java.util.concurrent.atomic.AtomicReference;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.core.FileAppender;
 import com.sun.net.httpserver.HttpServer;
+import lab.contracts.json.ContractJsonCodec;
+import lab.contracts.runtime.model.GatewayDecision;
+import lab.contracts.runtime.model.GatewayDecisionPage;
 import lab.gateway.detector.FakeDetector;
 import lab.gateway.jwt.TestJwt;
 import org.junit.jupiter.api.AfterAll;
@@ -46,7 +49,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
         properties = {"lab.gateway.additional-port=0", "lab.gateway.runtime.require-open-run=true",
-                "lab.gateway.runtime.close-wait-timeout=500ms", "lab.gateway.proxy.timeout=5s"})
+                "lab.gateway.runtime.close-wait-timeout=500ms", "lab.gateway.proxy.timeout=5s",
+                "lab.gateway.proxy.max-body-bytes=1024"})
 class RuntimeApiTest {
     private static final String TOKEN = "test-gateway-runtime-token-0123456789";
     private static final JsonMapper JSON = new JsonMapper();
@@ -134,6 +138,10 @@ class RuntimeApiTest {
         assertThat(CALLS.get()).isEqualTo(1);
 
         JsonNode closed = assertStatus(runtime("POST", runId + "/close", null, TOKEN), 200, "CLOSED", 1);
+        var page = new ContractJsonCodec().read(runtime("GET", runId + "/decisions", null, TOKEN).body(),
+                GatewayDecisionPage.class);
+        assertThat(page.getItems()).containsExactly(
+                new GatewayDecision(UUID.fromString(admitted), GatewayDecision.DecisionEnum.FORWARDED).shopStatus(200));
         assertThat(closed.get("instanceId").asString()).isEqualTo(instanceId);
         assertStatus(runtime("POST", runId + "/close", null, TOKEN), 200, "CLOSED", 1);
         assertProblem(runtime("POST", runId + "/open", null, TOKEN), 409, "CONFLICT");
@@ -145,6 +153,72 @@ class RuntimeApiTest {
         assertStatus(runtime("POST", next + "/open", null, TOKEN), 200, "OPEN", 0);
         assertThat(business(mainPort, UUID.randomUUID().toString()).statusCode()).isEqualTo(200);
         assertStatus(runtime("POST", next + "/close", null, TOKEN), 200, "CLOSED", 1);
+    }
+
+    @Test
+    void exposesOnlyClosedRunDecisionsToControlInStablePages() throws Exception {
+        String path = runId + "/decisions";
+        assertProblem(runtime("GET", path, null, null), 401, "UNAUTHORIZED");
+        assertProblem(runtime("GET", path, null, TOKEN), 404, "NOT_FOUND");
+        var status = assertStatus(runtime("PUT", runId.toString(), setup("PROTECTED"), TOKEN), 201, "PREPARED", 0);
+        assertStatus(runtime("POST", runId + "/open", null, TOKEN), 200, "OPEN", 0);
+        assertProblem(runtime("GET", path, null, TOKEN), 409, "CONFLICT");
+        var forwarded = UUID.randomUUID();
+        assertThat(send(request(protectedPort(), "/api/v1/cart", forwarded.toString()).GET().build()).statusCode())
+                .isEqualTo(401);
+        var id = UUID.randomUUID();
+        var denied = request(protectedPort(), "/api/v1/cart", id.toString())
+                .setHeader("Authorization", "Bearer invalid-secret").GET().build();
+        assertThat(send(denied).statusCode()).isEqualTo(401);
+        assertThat(CALLS.get()).isEqualTo(1);
+        assertStatus(runtime("POST", runId + "/close", null, TOKEN), 200, "CLOSED", 2);
+        assertProblem(runtime("GET", path + "?limit=0", null, TOKEN), 400, "INVALID_REQUEST");
+        var codec = new ContractJsonCodec();
+        var first = codec.read(runtime("GET", path + "?limit=1", null, TOKEN).body(), GatewayDecisionPage.class);
+        assertThat(first.getInstanceId().toString()).isEqualTo(status.get("instanceId").asString());
+        assertThat(first.getTotal()).isEqualTo(2);
+        assertThat(first.getComplete()).isTrue();
+        assertThat(first.getItems()).containsExactly(
+                new GatewayDecision(forwarded, GatewayDecision.DecisionEnum.FORWARDED).shopStatus(401));
+        String page = path + "?offset=1";
+        var last = runtime("GET", page, null, TOKEN);
+        assertThat(last.body()).doesNotContain("invalid-secret", TOKEN);
+        assertThat(runtime("GET", page, null, TOKEN).body()).isEqualTo(last.body());
+        assertThat(codec.read(last.body(), GatewayDecisionPage.class).getItems()).singleElement().satisfies(item -> {
+            assertThat(item.getRequestId()).isEqualTo(id);
+            assertThat(item.getPolicyId()).isEqualTo("gateway.jwt");
+            assertThat(item.getDecision()).isEqualTo(GatewayDecision.DecisionEnum.BLOCKED);
+            assertThat(item.getKind()).isEqualTo(GatewayDecision.KindEnum.SECURITY);
+            assertThat(item.getReason()).isNotBlank();
+            assertThat(item.getShopStatus()).isNull();
+        });
+        var next = UUID.randomUUID();
+        assertStatus(runtime("PUT", next.toString(), setup("VULNERABLE"), TOKEN), 201, "PREPARED", 0);
+        assertProblem(runtime("GET", path, null, TOKEN), 404, "NOT_FOUND");
+        assertStatus(runtime("POST", next + "/close", null, TOKEN), 200, "CLOSED", 0);
+        assertThat(codec.read(runtime("GET", next + "/decisions", null, TOKEN).body(),
+                GatewayDecisionPage.class).getItems()).isEmpty();
+    }
+
+    @Test
+    void distinguishesTechnicalRejectionFromAnUnconfirmedUpstreamResponse() throws Exception {
+        assertStatus(runtime("PUT", runId.toString(), setup("VULNERABLE"), TOKEN), 201, "PREPARED", 0);
+        assertStatus(runtime("POST", runId + "/open", null, TOKEN), 200, "OPEN", 0);
+        UUID rejected = UUID.randomUUID();
+        UUID unavailable = UUID.randomUUID();
+        var large = request(mainPort, "/api/v1/products", rejected.toString())
+                .POST(HttpRequest.BodyPublishers.ofByteArray(new byte[1025])).build();
+        assertThat(send(large).statusCode()).isEqualTo(413);
+        var disconnected = request(mainPort, "/api/v1/disconnect", unavailable.toString()).GET().build();
+        assertThat(send(disconnected).statusCode()).isEqualTo(502);
+        assertStatus(runtime("POST", runId + "/close", null, TOKEN), 200, "CLOSED", 2);
+        var page = new ContractJsonCodec().read(runtime("GET", runId + "/decisions", null, TOKEN).body(),
+                GatewayDecisionPage.class);
+        assertThat(page.getComplete()).isTrue();
+        assertThat(page.getItems()).containsExactly(
+                new GatewayDecision(rejected, GatewayDecision.DecisionEnum.BLOCKED).policyId("gateway.request-size")
+                        .kind(GatewayDecision.KindEnum.TECHNICAL).reason("REQUEST_LIMIT_EXCEEDED"),
+                new GatewayDecision(unavailable, GatewayDecision.DecisionEnum.UNKNOWN));
     }
 
     @Test
@@ -293,7 +367,11 @@ class RuntimeApiTest {
             server.createContext("/", exchange -> {
                 CALLS.incrementAndGet();
                 try (exchange) {
-                    if (exchange.getRequestURI().getPath().endsWith("/slow")) {
+                    String path = exchange.getRequestURI().getPath();
+                    if (path.endsWith("/disconnect")) {
+                        return;
+                    }
+                    if (path.endsWith("/slow")) {
                         ENTERED.get().countDown();
                         try {
                             RELEASE.get().await(5, TimeUnit.SECONDS);
@@ -303,7 +381,7 @@ class RuntimeApiTest {
                     }
                     byte[] body = "[]".getBytes(StandardCharsets.UTF_8);
                     exchange.getResponseHeaders().set("Content-Type", "application/json");
-                    exchange.sendResponseHeaders(200, body.length);
+                    exchange.sendResponseHeaders(path.endsWith("/cart") ? 401 : 200, body.length);
                     exchange.getResponseBody().write(body);
                 }
             });

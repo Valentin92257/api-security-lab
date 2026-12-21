@@ -1,5 +1,6 @@
 package lab.contracts.json;
 
+import lab.contracts.control.model.CaseResult;
 import lab.contracts.control.model.CreateTrialRequest;
 import lab.contracts.control.model.RunReport;
 import lab.contracts.control.model.Step;
@@ -49,8 +50,13 @@ class ContractValidatorTest {
                 Arguments.of(EventPage.class, "{\"items\":[],\"nextCursor\":\"\"}", "nextCursor"),
                 Arguments.of(RunReport.class, """
                         {"runId":"00000000-0000-4000-8000-000000000020",
-                         "mode":"VULNERABLE","state":"INCONCLUSIVE","incidents":null}
+                         "mode":"VULNERABLE","state":"INCONCLUSIVE","incidents":null,
+                         "gatewayDecisions":null,"gatewayDecisionsComplete":false}
                         """, "cases"),
+                Arguments.of(CaseResult.class, """
+                        {"caseId":"check","episodeId":"episode","family":"BOLA","label":"BENIGN",
+                         "effect":"INCONCLUSIVE","detection":"INCONCLUSIVE","requestIds":[],"reason":"test"}
+                        """, "gatewayDecision"),
                 Arguments.of(LogBatch.class, "{\"producer\":\"SHOP\",\"entries\":[null]}", "entries"),
                 Arguments.of(RuntimeStatus.class, """
                         {"instanceId":"invalid","state":"OPEN","lastSequence":0}

@@ -1,7 +1,5 @@
 package lab.control.trial;
 
-import lab.contracts.control.model.CaseResult;
-import lab.contracts.control.model.IncidentAssessment;
 import lab.contracts.control.model.RunReport;
 import lab.contracts.control.model.TrialReport;
 import org.slf4j.Logger;
@@ -32,7 +30,8 @@ final class TrialReportMapper {
                 assembled.add(run(result, trial.families()));
             } catch (RuntimeException failure) {
                 LOG.error("Не удалось собрать отчёт прогона {}", result.id(), failure);
-                assembled.add(failed(result));
+                assembled.add(failed(result, failure instanceof ReportIntegrity.InvalidEpisode
+                        ? truncate(failure.getMessage()) : ASSEMBLY_ERROR));
             }
         }
         var reportState = TrialReport.StateEnum.valueOf(state.name());
@@ -57,48 +56,26 @@ final class TrialReportMapper {
     private record AssembledRun(RunReport report, List<String> problems) {
     }
 
-    private static AssembledRun failed(TrialExecution.FinishedRun result) {
+    private static AssembledRun failed(TrialExecution.FinishedRun result, String problem) {
         var reportState = result.state() == TrialState.COMPLETED
                 ? RunReport.StateEnum.INCONCLUSIVE : RunReport.StateEnum.valueOf(result.state().name());
         RunReport report = new RunReport(result.id(), RunReport.ModeEnum.valueOf(result.target().name()),
-                reportState, List.of(), null)
-                .error(result.error() == null ? ASSEMBLY_ERROR : result.error());
-        return new AssembledRun(report, List.of(ASSEMBLY_ERROR));
+                reportState, List.of(), null, result.decisions().items(), result.decisions().complete())
+                .error(result.error() == null ? problem : result.error());
+        return new AssembledRun(report, List.of(problem));
     }
 
     private static AssembledRun run(TrialExecution.FinishedRun result, List<String> families) {
-        RunAssessment.Result assessed = RunAssessment.assess(result, families);
-        List<String> problems = result.state() == TrialState.COMPLETED
-                ? ReportIntegrity.problems(result, assessed) : List.of();
-        List<CaseResult> cases = assessed.cases().stream().map(TrialReportMapper::toCaseResult).toList();
-        List<IncidentAssessment> incidents = assessed.incidents() == null ? null
-                : assessed.incidents().stream().map(TrialReportMapper::toIncidentAssessment).toList();
-        RunReport report = new RunReport(result.id(), RunReport.ModeEnum.valueOf(result.target().name()),
-                RunReport.StateEnum.valueOf(result.state().name()), cases, incidents).error(result.error());
+        RunReport report = ReportAssembler.run(result, RunAssessment.checks(result, families));
+        List<String> problems = ReportIntegrity.problems(result, report);
         if (!problems.isEmpty()) {
-            if (report.getState() == RunReport.StateEnum.COMPLETED) {
-                report.setState(RunReport.StateEnum.INCONCLUSIVE);
-            }
-            if (report.getError() == null) {
-                report.setError(truncate("Нарушение контракта отчёта: " + String.join("; ", problems)));
-            }
+            // The repository rejects invalid request or incident links even for incomplete runs.
+            return failed(result, truncate("Нарушение контракта отчёта: " + String.join("; ", problems)));
         }
         return new AssembledRun(report, problems);
     }
 
     private static String truncate(String value) {
         return value.length() <= ERROR_LIMIT ? value : value.substring(0, ERROR_LIMIT);
-    }
-
-    private static CaseResult toCaseResult(RunAssessment.AssessedCase assessed) {
-        return new CaseResult(assessed.caseId(), assessed.episodeId(),
-                CaseResult.FamilyEnum.valueOf(assessed.family()),
-                assessed.attack() ? CaseResult.LabelEnum.ATTACK : CaseResult.LabelEnum.BENIGN,
-                assessed.effect(), assessed.requestIds(), assessed.reason(), assessed.detection());
-    }
-
-    private static IncidentAssessment toIncidentAssessment(RunAssessment.AssessedIncident assessed) {
-        return new IncidentAssessment(assessed.incident(), assessed.verdict(),
-                assessed.matchedEpisodeIds(), assessed.reason());
     }
 }

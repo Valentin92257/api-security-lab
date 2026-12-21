@@ -6,6 +6,27 @@ servers:
 security:
 - ServiceBearer: []
 paths:
+  /runs/{runId}/decisions:
+    parameters:
+    - {$ref: '#/components/parameters/runId'}
+    get:
+      tags: [GatewayDecisions]
+      operationId: getGatewayDecisions
+      description: Только Gateway. Снимок доступен до подготовки следующего прогона в CLOSED или ERROR после завершения всех принятых запросов. До готовности возвращается 409, при отсутствии снимка 404.
+      parameters:
+      - name: limit
+        in: query
+        schema: {type: integer, minimum: 1, maximum: 100, default: 100}
+      - name: offset
+        in: query
+        schema: {type: integer, minimum: 0, maximum: 10000, default: 0}
+      responses:
+        '200':
+          description: Страница итогов Gateway в порядке завершения запросов, по одной записи на requestId
+          content:
+            application/json:
+              schema: {$ref: ./schemas/runtime.yaml#/$defs/GatewayDecisionPage}
+        default: {$ref: '#/components/responses/Error'}
   /runs/{runId}:
     parameters:
     - {$ref: '#/components/parameters/runId'}

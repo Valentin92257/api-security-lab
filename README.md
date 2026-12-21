@@ -267,7 +267,7 @@ docker buildx bake -f docker-bake.hcl --load
 | `LAB_RUNTIME_SHOP_TOKEN`          | да          | -                                        | Bearer-токен Runtime API (`/internal/v1/runs/{runId}`) для обоих Shop            |
 | `LAB_RUNTIME_GATEWAY_TOKEN`       | да          | -                                        | Bearer-токен Runtime API Gateway (`/internal/v1/runs/{runId}`)                   |
 | `GATEWAY_REQUIRE_OPEN_RUN`        | нет         | `true`                                   | `false` пропускает бизнес-трафик Gateway без открытого прогона (только локально) |
-| `GATEWAY_CLOSE_WAIT_TIMEOUT`      | нет         | `5s`                                     | Сколько `close` ждёт завершения принятых запросов до ответа 202 CLOSING          |
+| `GATEWAY_CLOSE_WAIT_TIMEOUT`      | нет         | `5s`                                     | Сколько `close` ждёт завершения принятых запросов. Если ожидание истекло, Gateway отвечает HTTP 202          |
 | `GATEWAY_TRUSTED_PROXIES`         | нет         | частные сети и loopback                  | Адреса, от которых Gateway принимает `X-Forwarded-For` для `remote_addr`         |
 | `JWT_SECRET_PROTECTED`            | да          | -                                        | JWT секрет защищенной версии API: подпись в Shop и проверка в Gateway            |
 | `JWT_SECRET_VULNERABLE`           | да          | -                                        | JWT секрет для авторизации уязвимой версии API                                   |
@@ -506,10 +506,33 @@ curl --fail-with-body "http://127.0.0.1:${port:-8080}/control/v1/trials" \
 путь, HTTP-статус, транспортный исход `outcome`, время начала и длительность в миллисекундах.
 При отсутствии HTTP-ответа `status` равен `null`. Тела запросов, ответов, токены и пароли не выдаются.
 
-Сохраненный отчет содержит результаты выполненных режимов. Если анализ Detector не завершен,
-`incidents` равен `null`, а `detection` у проверок - `INCONCLUSIVE`. Пустой массив `incidents`
-означает завершенный анализ без инцидентов. До сохранения отчета его ручка возвращает 409;
-состояние trial и уже сохраненные шаги доступны отдельно.
+### Как читать отчёт испытания
+
+Control сохраняет [TrialReport](contracts/examples/report.json) в `control.trial_reports.report` (JSONB).
+До сохранения отчёта запрос возвращает 409. Состояние trial и сохранённые шаги доступны отдельно.
+В каждом прогоне можно независимо проверить три результата.
+
+| Данные | Как интерпретировать |
+|---|---|
+| `cases[].effect`, `reason` | Фактический исход проверки и его обоснование по данным Control |
+| `cases[].gatewayDecision` | Итог по запросам проверки. `FORWARDED` подтверждён ответом Shop, `BLOCKED` означает остановку на Gateway. Для смешанных или неполных данных возвращается `UNKNOWN` |
+| `gatewayDecisions[]` | Один итог на `requestId` в прогоне. Для `FORWARDED` указан `shopStatus`, для `BLOCKED` — причина и тип блокировки |
+| `incidents[]`, `cases[].detection` | Итоговые инциденты Detector с оценкой Control и общий вывод для проверок одного `episodeId` |
+
+В защищённом режиме из примера Shop вернул HTTP 404. Gateway сохранил один итог
+`FORWARDED` с `shopStatus=404`. Control подтвердил отсутствие эффекта
+(`EFFECT_NOT_OBSERVED`) и обнаружение попытки (`DETECTED`).
+Промежуточные проверки остаются в [журнале решений](#журнал-решений).
+Пример иллюстрирует контракт для BOLA.
+
+`gatewayDecisionsComplete=true` означает, что Control получил по одному итогу на все
+отправки. В полном снимке возможен `UNKNOWN`, например при тайм-ауте до ответа Shop.
+При `false` список содержит доступную часть данных или `null`, если их нет. Оба поля обязательны.
+При недоступности итоговых инцидентов Control сохраняет `incidents=null` и `detection=INCONCLUSIVE`.
+Пустой массив `incidents` означает, что анализ завершён без инцидентов.
+Уже установленные результаты других источников сохраняются. [Правила оценки](contracts/semantics.md#результаты).
+
+### Восстановление после прерывания
 
 После рестарта незавершённый trial становится INCONCLUSIVE, ключ и занятый слот сохраняются.
 Следующий запуск разрешён после сохранения результата и подтверждения безопасной очистки.
@@ -641,7 +664,8 @@ docker run --rm -v "$PWD:/workspace" -w /workspace \
 
 Пакеты `lab.contracts.<контракт>.api` содержат интерфейсы API с HTTP-аннотациями, `lab.contracts.<контракт>.model` - DTO и enum.
 
-Общий `Problem` находится в `lab.contracts.common.model`, общий `Incident` — в `lab.contracts.detector.model`.
+Общий `Problem` находится в `lab.contracts.common.model`, `Incident` в `lab.contracts.detector.model`,
+`GatewayDecision` в `lab.contracts.runtime.model`.
 Работа с JSON вне контроллеров и область автоматической MVC-валидации описаны в [lab-contracts](libs/lab-contracts/README.md).
 
 У Shop API отключена генерация Bean Validation: ограничения спецификации применяются реализацией с учётом режима. Protected отклоняет нарушения, vulnerable допускает учебные quantity/quotedTotal. Runtime и остальные API сохраняют Bean Validation.
@@ -682,8 +706,9 @@ Gateway реализует [Runtime API](contracts/runtime-api.openapi.yaml): `P
 |---|---|
 | `PUT /runs/{runId}` с `RunSetup` | 201 `PREPARED`; повтор с тем же телом - 200; другое тело или другой активный прогон - 409 |
 | `POST /runs/{runId}/open` | `PREPARED -> OPEN`, повтор - 200; закрытый прогон не открывается - 409 |
-| `POST /runs/{runId}/close` | Сразу прекращает приём новых запросов и ждёт уже принятые до `GATEWAY_CLOSE_WAIT_TIMEOUT`: 200 `CLOSED` или 202 `CLOSING`, затем Control опрашивает `GET` |
+| `POST /runs/{runId}/close` | Прекращает приём новых запросов и ждёт уже принятые до `GATEWAY_CLOSE_WAIT_TIMEOUT`. HTTP 200 означает, что ожидание завершено, и может сопровождать `CLOSED` или `ERROR`. Пока Gateway отвечает 202, Control повторяет `POST /close` в пределах срока финализации. |
 | `GET /runs/{runId}` | Текущее состояние; неизвестный runId - 404 |
+| `GET /runs/{runId}/decisions?limit=100&offset=0` | Только Gateway. Снимок доступен в `CLOSED` или в `ERROR` после завершения всех принятых запросов. До готовности возвращается 409, для неизвестного или вытесненного прогона 404 |
 
 Одновременно активен один прогон. Бизнес-запрос принимается только в `OPEN` и только на listener режима прогона: `VULNERABLE` - 8081, `PROTECTED` - 8082. Иначе Gateway отвечает 503/UNAVAILABLE, не обращаясь к Shop. Решение пишется в журнал как `gateway.runtime`: `RUN_OPEN`, `RUN_NOT_OPEN` или `ROUTE_NOT_IN_RUN`. `instanceId` меняется при перезапуске процесса, по нему Control обнаруживает рестарт. `lastSequence` - номер последней записи AccessLog Gateway в прогоне; `CLOSED` наступает, только когда принятые запросы завершены и Detector подтвердил все записи 1..lastSequence.
 
