@@ -3,6 +3,8 @@ package lab.contracts.json;
 import lab.contracts.control.model.CaseResult;
 import lab.contracts.control.model.CreateTrialRequest;
 import lab.contracts.control.model.RunReport;
+import lab.contracts.control.model.Step;
+import lab.contracts.control.model.StepPage;
 import lab.contracts.control.model.TrialPage;
 import lab.contracts.detector.model.AccessLog;
 import lab.contracts.detector.model.EventPage;
@@ -40,6 +42,8 @@ class ContractValidatorTest {
                 Arguments.of(CreateTrialRequest.class, "{\"families\":[\"BOLA\"],\"extra\":1}", "extra"),
                 Arguments.of(IncidentPage.class, "{\"total\":0}", "items"),
                 Arguments.of(TrialPage.class, "{\"total\":0}", "items"),
+                Arguments.of(StepPage.class, "{\"total\":0}", "items"),
+                Arguments.of(StepPage.class, "{\"items\":[null],\"total\":1}", "items"),
                 Arguments.of(IncidentPage.class, "{\"items\":[null],\"total\":1}", "items"),
                 Arguments.of(EventPage.class, "{\"items\":[]}", "nextCursor"),
                 Arguments.of(EventPage.class, "{\"items\":[null],\"nextCursor\":null}", "items"),
@@ -79,6 +83,21 @@ class ContractValidatorTest {
                 .isInstanceOf(ContractValidationException.class).hasMessageContaining("entries");
         assertThatThrownBy(() -> codec.validator().validateObject(batch))
                 .isInstanceOf(ContractValidationException.class).hasMessageContaining("entries");
+    }
+
+    @Test
+    void preservesAnAbsentHttpStatusInTheStepJournal() {
+        String payload = """
+                {"requestId":"00000000-0000-4000-8000-000000000010",
+                 "runId":"00000000-0000-4000-8000-000000000020","mode":"PROTECTED",
+                 "method":"GET","route":"/api/v1/products","status":null,"outcome":"TIMEOUT",
+                 "startedAt":"2026-12-14T12:00:00Z","durationMillis":5000}
+                """;
+        Step step = codec.read(payload, Step.class);
+        assertThat(step.getStatus()).isNull();
+        assertThat(codec.writeAsString(step)).contains("\"status\":null");
+        assertThatThrownBy(() -> codec.read(payload.replace("/api/v1/products", "/api/v1/products?q=secret"),
+                Step.class)).isInstanceOf(ContractValidationException.class).hasMessageContaining("route");
     }
 
     @Test

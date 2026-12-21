@@ -94,6 +94,7 @@ public final class DetectionEvaluator {
 
     private static IncidentAssessment assess(Incident incident, Map<UUID, Episode> requests, Set<UUID> observed) {
         Set<String> matched = new LinkedHashSet<>();
+        Set<String> benign = new LinkedHashSet<>();
         Set<String> attackFamilies = new LinkedHashSet<>();
         boolean unknown = false;
         for (UUID id : incident.getRequestIds()) {
@@ -102,11 +103,14 @@ public final class DetectionEvaluator {
                 unknown = true;
                 continue;
             }
-            matched.add(episode.id());
             if (episode.label() == LabelEnum.ATTACK) {
+                matched.add(episode.id());
                 attackFamilies.add(episode.family().name());
+            } else {
+                benign.add(episode.id());
             }
         }
+        matched.addAll(benign);
         if (unknown) {
             return new IncidentAssessment(incident, VerdictEnum.UNASSESSED, matched,
                     "Часть запросов инцидента не удалось сопоставить с наблюдаемыми действиями");

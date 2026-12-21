@@ -55,6 +55,23 @@ paths:
       responses:
         '202': {$ref: '#/components/responses/Trial'}
         default: {$ref: '#/components/responses/Error'}
+  /trials/{trialId}/steps:
+    parameters:
+    - {$ref: '#/components/parameters/trialId'}
+    get:
+      operationId: listTrialSteps
+      description: Журнал шагов испытания в порядке startedAt, requestId. Доступен и во время выполнения.
+        Фильтры mode и requestId применяются вместе до разбивки на страницы.
+      parameters:
+      - {$ref: '#/components/parameters/limit'}
+      - {$ref: '#/components/parameters/offset'}
+      - {$ref: '#/components/parameters/mode'}
+      - {$ref: '#/components/parameters/requestId'}
+      responses:
+        '200': {$ref: '#/components/responses/StepPage'}
+        '400': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
   /trials/{trialId}/report:
     parameters:
     - {$ref: '#/components/parameters/trialId'}
@@ -88,6 +105,11 @@ components:
         application/json:
           schema: {$ref: ./schemas/control.yaml#/$defs/TrialPage}
       description: OK
+    StepPage:
+      content:
+        application/json:
+          schema: {$ref: ./schemas/control.yaml#/$defs/StepPage}
+      description: OK
     TrialReport:
       content:
         application/json:
@@ -112,6 +134,22 @@ components:
       name: offset
       in: query
       schema: {type: integer, minimum: 0, maximum: 100000, default: 0}
+    mode:
+      name: mode
+      in: query
+      schema: {$ref: ./schemas/common.yaml#/$defs/Mode}
+    requestId:
+      name: requestId
+      in: query
+      description: Для нескольких идентификаторов повторите параметр requestId.
+      schema:
+        type: array
+        items: {type: string, format: uuid}
+        minItems: 1
+        maxItems: 100
+        uniqueItems: true
+      style: form
+      explode: true
     trialId:
       name: trialId
       in: path

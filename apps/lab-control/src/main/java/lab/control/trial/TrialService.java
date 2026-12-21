@@ -7,8 +7,12 @@ import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
 
 import lab.contracts.control.model.TrialReport;
+import lab.control.result.StepResultRepository;
+import lab.control.result.StepResultRepository.StepPage;
+import lab.control.runner.GatewayTarget;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
@@ -19,11 +23,14 @@ public class TrialService {
     private final TrialRepository repository;
     private final TrialExecution execution;
     private final AttackScenarios attacks;
+    private final StepResultRepository steps;
 
-    public TrialService(TrialRepository repository, TrialExecution execution, AttackScenarios attacks) {
+    public TrialService(TrialRepository repository, TrialExecution execution, AttackScenarios attacks,
+                        StepResultRepository steps) {
         this.repository = repository;
         this.execution = execution;
         this.attacks = attacks;
+        this.steps = steps;
     }
 
     @Transactional
@@ -79,6 +86,12 @@ public class TrialService {
         get(id);
         return repository.findReport(id)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.CONFLICT, "Отчёт ещё не сформирован"));
+    }
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public StepPage steps(UUID id, GatewayTarget target, Set<UUID> requestIds, int limit, int offset) {
+        get(id);
+        return steps.findByTrial(id, target, requestIds, limit, offset);
     }
 
     private static void afterCommit(Runnable action) {

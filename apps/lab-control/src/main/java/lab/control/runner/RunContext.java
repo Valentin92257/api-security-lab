@@ -11,9 +11,14 @@ import java.util.function.Supplier;
 
 public final class RunContext {
     static final int MAX_STEPS = 400;
+    static final int MAX_CONCURRENT_STEPS = 4;
 
     public static int maxSteps() {
         return MAX_STEPS;
+    }
+
+    public static int maxConcurrentSteps() {
+        return MAX_CONCURRENT_STEPS;
     }
 
     private final UUID trialId;
@@ -23,6 +28,8 @@ public final class RunContext {
     private RunOutcome outcome;
     private CompletableFuture<?> pending;
     private CompletableFuture<Void> drained;
+    private final List<CompletableFuture<?>> groupPending = new ArrayList<>();
+    private CompletableFuture<Void> groupDrained;
     private int startedSteps;
     private boolean finishing;
     private boolean finished;
@@ -71,7 +78,7 @@ public final class RunContext {
         if (isStopped()) {
             throw new CancellationException("Run is stopped");
         }
-        if (pending != null) {
+        if (pending != null || !groupPending.isEmpty()) {
             throw new IllegalStateException("A step is already running");
         }
         if (startedSteps == MAX_STEPS) {
@@ -91,17 +98,62 @@ public final class RunContext {
         return future;
     }
 
+    /**
+     * Параллельная группа одновременных отправок с общими deadline, отменой и бюджетом прогона.
+     * Все участники группы считаются обычными шагами и ждут завершения каждого в {@link #finish()}.
+     */
+    synchronized <T> List<CompletableFuture<T>> dispatchGroup(List<Supplier<CompletableFuture<T>>> sends) {
+        if (isStopped()) {
+            throw new CancellationException("Run is stopped");
+        }
+        if (pending != null || !groupPending.isEmpty()) {
+            throw new IllegalStateException("A step is already running");
+        }
+        if (sends == null || sends.isEmpty() || sends.size() > MAX_CONCURRENT_STEPS) {
+            fail();
+            throw new IllegalArgumentException("Invalid step group size");
+        }
+        if (startedSteps + sends.size() > MAX_STEPS) {
+            fail();
+            throw new IllegalStateException("Run step budget exceeded");
+        }
+        startedSteps += sends.size();
+        List<CompletableFuture<T>> futures;
+        try {
+            futures = new ArrayList<>(sends.size());
+            for (Supplier<CompletableFuture<T>> send : sends) {
+                futures.add(Objects.requireNonNull(send.get()));
+            }
+        } catch (RuntimeException | Error error) {
+            fail();
+            throw error;
+        }
+        groupPending.addAll(futures);
+        groupDrained = new CompletableFuture<>();
+        return futures;
+    }
+
     void release(CompletableFuture<?> future) {
         CompletableFuture<Void> completed;
         synchronized (this) {
-            if (pending != future) {
+            if (pending == future) {
+                pending = null;
+                completed = drained;
+                drained = null;
+            } else if (groupPending.remove(future)) {
+                if (groupPending.isEmpty()) {
+                    completed = groupDrained;
+                    groupDrained = null;
+                } else {
+                    return;
+                }
+            } else {
                 throw new IllegalStateException("Step does not belong to this run");
             }
-            pending = null;
-            completed = drained;
-            drained = null;
         }
-        completed.complete(null);
+        if (completed != null) {
+            completed.complete(null);
+        }
     }
 
     synchronized void record(StepResult result) {
@@ -124,15 +176,19 @@ public final class RunContext {
     }
 
     private boolean stop(RunOutcome reason) {
-        CompletableFuture<?> request;
+        List<CompletableFuture<?>> requests;
         synchronized (this) {
             if (finished || outcome != null && reason != RunOutcome.FAILED) {
                 return false;
             }
             outcome = reason;
-            request = pending;
+            requests = new ArrayList<>(groupPending.size() + 1);
+            if (pending != null) {
+                requests.add(pending);
+            }
+            requests.addAll(groupPending);
         }
-        if (request != null) {
+        for (CompletableFuture<?> request : requests) {
             request.cancel(true);
         }
         return true;
@@ -147,10 +203,17 @@ public final class RunContext {
         CompletableFuture<Void> remaining;
         synchronized (this) {
             finishing = true;
-            remaining = drained;
+            remaining = drained != null ? drained : null;
         }
         if (remaining != null) {
             remaining.join();
+        }
+        CompletableFuture<Void> groupRemaining;
+        synchronized (this) {
+            groupRemaining = groupDrained;
+        }
+        if (groupRemaining != null) {
+            groupRemaining.join();
         }
         isStopped();
         synchronized (this) {

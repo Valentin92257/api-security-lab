@@ -24,7 +24,10 @@ import lab.contracts.runtime.model.GatewayDecision;
 import lab.contracts.runtime.model.GatewayDecisionPage;
 import lab.contracts.runtime.model.RuntimeStatus;
 import lab.control.evaluation.BolaEvaluator;
+import lab.control.evaluation.BusinessLogicEvaluator;
 import lab.control.evaluation.CredentialStuffingEvaluator;
+import lab.control.evaluation.InjectionEvaluator;
+import lab.control.evaluation.ReplayEvaluator;
 import lab.control.fixture.FixtureGenerator;
 import lab.control.fixture.PreparedFixture;
 import lab.control.fixture.ShopFixtureManager;
@@ -35,9 +38,12 @@ import lab.control.runner.BenignSession;
 import lab.control.runner.BenignSessionGenerator;
 import lab.control.runner.BenignUserScenario;
 import lab.control.runner.BolaScenario;
+import lab.control.runner.BusinessLogicScenario;
 import lab.control.runner.CredentialStuffingScenario;
 import lab.control.runner.GatewayTarget;
+import lab.control.runner.InjectionScenario;
 import lab.control.runner.OrderEvidence;
+import lab.control.runner.ReplayScenario;
 import lab.control.runner.RunContext;
 import lab.control.runner.RunHandle;
 import lab.control.runner.RunOutcome;
@@ -73,9 +79,8 @@ class TrialExecutionTest {
         var scenario = mock(BenignUserScenario.class);
         var endpoints = mock(TrialEndpoints.class);
         var attacks = mock(AttackScenarios.class);
-        when(attacks.plan(any(), any())).thenReturn(new AttackScenarios.Plan(null, null, List.of(), 0));
-        when(attacks.run(any(), any(), any())).thenReturn(
-                new AttackScenarios.CredentialStuffingRun(List.of(), List.of(), List.of(), 0));
+        when(attacks.plan(any(), any())).thenReturn(
+                new AttackScenarios.Plan(null, null, List.of(), null, null, null, 0));
         var benignGenerator = mock(BenignSessionGenerator.class);
         when(benignGenerator.generate(any(), any(), eq(42), eq(120))).thenReturn(
                 List.of(mock(BenignSession.class)));
@@ -132,7 +137,8 @@ class TrialExecutionTest {
         try (var runner = runnerNotStopped ? unconfirmedRunner() : new ScenarioRunner(Duration.ofSeconds(5))) {
             var execution = new TrialExecution(trials, steps, fixtures, runner, scenario, benignGenerator, attacks,
                     new BolaEvaluator(steps, new ContractJsonCodec()), mock(BolaAssessmentRepository.class),
-                    new CredentialStuffingEvaluator(), endpoints, Duration.ofSeconds(5));
+                    new CredentialStuffingEvaluator(), new InjectionEvaluator(), new ReplayEvaluator(),
+                    new BusinessLogicEvaluator(), endpoints, Duration.ofSeconds(5));
             try {
                 execution.start(trial);
                 var report = ArgumentCaptor.forClass(TrialReport.class);
@@ -214,7 +220,8 @@ class TrialExecutionTest {
         var fixtures = mock(ShopFixtureManager.class);
         var runner = mock(ScenarioRunner.class);
         var scenario = mock(BenignUserScenario.class);
-        var attacks = new AttackScenarios(mock(BolaScenario.class), mock(CredentialStuffingScenario.class));
+        var attacks = new AttackScenarios(mock(BolaScenario.class), mock(CredentialStuffingScenario.class),
+                mock(InjectionScenario.class), mock(ReplayScenario.class), mock(BusinessLogicScenario.class));
         var endpoints = mock(TrialEndpoints.class);
         var gatewayId = UUID.randomUUID();
         var gateway = runtime(gatewayId);
@@ -277,7 +284,9 @@ class TrialExecutionTest {
 
         var execution = new TrialExecution(trials, steps, fixtures, runner, scenario, new BenignSessionGenerator(),
                 attacks, new BolaEvaluator(steps, codec), assessments,
-                new CredentialStuffingEvaluator(), endpoints, Duration.ofMinutes(1));
+                new CredentialStuffingEvaluator(),
+                new InjectionEvaluator(), new ReplayEvaluator(), new BusinessLogicEvaluator(),
+                endpoints, Duration.ofMinutes(1));
         try {
             execution.start(trial);
 

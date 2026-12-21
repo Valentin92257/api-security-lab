@@ -13,30 +13,22 @@ import java.util.function.Function;
 import java.util.stream.Collectors;
 
 import lab.contracts.control.model.CaseResult;
-import lab.contracts.control.model.RunReport;
-import lab.contracts.control.model.TrialReport;
 import lab.control.evaluation.BolaAssessment;
 import lab.control.evaluation.CsAssessment;
 import lab.control.evaluation.DetectionEvaluator.Episode;
+import lab.control.evaluation.FamilyCase;
 import lab.control.runner.BenignSession;
 import lab.control.runner.BenignUserScenario;
 import lab.control.runner.StepResult;
 import lab.control.trial.ReportAssembler.Check;
 
-final class BenignTrialReport {
+final class RunAssessment {
     private static final String CS_EPISODE = "cs-01";
 
-    private BenignTrialReport() {
+    private RunAssessment() {
     }
 
-    static TrialReport trial(TrialSnapshot trial, TrialState state, List<TrialExecution.FinishedRun> results) {
-        var families = trial.families().stream().map(TrialReport.FamiliesEnum::valueOf)
-                .collect(Collectors.toCollection(LinkedHashSet::new));
-        List<RunReport> runs = results.stream().map(result -> run(result, trial.families())).toList();
-        return new TrialReport(trial.id(), trial.seed(), TrialReport.StateEnum.valueOf(state.name()), runs, families);
-    }
-
-    private static RunReport run(TrialExecution.FinishedRun result, List<String> families) {
+    static List<Check> checks(TrialExecution.FinishedRun result, List<String> families) {
         List<Check> checks = new ArrayList<>();
         for (BenignEpisode benign : benignEpisodes(result.sessions(), families)) {
             var session = benign.session();
@@ -64,12 +56,43 @@ final class BenignTrialReport {
                     CaseResult.EffectEnum.valueOf(assessment.effect().name()), assessment.reason()));
         }
         addCredentialStuffingChecks(checks, result, saved);
-        return ReportAssembler.run(result, checks);
+        addFamilyChecks(checks, result.familyCases(), saved);
+        return checks;
+    }
+
+    private static void addFamilyChecks(List<Check> checks, List<FamilyCase> cases, Map<UUID, StepResult> saved) {
+        // Detection covers the whole episode. Each check retains its own requests for Gateway decisions.
+        Map<String, List<FamilyCase>> groups = cases.stream().collect(Collectors.groupingBy(FamilyCase::episodeId));
+        Map<String, Episode> episodes = new HashMap<>();
+        for (FamilyCase item : cases) {
+            Episode episode = episodes.computeIfAbsent(item.episodeId(), id -> familyEpisode(groups.get(id), saved));
+            checks.add(new Check(item.caseId(), episode, new LinkedHashSet<>(item.requestIds()),
+                    CaseResult.EffectEnum.valueOf(item.effect().name()), item.reason()));
+        }
+    }
+
+    private static Episode familyEpisode(List<FamilyCase> cases, Map<UUID, StepResult> saved) {
+        FamilyCase first = cases.getFirst();
+        Set<UUID> requests = new LinkedHashSet<>();
+        boolean complete = true;
+        for (FamilyCase item : cases) {
+            if (!item.family().equals(first.family()) || item.attack() != first.attack()) {
+                throw new ReportIntegrity.InvalidEpisode(first.episodeId());
+            }
+            requests.addAll(item.requestIds());
+            if (item.effect() == FamilyCase.Effect.INCONCLUSIVE && item.requestIds().isEmpty()) {
+                complete = false;
+            }
+        }
+        List<StepResult> steps = requests.stream().map(saved::get).filter(Objects::nonNull).toList();
+        return new Episode(first.episodeId(), CaseResult.FamilyEnum.valueOf(first.family()),
+                first.attack() ? CaseResult.LabelEnum.ATTACK : CaseResult.LabelEnum.BENIGN,
+                complete ? requests.size() : 0, steps);
     }
 
     private static void addCredentialStuffingChecks(List<Check> checks, TrialExecution.FinishedRun result,
                                                     Map<UUID, StepResult> saved) {
-        var campaign = result.csAttempts();
+        var campaign = result.attacks().cs();
         Map<Long, CsAssessment> assessed = new LinkedHashMap<>();
         for (CsAssessment assessment : result.cs()) {
             assessed.putIfAbsent(assessment.victimId(), assessment);

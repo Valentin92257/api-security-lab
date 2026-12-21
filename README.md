@@ -488,7 +488,8 @@ curl --fail-with-body "http://127.0.0.1:${port:-8080}/control/v1/trials" \
 Правила повторов - в [контракте](contracts/semantics.md#создание-trial).
 Ошибки возвращаются как `application/problem+json`.
 
-Поддерживаются BOLA и credential stuffing. Другие семейства при создании trial возвращают 400.
+Поддерживаются BOLA, credential stuffing, replay, injection и business logic; полный список отдаёт
+`GET /control/v1/scenarios`. Другие семейства при создании trial возвращают 400.
 Прогон выполняет выбранные атаки и обычный пользовательский сценарий в двух режимах.
 Он использует оба маршрута Gateway, Runtime API Gateway и обоих Shop и доставку их access-логов в Detector.
 `./scripts/start.sh` создаёт служебные токены для Gateway, Shop и Detector в `.env`.
@@ -496,9 +497,19 @@ curl --fail-with-body "http://127.0.0.1:${port:-8080}/control/v1/trials" \
 `GET /control/v1/trials/{trialId}`, отмена через `POST /control/v1/trials/{trialId}/cancel`, сохранённый
 результат через `GET /control/v1/trials/{trialId}/report`.
 
+Полный журнал сохраненных шагов обоих режимов доступен через
+`GET /control/v1/trials/{trialId}/steps?limit=100&offset=0` во время выполнения и после завершения,
+отмены или ошибки. Для отбора по режиму передайте `mode=VULNERABLE` или `mode=PROTECTED`.
+Для отбора по запросам повторите `requestId` для каждого UUID (до 100). Оба фильтра можно сочетать.
+В `items` приходят шаги текущей страницы, в `total` - число всех шагов после фильтрации.
+Шаги упорядочены по `startedAt`, затем `requestId`. У каждого шага есть `runId`, `mode`, метод,
+путь, HTTP-статус, транспортный исход `outcome`, время начала и длительность в миллисекундах.
+При отсутствии HTTP-ответа `status` равен `null`. Тела запросов, ответов, токены и пароли не выдаются.
+
 ### Как читать отчёт испытания
 
 Control сохраняет [TrialReport](contracts/examples/report.json) в `control.trial_reports.report` (JSONB).
+До сохранения отчёта запрос возвращает 409. Состояние trial и сохранённые шаги доступны отдельно.
 В каждом прогоне можно независимо проверить три результата.
 
 | Данные | Как интерпретировать |
@@ -512,13 +523,13 @@ Control сохраняет [TrialReport](contracts/examples/report.json) в `con
 `FORWARDED` с `shopStatus=404`. Control подтвердил отсутствие эффекта
 (`EFFECT_NOT_OBSERVED`) и обнаружение попытки (`DETECTED`).
 Промежуточные проверки остаются в [журнале решений](#журнал-решений).
-Пример иллюстрирует контракт для BOLA. Автоматический запуск через `POST /trials`
-пока выполняет обычные сессии.
+Пример иллюстрирует контракт для BOLA.
 
 `gatewayDecisionsComplete=true` означает, что Control получил по одному итогу на все
 отправки. В полном снимке возможен `UNKNOWN`, например при тайм-ауте до ответа Shop.
 При `false` список содержит доступную часть данных или `null`, если их нет. Оба поля обязательны.
 При недоступности итоговых инцидентов Control сохраняет `incidents=null` и `detection=INCONCLUSIVE`.
+Пустой массив `incidents` означает, что анализ завершён без инцидентов.
 Уже установленные результаты других источников сохраняются. [Правила оценки](contracts/semantics.md#результаты).
 
 ### Восстановление после прерывания

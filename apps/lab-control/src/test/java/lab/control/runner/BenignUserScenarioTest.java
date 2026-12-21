@@ -17,10 +17,12 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Flow;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -317,6 +319,10 @@ class BenignUserScenarioTest {
         var loginCalls = new AtomicInteger();
         var couponCalls = new AtomicInteger();
         var checkoutCalls = new AtomicInteger();
+        var firstOrder = orderBody(101L, 3, 3000L);
+        var secondOrder = orderBody(102L, 4, 4000L);
+        var orders = Map.of("/api/v1/orders/101", firstOrder, "/api/v1/orders/102", secondOrder);
+        var readOrder = new AtomicReference<JsonNode>();
         when(client.<byte[]>sendAsync(any(), any())).thenAnswer(call -> {
             HttpRequest req = call.getArgument(0);
             String path = req.uri().getRawPath();
@@ -331,6 +337,7 @@ class BenignUserScenarioTest {
                 case "/api/v1/orders" -> 201;
                 default -> 200;
             };
+            readOrder.set(orders.get(path));
             return CompletableFuture.completedFuture(httpResponse(status));
         });
         var cartRevision = new AtomicInteger();
@@ -349,12 +356,10 @@ class BenignUserScenarioTest {
                 return json.jsonMapper().createObjectNode().put("revision", rev).put("total", rev * 1000L);
             }
             if (route == ShopRoute.CHECKOUT && status == 201) {
-                int n = checkoutCalls.incrementAndGet();
-                long orderId = n <= 2 ? 101L : 102L;
-                return json.jsonMapper().createObjectNode().put("id", orderId);
+                return checkoutCalls.incrementAndGet() <= 2 ? firstOrder : secondOrder;
             }
             if (route == ShopRoute.ORDER && status == 200) {
-                return orderBody(101L);
+                return readOrder.get();
             }
             return json.jsonMapper().createObjectNode();
         });
@@ -591,19 +596,19 @@ class BenignUserScenarioTest {
                 .put("accessToken", token).put("tokenType", "Bearer").put("expiresIn", 900);
     }
 
-    private JsonNode orderBody(long orderId) {
+    private JsonNode orderBody(long orderId, long cartRevision, long total) {
         var order = json.jsonMapper().createObjectNode()
                 .put("id", orderId)
                 .put("userId", 9L)
                 .put("cartId", 9L)
-                .put("cartRevision", 1L)
-                .put("subtotal", 3000L)
+                .put("cartRevision", cartRevision)
+                .put("subtotal", total)
                 .put("discount", 0L)
-                .put("total", 3000L)
+                .put("total", total)
                 .put("currency", "RUB");
         order.putArray("items").addObject()
                 .put("productId", 1L).put("name", "Item").put("quantity", 1)
-                .put("unitPrice", 3000L).put("lineTotal", 3000L);
+                .put("unitPrice", total).put("lineTotal", total);
         return order;
     }
 
