@@ -157,7 +157,7 @@ public interface DefaultApi {
     String PATH_START_TRIAL = "/trials";
     /**
      * POST /trials
-     * Создать и сразу запустить VULNERABLE, затем PROTECTED. Без seed Control выбирает его и возвращает в trial. Повтор ключа/тела - тот же trial; другой body или занятый слот - 409.
+     * Создать и сразу запустить VULNERABLE, затем PROTECTED. Без seed Control выбирает его и возвращает в trial. Повтор проверки - новый запрос с families, seed и businessTimeBase из исходного trial. Повтор ключа/тела - тот же trial; другой body или занятый слот - 409.
      *
      * @param idempotencyKey  (required)
      * @param createTrialRequest  (required)

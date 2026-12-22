@@ -1,5 +1,8 @@
 package lab.control.trial;
 
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
@@ -34,14 +37,18 @@ public class TrialService {
     }
 
     @Transactional
-    public StartResult create(UUID key, List<String> families, Integer requestedSeed) {
+    public StartResult create(UUID key, List<String> families, Integer requestedSeed, String requestedName,
+                              OffsetDateTime requestedBusinessTimeBase) {
         List<String> normalizedFamilies = families.stream().sorted().toList();
+        OffsetDateTime base = normalize(requestedBusinessTimeBase);
         var active = repository.lockSlot();
         var previous = repository.findRequest(key);
         if (previous.isPresent()) {
             var request = previous.get();
             if (!request.families().equals(normalizedFamilies)
-                    || !Objects.equals(request.requestedSeed(), requestedSeed)) {
+                    || !Objects.equals(request.requestedSeed(), requestedSeed)
+                    || !Objects.equals(request.requestedName(), requestedName)
+                    || !sameInstant(request.requestedBusinessTimeBase(), base)) {
                 throw new ResponseStatusException(HttpStatus.CONFLICT, "Idempotency-Key уже использован с другим запросом");
             }
             return new StartResult(request, true);
@@ -53,9 +60,18 @@ public class TrialService {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Слот предыдущего эксперимента ещё занят");
         }
         int seed = requestedSeed != null ? requestedSeed : ThreadLocalRandom.current().nextInt(Integer.MAX_VALUE);
-        var trial = repository.insert(UUID.randomUUID(), normalizedFamilies, seed, key, requestedSeed);
+        var trial = repository.insert(UUID.randomUUID(), normalizedFamilies, seed, key, requestedSeed,
+                requestedName, base);
         afterCommit(() -> execution.start(trial));
         return new StartResult(trial, false);
+    }
+
+    private static OffsetDateTime normalize(OffsetDateTime value) {
+        return value == null ? null : value.toInstant().truncatedTo(ChronoUnit.MICROS).atOffset(ZoneOffset.UTC);
+    }
+
+    private static boolean sameInstant(OffsetDateTime left, OffsetDateTime right) {
+        return left == null ? right == null : right != null && left.isEqual(right);
     }
 
     @Transactional(readOnly = true)

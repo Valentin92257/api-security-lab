@@ -47,7 +47,7 @@ class ControlRecoveryIntegrationTest {
             try (var application = startControl()) {
                 var repository = application.getBean(TrialRepository.class);
                 var transaction = new TransactionTemplate(application.getBean(PlatformTransactionManager.class));
-                original = transaction.execute(status -> repository.insert(UUID.randomUUID(), List.of("BOLA"), 42, key, null));
+                original = transaction.execute(status -> repository.insert(UUID.randomUUID(), List.of("BOLA"), 42, key, null, null, null));
                 assertThat(original.state()).isEqualTo("PREPARING");
                 application.getBean(StepResultRepository.class).save(new StepResult(original.id(), UUID.randomUUID(),
                         requestId, GatewayTarget.VULNERABLE, "GET", "/api/v1/products", 200,

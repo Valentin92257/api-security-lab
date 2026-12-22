@@ -1,8 +1,12 @@
 package lab.control.http;
 
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
 import java.util.Arrays;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Pattern;
@@ -33,6 +37,8 @@ import org.springframework.web.server.ResponseStatusException;
 @RestController
 public class TrialController implements DefaultApi {
     private static final Pattern UUID_FORMAT = Pattern.compile("(?i)[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}");
+    private static final DateTimeFormatter DEFAULT_NAME =
+            DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", Locale.ROOT);
     private final TrialService trials;
     private final HttpServletRequest httpRequest;
 
@@ -55,7 +61,8 @@ public class TrialController implements DefaultApi {
     @Override
     public ResponseEntity<Trial> startTrial(UUID idempotencyKey, CreateTrialRequest request) {
         var result = trials.create(idempotencyKey,
-                request.getFamilies().stream().map(Enum::name).toList(), request.getSeed());
+                request.getFamilies().stream().map(Enum::name).toList(), request.getSeed(),
+                request.getName(), request.getBusinessTimeBase());
         return ResponseEntity.status(result.replayed() ? HttpStatus.OK : HttpStatus.ACCEPTED)
                 .contentType(MediaType.APPLICATION_JSON)
                 .body(toResponse(result.trial()));
@@ -127,6 +134,13 @@ public class TrialController implements DefaultApi {
         Set<Trial.FamiliesEnum> families = trial.families().stream().map(Trial.FamiliesEnum::valueOf)
                 .collect(Collectors.toCollection(LinkedHashSet::new));
         return new Trial(trial.id(), families, trial.seed(), Trial.StateEnum.valueOf(trial.state()),
-                trial.createdAt(), trial.plannedSteps(), trial.finishedSteps(), trial.cleanupSafe()).error(trial.error());
+                trial.createdAt(), trial.plannedSteps(), trial.finishedSteps(), trial.cleanupSafe())
+                .name(trial.requestedName() != null ? trial.requestedName() : defaultName(trial.createdAt()))
+                .businessTimeBase(trial.businessTimeBase())
+                .error(trial.error());
+    }
+
+    private static String defaultName(OffsetDateTime createdAt) {
+        return "Проверка " + DEFAULT_NAME.format(createdAt.withOffsetSameInstant(ZoneOffset.UTC));
     }
 }

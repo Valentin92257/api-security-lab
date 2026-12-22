@@ -47,12 +47,18 @@ public class TrialRepository {
                 .query(this::map).optional();
     }
 
-    public TrialSnapshot insert(UUID id, List<String> families, int seed, UUID key, Integer requestedSeed) {
+    public TrialSnapshot insert(UUID id, List<String> families, int seed, UUID key, Integer requestedSeed,
+                                String requestedName, OffsetDateTime requestedBusinessTimeBase) {
         TrialSnapshot trial = jdbc.sql("""
-                INSERT INTO control.trials (trial_id, families, seed, idempotency_key, requested_seed, state)
-                VALUES (:id, CAST(:families AS jsonb), :seed, :key, :requestedSeed, 'PREPARING') RETURNING *
+                INSERT INTO control.trials (trial_id, families, seed, idempotency_key, requested_seed,
+                    requested_name, requested_business_time_base, state)
+                VALUES (:id, CAST(:families AS jsonb), :seed, :key, :requestedSeed, :requestedName,
+                    CAST(:requestedBusinessTimeBase AS timestamptz), 'PREPARING') RETURNING *
                 """).param("id", id).param("families", json.writeValueAsString(families))
                 .param("seed", seed).param("key", key).param("requestedSeed", requestedSeed, Types.INTEGER)
+                .param("requestedName", requestedName, Types.VARCHAR)
+                .param("requestedBusinessTimeBase", requestedBusinessTimeBase == null
+                        ? null : requestedBusinessTimeBase.toString(), Types.VARCHAR)
                 .query(this::map).single();
         jdbc.sql("UPDATE control.execution_slot SET trial_id = :id WHERE id = 1")
                 .param("id", id).update();
@@ -219,6 +225,7 @@ public class TrialRepository {
                 rs.getInt("seed"), rs.getObject("requested_seed", Integer.class), rs.getString("state"),
                 rs.getObject("created_at", OffsetDateTime.class),
                 rs.getLong("planned_steps"), rs.getLong("finished_steps"),
-                rs.getBoolean("cleanup_safe"), rs.getString("error"));
+                rs.getBoolean("cleanup_safe"), rs.getString("error"), rs.getString("requested_name"),
+                rs.getObject("requested_business_time_base", OffsetDateTime.class));
     }
 }

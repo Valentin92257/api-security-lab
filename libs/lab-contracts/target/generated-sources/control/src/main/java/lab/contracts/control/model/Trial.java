@@ -7,10 +7,13 @@ import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonValue;
 import java.time.OffsetDateTime;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Set;
 import java.util.UUID;
+import lab.contracts.control.model.RunProgress;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.lang.Nullable;
 import tools.jackson.databind.annotation.JsonDeserialize;
@@ -79,6 +82,13 @@ public class Trial {
   @JsonInclude(JsonInclude.Include.NON_NULL)
   private Integer seed;
 
+  @JsonInclude(JsonInclude.Include.NON_NULL)
+  private @Nullable String name;
+
+  @JsonInclude(JsonInclude.Include.NON_NULL)
+  @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME)
+  private @Nullable OffsetDateTime businessTimeBase;
+
   /**
    * Gets or Sets state
    */
@@ -136,6 +146,9 @@ public class Trial {
 
   @JsonInclude(JsonInclude.Include.NON_NULL)
   private Long finishedSteps;
+
+  @JsonInclude(JsonInclude.Include.NON_NULL)
+  private List<@Valid RunProgress> runs = new ArrayList<>();
 
   @JsonInclude(JsonInclude.Include.NON_NULL)
   private Boolean cleanupSafe;
@@ -231,6 +244,46 @@ public class Trial {
     this.seed = seed;
   }
 
+  public Trial name(@Nullable String name) {
+    this.name = name;
+    return this;
+  }
+
+  /**
+   * Get name
+   * @return name
+   */
+  @Size(min = 1, max = 100) 
+  @JsonProperty("name")
+  public @Nullable String getName() {
+    return name;
+  }
+
+  @JsonProperty("name")
+  public void setName(@Nullable String name) {
+    this.name = name;
+  }
+
+  public Trial businessTimeBase(@Nullable OffsetDateTime businessTimeBase) {
+    this.businessTimeBase = businessTimeBase;
+    return this;
+  }
+
+  /**
+   * Версия тестовых данных; параметры повтора - families
+   * @return businessTimeBase
+   */
+  @Valid 
+  @JsonProperty("businessTimeBase")
+  public @Nullable OffsetDateTime getBusinessTimeBase() {
+    return businessTimeBase;
+  }
+
+  @JsonProperty("businessTimeBase")
+  public void setBusinessTimeBase(@Nullable OffsetDateTime businessTimeBase) {
+    this.businessTimeBase = businessTimeBase;
+  }
+
   public Trial state(StateEnum state) {
     this.state = state;
     return this;
@@ -315,6 +368,34 @@ public class Trial {
     this.finishedSteps = finishedSteps;
   }
 
+  public Trial runs(List<@Valid RunProgress> runs) {
+    this.runs = runs;
+    return this;
+  }
+
+  public Trial addRunsItem(RunProgress runsItem) {
+    if (this.runs == null) {
+      this.runs = new ArrayList<>();
+    }
+    this.runs.add(runsItem);
+    return this;
+  }
+
+  /**
+   * Прогресс по режимам, VULNERABLE затем PROTECTED. Режим, который ещё не начат, имеет state PENDING и runId null.
+   * @return runs
+   */
+  @Size(min = 0, max = 2) 
+  @JsonProperty("runs")
+  public List<@Valid RunProgress> getRuns() {
+    return runs;
+  }
+
+  @JsonProperty("runs")
+  public void setRuns(List<@Valid RunProgress> runs) {
+    this.runs = runs;
+  }
+
   public Trial cleanupSafe(Boolean cleanupSafe) {
     this.cleanupSafe = cleanupSafe;
     return this;
@@ -367,17 +448,20 @@ public class Trial {
     return Objects.equals(this.trialId, trial.trialId) &&
         Objects.equals(this.families, trial.families) &&
         Objects.equals(this.seed, trial.seed) &&
+        Objects.equals(this.name, trial.name) &&
+        Objects.equals(this.businessTimeBase, trial.businessTimeBase) &&
         Objects.equals(this.state, trial.state) &&
         Objects.equals(this.createdAt, trial.createdAt) &&
         Objects.equals(this.plannedSteps, trial.plannedSteps) &&
         Objects.equals(this.finishedSteps, trial.finishedSteps) &&
+        Objects.equals(this.runs, trial.runs) &&
         Objects.equals(this.cleanupSafe, trial.cleanupSafe) &&
         Objects.equals(this.error, trial.error);
   }
 
   @Override
   public int hashCode() {
-    return Objects.hash(trialId, families, seed, state, createdAt, plannedSteps, finishedSteps, cleanupSafe, error);
+    return Objects.hash(trialId, families, seed, name, businessTimeBase, state, createdAt, plannedSteps, finishedSteps, runs, cleanupSafe, error);
   }
 
   @Override
@@ -387,10 +471,13 @@ public class Trial {
     sb.append("    trialId: ").append(toIndentedString(trialId)).append("\n");
     sb.append("    families: ").append(toIndentedString(families)).append("\n");
     sb.append("    seed: ").append(toIndentedString(seed)).append("\n");
+    sb.append("    name: ").append(toIndentedString(name)).append("\n");
+    sb.append("    businessTimeBase: ").append(toIndentedString(businessTimeBase)).append("\n");
     sb.append("    state: ").append(toIndentedString(state)).append("\n");
     sb.append("    createdAt: ").append(toIndentedString(createdAt)).append("\n");
     sb.append("    plannedSteps: ").append(toIndentedString(plannedSteps)).append("\n");
     sb.append("    finishedSteps: ").append(toIndentedString(finishedSteps)).append("\n");
+    sb.append("    runs: ").append(toIndentedString(runs)).append("\n");
     sb.append("    cleanupSafe: ").append(toIndentedString(cleanupSafe)).append("\n");
     sb.append("    error: ").append(toIndentedString(error)).append("\n");
     sb.append("}");
