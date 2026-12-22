@@ -184,24 +184,26 @@ main.frame.login-page {
     border-color: var(--accent); background: var(--blue-fill); color: var(--accent-dark);
 }
 .hint-tip {
-    position: absolute; z-index: 4; top: calc(100% + 8px); left: 0; display: none;
-    width: max-content; max-width: min(340px, calc(100vw - 32px)); padding: 10px 12px;
-    border: 1px solid var(--line-strong); border-radius: var(--control-radius);
-    background: var(--navy); color: #e6eefc; font-size: .8125rem; font-weight: 400; line-height: 1.45; text-align: left;
-    box-shadow: 0 12px 32px rgb(16 30 53 / 22%);
+    position: fixed; z-index: 20; top: 0; left: 0; display: none;
+    width: max-content; max-width: min(340px, calc(100vw - 24px)); padding: 10px 12px;
+    border: 1px solid var(--line); border-radius: var(--control-radius);
+    background: var(--surface); color: var(--muted); font-size: .8125rem; font-weight: 400; line-height: 1.45; text-align: left;
+    box-shadow: 0 12px 32px rgb(16 30 53 / 14%);
 }
-.hint-tip strong { display: block; margin-bottom: 4px; color: white; font-size: .875rem; }
+.hint-tip strong { display: block; margin-bottom: 4px; color: var(--ink); font-size: .875rem; }
 .hint-tip span { display: block; }
 .hint-tip span + span { margin-top: 6px; }
 .hint:hover .hint-tip, .hint:focus-within .hint-tip, .hint-open .hint-tip { display: block; }
-.hint-tip.hint-left { left: auto; right: 0; }
-.hint-tip.hint-up { top: auto; bottom: calc(100% + 8px); }
-.hint-tip.hint-fixed { position: fixed; left: 16px; right: 16px; width: auto; max-width: none; }
-.hint-tip.hint-float { position: fixed; right: auto; }
 input:not([type="checkbox"]), select {
     width: 100%; min-height: 42px; padding: 7px 11px; border: 1px solid var(--line-strong);
     border-radius: var(--control-radius); background: var(--surface); color: var(--ink);
 }
+select {
+    -webkit-appearance: none; appearance: none; padding-right: 34px;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 4.5 6 8l3.5-3.5' fill='none' stroke='%234c607a' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+    background-repeat: no-repeat; background-position: right 12px center; background-size: 12px 12px;
+}
+select:disabled { color: var(--muted); background-color: var(--wash); cursor: not-allowed; }
 input[type="password"], #steps-request-id { font-family: var(--mono); }
 input[aria-invalid="true"] { border-color: var(--red); }
 .filter-row { display: flex; align-items: end; flex-wrap: wrap; gap: 10px 12px; margin-bottom: 12px; }

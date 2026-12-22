@@ -89,42 +89,20 @@ export function hint(title, ...paragraphs) {
         "aria-describedby": id, "aria-expanded": "false"}, "?");
     const element = el("span", {class: "hint"}, mark, tip);
 
-    function clipBox() {
-        for (let node = element.parentElement; node && node !== document.body; node = node.parentElement) {
-            const style = getComputedStyle(node);
-            if (style.overflowX !== "visible" || style.overflowY !== "visible") return node.getBoundingClientRect();
-        }
-        return null;
-    }
-
     function place() {
-        tip.classList.remove("hint-left", "hint-fixed", "hint-up", "hint-float");
-        tip.style.top = "";
-        tip.style.left = "";
-        const viewport = document.documentElement.clientWidth;
-        if (viewport <= 680) {
-            tip.classList.add("hint-fixed");
-            tip.style.top = (mark.getBoundingClientRect().bottom + 8) + "px";
-            return;
-        }
         tip.style.display = "block";
         const box = tip.getBoundingClientRect();
         tip.style.display = "";
-        if (box.right > viewport - 12) tip.classList.add("hint-left");
-        const clip = clipBox();
-        if (!clip || box.bottom <= clip.bottom) return;
-
-        tip.classList.add("hint-up");
-        tip.style.display = "block";
-        const flipped = tip.getBoundingClientRect();
-        tip.style.display = "";
-        if (flipped.top >= clip.top) return;
-
-        tip.classList.remove("hint-up", "hint-left");
-        tip.classList.add("hint-float");
-        const markBox = mark.getBoundingClientRect();
-        tip.style.top = Math.max(8, Math.min(markBox.bottom + 8, window.innerHeight - box.height - 8)) + "px";
-        tip.style.left = Math.max(16, Math.min(markBox.left, viewport - box.width - 16)) + "px";
+        const anchor = mark.getBoundingClientRect();
+        const width = document.documentElement.clientWidth;
+        const height = document.documentElement.clientHeight;
+        const gap = 8;
+        const margin = 12;
+        const below = anchor.bottom + gap;
+        const above = anchor.top - gap - box.height;
+        const top = below + box.height <= height - margin || above < margin ? below : above;
+        tip.style.top = Math.max(margin, Math.min(top, height - box.height - margin)) + "px";
+        tip.style.left = Math.max(margin, Math.min(anchor.left, width - box.width - margin)) + "px";
     }
 
     let pinned = false;
@@ -138,10 +116,18 @@ export function hint(title, ...paragraphs) {
         element.classList.remove("hint-open");
         mark.setAttribute("aria-expanded", "false");
         document.removeEventListener("pointerdown", outside, true);
+        window.removeEventListener("scroll", place, true);
+        window.removeEventListener("resize", place);
     }
 
-    element.addEventListener("pointerenter", place);
-    element.addEventListener("focusin", place);
+    function open() {
+        place();
+        window.addEventListener("scroll", place, true);
+        window.addEventListener("resize", place);
+    }
+
+    element.addEventListener("pointerenter", open);
+    element.addEventListener("focusin", open);
     element.addEventListener("pointerleave", () => {
         if (!pinned) close();
     });
@@ -159,7 +145,7 @@ export function hint(title, ...paragraphs) {
         pinned = true;
         element.classList.add("hint-open");
         mark.setAttribute("aria-expanded", "true");
-        place();
+        open();
         document.addEventListener("pointerdown", outside, true);
     });
     return element;

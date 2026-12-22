@@ -81,11 +81,13 @@ export function journal({api, notify, signal}, id, query) {
         const requestSignal = AbortSignal.any([signal, local.signal]);
 
         if (!passive) {
-            loadedKey = null;
             alert.replaceChildren();
-            data.replaceChildren(placeholder("Загружаем журнал…", true));
-            pages.update(offset, limit, total, true);
+            if (loadedKey === null) {
+                data.replaceChildren(placeholder("Загружаем журнал…", true));
+                pages.update(offset, limit, total, true);
+            }
         }
+        data.setAttribute("aria-busy", "true");
 
         try {
             const page = await loadPage(requestSignal);
@@ -123,7 +125,10 @@ export function journal({api, notify, signal}, id, query) {
             if (loadedKey === null) data.replaceChildren();
             alert.replaceChildren(problem(error, () => load(loadedKey !== null)));
         } finally {
-            if (current === local) current = null;
+            if (current === local) {
+                current = null;
+                data.removeAttribute("aria-busy");
+            }
             if (!requestSignal.aborted) pages.update(offset, limit, total);
             if (queued && !signal.aborted) {
                 queued = false;
