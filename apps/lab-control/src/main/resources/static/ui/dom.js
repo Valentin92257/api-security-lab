@@ -79,8 +79,82 @@ export function select(id, options) {
     return field;
 }
 
-export function field(label, input, hint) {
-    return el("div", {class: "field"}, el("label", {for: input.id}, label), input, hint);
+let hintSequence = 0;
+
+export function hint(title, ...paragraphs) {
+    const id = "hint-" + (++hintSequence);
+    const tip = el("span", {id, role: "tooltip", class: "hint-tip"},
+        el("strong", null, title), ...paragraphs.map(text => el("span", null, text)));
+    const mark = el("button", {type: "button", class: "hint-mark", "aria-label": "Подробнее: " + title,
+        "aria-describedby": id, "aria-expanded": "false"}, "?");
+    const element = el("span", {class: "hint"}, mark, tip);
+
+    function place() {
+        tip.style.display = "block";
+        const box = tip.getBoundingClientRect();
+        tip.style.display = "";
+        const anchor = mark.getBoundingClientRect();
+        const width = document.documentElement.clientWidth;
+        const height = document.documentElement.clientHeight;
+        const gap = 8;
+        const margin = 12;
+        const below = anchor.bottom + gap;
+        const above = anchor.top - gap - box.height;
+        const top = below + box.height <= height - margin || above < margin ? below : above;
+        tip.style.top = Math.max(margin, Math.min(top, height - box.height - margin)) + "px";
+        tip.style.left = Math.max(margin, Math.min(anchor.left, width - box.width - margin)) + "px";
+    }
+
+    let pinned = false;
+
+    function outside(event) {
+        if (!element.isConnected || !element.contains(event.target)) close();
+    }
+
+    function close() {
+        pinned = false;
+        element.classList.remove("hint-open");
+        mark.setAttribute("aria-expanded", "false");
+        document.removeEventListener("pointerdown", outside, true);
+        window.removeEventListener("scroll", place, true);
+        window.removeEventListener("resize", place);
+    }
+
+    function open() {
+        place();
+        window.addEventListener("scroll", place, true);
+        window.addEventListener("resize", place);
+    }
+
+    element.addEventListener("pointerenter", open);
+    element.addEventListener("focusin", open);
+    element.addEventListener("pointerleave", () => {
+        if (!pinned) close();
+    });
+    element.addEventListener("focusout", () => {
+        if (!pinned) close();
+    });
+    element.addEventListener("keydown", event => {
+        if (event.key === "Escape") close();
+    });
+    mark.addEventListener("click", () => {
+        if (pinned) {
+            close();
+            return;
+        }
+        pinned = true;
+        element.classList.add("hint-open");
+        mark.setAttribute("aria-expanded", "true");
+        open();
+        document.addEventListener("pointerdown", outside, true);
+    });
+    return element;
+}
+
+export function field(label, input, note, mark) {
+    const caption = el("label", {for: input.id}, label);
+    return el("div", {class: "field"},
+        mark ? el("div", {class: "field-head"}, caption, mark) : caption, input, note);
 }
 
 export function pagination(label, onChange) {

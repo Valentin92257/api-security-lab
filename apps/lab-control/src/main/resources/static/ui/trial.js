@@ -68,7 +68,9 @@ export function showTrial(view, id, query) {
         header.replaceChildren(
             el("div", {class: "headline-row"}, el("h1", {class: "page-title"}, name), cancel),
             el("div", {class: "trial-meta"}, stateBadge(trial.state), time(trial.createdAt),
-                el("span", null, "Seed ", el("code", null, trial.seed)), el("span", null, trial.families.join(", "))),
+                el("span", null, "Seed ", el("code", null, trial.seed)), el("span", null, trial.families.join(", ")),
+                el("span", null, "Версия данных ", trial.businessTimeBase ? time(trial.businessTimeBase) : "время создания"),
+                link("Повторить", "/new?from=" + encodeURIComponent(id))),
             el("div", {class: "total-progress"}, progressValue(trial, "Общий прогресс"),
                 badge(trial.cleanupSafe ? "Очистка подтверждена" : "Очистка не подтверждена",
                     trial.cleanupSafe ? "okay" : "neutral")),
@@ -78,7 +80,7 @@ export function showTrial(view, id, query) {
         progress.replaceChildren(...modes.map(mode => {
             const run = trial.runs?.find(item => item.mode === mode);
             return el("article", {class: "run-panel " + mode.toLowerCase()},
-                el("div", {class: "run-title"}, el("h2", null, mode), run ? stateBadge(run.state) : null),
+                el("div", {class: "run-title"}, el("h2", null, mode), run ? (ended && run.state === "PENDING" ? badge("Прогон не начат") : stateBadge(run.state)) : null),
                 run ? progressValue(run, "Прогресс " + mode) : el("p", {class: "muted"}, "Нет данных о прогрессе режима."));
         }));
     }
@@ -112,7 +114,7 @@ function progressValue(state, label) {
     return el("div", {class: "progress-value"},
         el("span", {class: "progress-label"}, label),
         el("span", {class: "progress-count numbers"}, finishedSteps,
-            el("span", {class: "muted"}, " / " + plannedSteps + " шагов")),
+            el("span", {class: "muted"}, plannedSteps > 0 ? " / " + plannedSteps + " шагов" : " шагов")),
         plannedSteps > 0 ? el("progress", {value: Math.min(finishedSteps, plannedSteps),
             max: plannedSteps, "aria-label": label}) : null);
 }

@@ -1,7 +1,9 @@
 import {createControlClient} from "./control.js";
 import {el, field, link, placeholder, problem, uuid} from "./dom.js";
 import {showHistory} from "./history.js";
+import {showLearning} from "./learn.js";
 import {showReport} from "./report.js";
+import {showStart} from "./start.js";
 import {showTrial} from "./trial.js";
 
 const main = document.querySelector("main");
@@ -24,9 +26,11 @@ function render(loginMessage = "", focus = false) {
     screen = new AbortController();
     const signedIn = api.hasSession();
     navigation.hidden = !signedIn;
-    const historyLink = navigation.querySelector(".nav-link");
-    if (signedIn && location.pathname === "/") historyLink.setAttribute("aria-current", "page");
-    else historyLink.removeAttribute("aria-current");
+    const currentPath = location.pathname === "/index.html" ? "/" : location.pathname;
+    for (const item of navigation.querySelectorAll(".nav-link")) {
+        if (signedIn && item.pathname === currentPath) item.setAttribute("aria-current", "page");
+        else item.removeAttribute("aria-current");
+    }
     main.classList.toggle("login-page", !signedIn);
     document.title = "API Security Lab";
     main.replaceChildren();
@@ -37,13 +41,17 @@ function render(loginMessage = "", focus = false) {
         return;
     }
 
-    const view = {api, root: main, signal: screen.signal, notify};
+    const view = {api, root: main, signal: screen.signal, notify, navigate};
     const [, id = "", section, incident] = location.pathname.match(
         /^\/trials\/([^/]+)(?:\/(report|incidents)(?:\/([^/]+))?)?$/,
     ) ?? [];
     const query = new URLSearchParams(location.search);
     if (location.pathname === "/" || location.pathname === "/index.html") {
         showHistory(view);
+    } else if (currentPath === "/new") {
+        showStart(view, query);
+    } else if (currentPath === "/learn") {
+        showLearning(view);
     } else if (uuid.test(id) && !section) {
         showTrial(view, id, query);
     } else if (uuid.test(id) && (!incident || (section === "incidents" && uuid.test(incident)))) {
@@ -54,17 +62,24 @@ function render(loginMessage = "", focus = false) {
     if (focus) main.focus();
 }
 
+function navigate(href) {
+    if (href === location.href) return;
+    history.pushState(null, "", href);
+    window.scrollTo(0, 0);
+    render("", true);
+}
+
 function showLogin(signal, message) {
     document.title = "Доступ оператора | API Security Lab";
     const token = el("input", {
         id: "operator-token", type: "password", required: "", autocomplete: "off",
         spellcheck: "false", "aria-describedby": "token-hint",
     });
-    const submit = el("button", {type: "submit", class: "button primary"}, "Войти");
+    const submit = el("button", {type: "submit", class: "button primary login-submit"}, "Войти");
     const response = el("div", {class: "login-feedback"});
     if (message) response.append(placeholder(message, true));
 
-    const form = el("form", {class: "login-form", method: "post"}, el("h2", null, "Вход в Control"),
+    const form = el("form", {class: "login-form", method: "post"}, el("h2", null, "Доступ оператора"),
         field("Токен оператора", token,
             el("p", {id: "token-hint", class: "muted"}, "Значение ", el("code", null, "LAB_OPERATOR_TOKEN"), " из файла .env.")),
         response, submit);
@@ -104,8 +119,12 @@ function showLogin(signal, message) {
 
     main.append(el("section", {class: "login-layout", "aria-labelledby": "login-title"},
         el("div", {class: "login-intro"},
-            el("h1", {id: "login-title"}, "Доступ оператора"),
-            el("p", null, "Локальный стенд проверки защиты API.")), form));
+            el("img", {class: "login-art", src: "/ui/optical-bench.jpg", alt: "",
+                width: 1440, height: 960, fetchpriority: "high"}),
+            el("div", {class: "login-intro-copy"},
+                el("h1", {id: "login-title"}, "Проверка защиты API"),
+                el("p", null, "Сравнение двух режимов, журнал запросов и разбор инцидентов."))),
+        el("div", {class: "login-side"}, form)));
 }
 
 document.querySelector("#signout").addEventListener("click", () => {
@@ -119,10 +138,7 @@ document.addEventListener("click", event => {
     const anchor = event.target.closest?.("a[data-route]");
     if (!anchor || anchor.origin !== location.origin) return;
     event.preventDefault();
-    if (anchor.href === location.href) return;
-    history.pushState(null, "", anchor.href);
-    window.scrollTo(0, 0);
-    render("", true);
+    navigate(anchor.href);
 });
 
 window.addEventListener("popstate", () => render("", true));

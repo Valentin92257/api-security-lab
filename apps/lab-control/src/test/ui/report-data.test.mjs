@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {fetchRelatedSteps, pairCases, runMetrics} from "../../main/resources/static/ui/report-data.js";
+import {effectTransitions, fetchRelatedSteps, pairCases, runMetrics} from "../../main/resources/static/ui/report-data.js";
 import {collectJournal, exportDocument} from "../../main/resources/static/ui/export-data.js";
 
 test("counts effect by case, detection by episode and precision by assessed incident", () => {
@@ -74,4 +74,33 @@ test("downloads the whole journal as of the first page", async () => {
     assert.deepEqual(pages, [0, 100]);
     assert.deepEqual(seen, [[100, 105], [105, 105]]);
     assert.equal(items.at(-1), 104);
+});
+
+test("compares paired security cases without treating missing results as protection", () => {
+    const item = (caseId, effect, extra = {}) => ({caseId, family: "BOLA", label: "ATTACK", effect, ...extra});
+    const seen = "EFFECT_OBSERVED";
+    const absent = "EFFECT_NOT_OBSERVED";
+    const pairs = pairCases([
+        {mode: "VULNERABLE", cases: [item("limited", seen), item("both", seen), item("reversed", absent),
+            item("neither", absent), item("missing", seen), item("unknown", seen), item("ordinary", absent, {label: "BENIGN"})]},
+        {mode: "PROTECTED", cases: [item("limited", absent, {gatewayDecision: "FORWARDED", detection: "DETECTED"}),
+            item("both", seen), item("reversed", seen), item("neither", absent, {gatewayDecision: "UNKNOWN"}),
+            item("unknown", "INCONCLUSIVE"), item("ordinary", absent, {label: "BENIGN"})]},
+    ]);
+    assert.deepEqual(effectTransitions(pairs), {
+        groups: {vulnerableOnly: ["limited"], both: ["both"], protectedOnly: ["reversed"], absent: ["neither"]},
+        comparable: 4, incomplete: 2, passedWithoutEffect: 1, detectedWithoutEffect: 1,
+    });
+});
+
+test("does not compare cases with conflicting family or traffic labels", () => {
+    const candidate = {caseId: "a", family: "BOLA", label: "ATTACK", effect: "EFFECT_OBSERVED"};
+    for (const change of [{family: "REPLAY"}, {label: "BENIGN"}]) {
+        const result = effectTransitions(pairCases([
+            {mode: "VULNERABLE", cases: [candidate]},
+            {mode: "PROTECTED", cases: [{...candidate, ...change}]},
+        ]));
+        assert.equal(result.comparable, 0);
+        assert.equal(result.incomplete, 1);
+    }
 });

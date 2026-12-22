@@ -1,5 +1,6 @@
-import {button, el, field, link, modes, pagination, placeholder, problem, row, select, table, time, trialHref, uuid} from "./dom.js";
+import {button, el, field, link, modes, pagination, placeholder, problem, select, trialHref, uuid} from "./dom.js";
 import {fetchRelatedSteps, relatedRequestIds} from "./report-data.js";
+import {stepsTable} from "./steps-table.js";
 
 export function journal({api, notify, signal}, id, query) {
     const requestedMode = query.get("mode");
@@ -42,6 +43,7 @@ export function journal({api, notify, signal}, id, query) {
     let allRelated;
     let current;
     let loadedKey = null;
+    let queued = false;
     pages.update(offset, limit, total);
 
     filters.addEventListener("submit", event => {
@@ -69,18 +71,23 @@ export function journal({api, notify, signal}, id, query) {
     });
 
     async function load(passive = false) {
-        if (passive && current) return;
+        if (passive && current) {
+            queued = true;
+            return;
+        }
         current?.abort();
         const local = new AbortController();
         current = local;
         const requestSignal = AbortSignal.any([signal, local.signal]);
 
         if (!passive) {
-            loadedKey = null;
             alert.replaceChildren();
-            data.replaceChildren(placeholder("Загружаем журнал…", true));
-            pages.update(offset, limit, total, true);
+            if (loadedKey === null) {
+                data.replaceChildren(placeholder("Загружаем журнал…", true));
+                pages.update(offset, limit, total, true);
+            }
         }
+        data.setAttribute("aria-busy", "true");
 
         try {
             const page = await loadPage(requestSignal);
@@ -89,22 +96,26 @@ export function journal({api, notify, signal}, id, query) {
             const key = JSON.stringify(page.items);
             if (key !== loadedKey) {
                 const focusedRequest = data.contains(document.activeElement) ? document.activeElement.dataset.copyId : null;
-                const rows = page.items.map(step => {
-                    const identifier = el("code", null, step.requestId);
-                    const copy = button("Копировать", () => copyId(step.requestId, identifier), "copy-button");
-                    copy.dataset.copyId = step.requestId;
-                    copy.setAttribute("aria-label", "Копировать Request ID " + step.requestId);
-                    return row(time(step.startedAt), step.mode,
-                        el("code", {class: "http-route"}, el("strong", null, step.method), " ", step.route),
-                        el("code", null, step.status ?? ""), el("code", null, step.outcome),
-                        el("span", {class: "numbers"}, step.durationMillis + " мс"),
-                        el("span", {class: "request-id"}, identifier, copy));
+                const scroller = passive ? data.querySelector(".table-scroll") : null;
+                const scroll = scroller ? {left: scroller.scrollLeft, top: scroller.scrollTop} : null;
+                const built = stepsTable(page.items, (value, identifier) => {
+                    const copy = button("Копировать", () => copyId(value, identifier), "copy-button");
+                    copy.dataset.copyId = value;
+                    copy.setAttribute("aria-label", "Копировать Request ID " + value);
+                    return copy;
                 });
-                data.replaceChildren(rows.length
-                    ? table("Журнал шагов", ["Начало", "Режим", "Запрос", "HTTP", "Итог", "Длительность", "Request ID"], rows, "steps-table")
-                    : placeholder(offset ? "На этой странице шагов нет." : "Нет шагов для выбранного фильтра."));
+                data.replaceChildren(built ?? placeholder(offset
+                    ? "На этой странице шагов нет."
+                    : "Нет шагов для выбранного фильтра."));
                 if (focusedRequest) {
                     data.querySelector('[data-copy-id="' + CSS.escape(focusedRequest) + '"]')?.focus({preventScroll: true});
+                }
+                if (scroll) {
+                    const next = data.querySelector(".table-scroll");
+                    if (next) {
+                        next.scrollLeft = scroll.left;
+                        next.scrollTop = scroll.top;
+                    }
                 }
                 loadedKey = key;
             }
@@ -114,8 +125,15 @@ export function journal({api, notify, signal}, id, query) {
             if (loadedKey === null) data.replaceChildren();
             alert.replaceChildren(problem(error, () => load(loadedKey !== null)));
         } finally {
-            if (current === local) current = null;
+            if (current === local) {
+                current = null;
+                data.removeAttribute("aria-busy");
+            }
             if (!requestSignal.aborted) pages.update(offset, limit, total);
+            if (queued && !signal.aborted) {
+                queued = false;
+                void load(true);
+            }
         }
     }
 

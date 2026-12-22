@@ -82,3 +82,34 @@ function submillisecond(time) {
     const fraction = time.match(/\.(\d+)/)?.[1] ?? "";
     return Number(fraction.padEnd(9, "0").slice(3, 9));
 }
+
+export function effectTransitions(pairs) {
+    const groups = {vulnerableOnly: [], both: [], protectedOnly: [], absent: []};
+    const findings = {groups, comparable: 0, incomplete: 0, passedWithoutEffect: 0, detectedWithoutEffect: 0};
+
+    for (const pair of pairs) {
+        const vulnerable = pair.get("VULNERABLE");
+        const protectedCase = pair.get("PROTECTED");
+        if (vulnerable?.label !== "ATTACK" && protectedCase?.label !== "ATTACK") continue;
+
+        if (vulnerable?.family !== protectedCase?.family
+            || vulnerable?.label !== "ATTACK" || protectedCase?.label !== "ATTACK"
+            || !confirmedEffects.has(vulnerable.effect) || !confirmedEffects.has(protectedCase.effect)) {
+            findings.incomplete++;
+            continue;
+        }
+
+        const before = vulnerable.effect === "EFFECT_OBSERVED";
+        const after = protectedCase.effect === "EFFECT_OBSERVED";
+        const group = before ? (after ? "both" : "vulnerableOnly") : (after ? "protectedOnly" : "absent");
+        groups[group].push(vulnerable.caseId);
+        findings.comparable++;
+
+        if (!after) {
+            if (protectedCase.gatewayDecision === "FORWARDED") findings.passedWithoutEffect++;
+            if (protectedCase.detection === "DETECTED") findings.detectedWithoutEffect++;
+        }
+    }
+
+    return findings;
+}
