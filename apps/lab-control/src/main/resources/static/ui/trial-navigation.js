@@ -1,10 +1,10 @@
-import {button, el, link, problem, trialHref} from "./dom.js";
+import {button, el, iconButton, link, problem, trialHref} from "./dom.js";
 import {collectJournal, exportDocument} from "./export-data.js";
 
 const sectionLabels = [
     ["parameters", "Параметры запуска"],
-    ["comparison", "Сравнение"],
-    ["incidents", "Инциденты"],
+    ["comparison", "Кейсы"],
+    ["incidents", "Тревоги"],
     ["journal", "Журнал"],
 ];
 
@@ -15,21 +15,21 @@ export function stepsHref(id, mode, kind, key) {
 export function trialNavigation(view, id, current) {
     const base = trialHref(id);
     const items = [
-        ["trial", base, "Ход проверки"],
-        ["report", base + "/report", "Сравнение"],
-        ["incidents", base + "/incidents", "Инциденты"],
+        ["trial", base, "Ход и журнал"],
+        ["report", base + "/report", "Разбор"],
+        ["incidents", base + "/incidents", "Тревоги"],
     ].map(([name, href, label]) => {
         const item = link(label, href, "trial-tab");
         if (name === current) item.setAttribute("aria-current", "page");
         return item;
     });
-    const exportButton = button("Экспорт JSON", () => openExport(view, id, exportButton));
-    return el("nav", {class: "trial-nav", "aria-label": "Страницы испытания"},
+    const exportButton = iconButton("download", "Скачать JSON", () => openExport(view, id, exportButton), "quiet");
+    return el("nav", {class: "trial-nav", "aria-label": "Страницы прогона"},
         el("div", {class: "trial-tabs"}, ...items), exportButton);
 }
 
 function openExport(view, id, opener) {
-    const {root, api, signal: pageSignal, notify} = view;
+    const {api, signal: pageSignal, notify} = view;
     const controller = new AbortController();
     const signal = AbortSignal.any([pageSignal, controller.signal]);
     const dialog = el("dialog", {class: "export-dialog", "aria-labelledby": "export-title"});
@@ -40,7 +40,7 @@ function openExport(view, id, opener) {
     const progress = el("progress", {hidden: "", "aria-label": "Выгрузка журнала"});
     const close = button("Закрыть", () => dialog.close());
     const submit = el("button", {type: "submit", class: "button primary"}, "Скачать JSON");
-    const fields = el("fieldset", {class: "export-fields"}, el("legend", null, "Разделы файла"));
+    const fields = el("fieldset", {class: "export-fields"}, el("legend", null, "Что положить в файл"));
     const checkbox = new Map();
 
     for (const [name, label] of sectionLabels) {
@@ -50,14 +50,14 @@ function openExport(view, id, opener) {
         fields.append(el("label", null, field, label));
     }
     checkbox.get("parameters").checked = true;
-    const form = el("form", null, el("h2", {id: "export-title"}, "Экспорт JSON"), fields, hint, reportError,
+    const form = el("form", null, el("h2", {id: "export-title"}, "Скачать результаты"), fields, hint, reportError,
         feedback, progressText, progress, el("div", {class: "button-row dialog-actions"}, close, submit));
     dialog.append(form);
-    root.append(dialog);
+    opener.closest("main").append(dialog);
 
     let busy = false;
     let report = null;
-    let reportStatus = "Проверяем готовность отчёта…";
+    let reportStatus = "Проверяем, готов ли отчёт...";
     let timer;
 
     dialog.addEventListener("close", () => {
@@ -85,7 +85,7 @@ function openExport(view, id, opener) {
             const payload = exportDocument(sections, {trial, report, steps});
             download(payload, id);
             dialog.close();
-            notify("JSON выгружен");
+            notify("Файл скачан");
         } catch (error) {
             if (!signal.aborted) feedback.replaceChildren(problem(error));
         } finally {
@@ -105,11 +105,11 @@ function openExport(view, id, opener) {
         if (hint.textContent !== reportStatus) hint.textContent = reportStatus;
         hint.hidden = !reportStatus;
         submit.disabled = busy || ![...checkbox.values()].some(field => field.checked && !field.disabled);
-        submit.textContent = busy ? "Готовим файл…" : "Скачать JSON";
+        submit.textContent = busy ? "Готовим файл..." : "Скачать JSON";
     }
 
     function updateProgress(done, total) {
-        progressText.textContent = "Шаги журнала " + done + " / " + total;
+        progressText.textContent = "Запросы: " + done + " из " + total;
         progress.hidden = total === 0;
         progress.max = total || 1;
         progress.value = done;
@@ -122,13 +122,13 @@ function openExport(view, id, opener) {
         } catch (error) {
             if (signal.aborted) return;
             if (error.status === 409) {
-                reportStatus = "Сравнение и инциденты доступны после подготовки отчёта.";
+                reportStatus = "Кейсы и тревоги появятся, когда будет готов отчёт.";
                 timer = setTimeout(readReport, 2000);
             } else {
-                reportStatus = "Сравнение и инциденты недоступны.";
+                reportStatus = "Кейсы и тревоги недоступны.";
                 reportError.replaceChildren(problem(error, () => {
                     reportError.replaceChildren();
-                    reportStatus = "Проверяем готовность отчёта…";
+                    reportStatus = "Проверяем, готов ли отчёт...";
                     update();
                     void readReport();
                 }));

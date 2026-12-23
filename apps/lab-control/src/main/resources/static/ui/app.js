@@ -2,17 +2,20 @@ import {createControlClient} from "./control.js";
 import {el, field, link, placeholder, problem, uuid} from "./dom.js";
 import {showHistory} from "./history.js";
 import {showLearning} from "./learn.js";
+import {lessonContent} from "./lesson-data.js";
 import {showReport} from "./report.js";
+import {simulator} from "./simulator.js";
 import {showStart} from "./start.js";
 import {showTrial} from "./trial.js";
 
 const main = document.querySelector("main");
 const navigation = document.querySelector(".main-nav");
 const notice = document.querySelector("#notice");
+const patience = 600;
 let screen;
 let noticeTimer;
 
-const api = createControlClient(() => render("Сессия завершилась. Войдите снова.", true));
+const api = createControlClient(() => void render({message: "Сессия завершилась. Войдите снова.", focus: true}));
 
 function notify(message) {
     clearTimeout(noticeTimer);
@@ -21,67 +24,83 @@ function notify(message) {
     noticeTimer = setTimeout(() => { notice.hidden = true; }, 3200);
 }
 
-function render(loginMessage = "", focus = false) {
+function render({message = "", focus = false, top = false} = {}) {
     screen?.abort();
-    screen = new AbortController();
+    const controller = new AbortController();
+    screen = controller;
+    const root = document.createDocumentFragment();
+    const shown = Promise.withResolvers();
+    const view = {api, root, signal: controller.signal, notify, navigate, shown: shown.promise};
     const signedIn = api.hasSession();
+    document.title = "API Security Lab";
+    const ready = signedIn ? openScreen(view) : showLogin(view, message);
+    if (!ready) {
+        reveal();
+        return shown.promise;
+    }
+    main.setAttribute("aria-busy", "true");
+    const timer = setTimeout(reveal, patience);
+    controller.signal.addEventListener("abort", () => clearTimeout(timer), {once: true});
+    ready.then(reveal, reveal);
+    return shown.promise;
+
+    function reveal() {
+        if (controller.signal.aborted || !root.hasChildNodes()) return;
+        markSection(signedIn);
+        main.replaceChildren(root);
+        main.removeAttribute("aria-busy");
+        if (top) window.scrollTo(0, 0);
+        if (focus) (signedIn ? main : main.querySelector("input")).focus({preventScroll: true});
+        shown.resolve();
+    }
+}
+
+function openScreen(view) {
+    const {root} = view;
+    const path = currentPath();
+    const [, id = "", section, incident] = path.match(/^\/trials\/([^/]+)(?:\/(report|incidents)(?:\/([^/]+))?)?$/) ?? [];
+    const query = new URLSearchParams(location.search);
+    if (path === "/") return showHistory(view);
+    if (path === "/new") return showStart(view, query);
+    if (path === "/learn") return showLearning(view, query);
+    if (uuid.test(id) && !section) return showTrial(view, id, query);
+    if (uuid.test(id) && (!incident || (section === "incidents" && uuid.test(incident)))) {
+        return showReport(view, id, section, incident, query);
+    }
+    root.append(el("h1", null, "Такой страницы нет"), link("Вернуться к прогонам", "/"));
+}
+
+function currentPath() {
+    return location.pathname === "/index.html" ? "/" : location.pathname;
+}
+
+function markSection(signedIn) {
+    const path = currentPath();
     navigation.hidden = !signedIn;
-    const currentPath = location.pathname === "/index.html" ? "/" : location.pathname;
     for (const item of navigation.querySelectorAll(".nav-link")) {
-        if (signedIn && item.pathname === currentPath) item.setAttribute("aria-current", "page");
+        const inside = item.pathname === path || (item.pathname === "/" && path.startsWith("/trials/"));
+        if (signedIn && inside) item.setAttribute("aria-current", "page");
         else item.removeAttribute("aria-current");
     }
-    main.classList.toggle("login-page", !signedIn);
-    document.title = "API Security Lab";
-    main.replaceChildren();
-
-    if (!signedIn) {
-        showLogin(screen.signal, loginMessage);
-        if (focus) main.querySelector("input").focus();
-        return;
-    }
-
-    const view = {api, root: main, signal: screen.signal, notify, navigate};
-    const [, id = "", section, incident] = location.pathname.match(
-        /^\/trials\/([^/]+)(?:\/(report|incidents)(?:\/([^/]+))?)?$/,
-    ) ?? [];
-    const query = new URLSearchParams(location.search);
-    if (location.pathname === "/" || location.pathname === "/index.html") {
-        showHistory(view);
-    } else if (currentPath === "/new") {
-        showStart(view, query);
-    } else if (currentPath === "/learn") {
-        showLearning(view);
-    } else if (uuid.test(id) && !section) {
-        showTrial(view, id, query);
-    } else if (uuid.test(id) && (!incident || (section === "incidents" && uuid.test(incident)))) {
-        showReport(view, id, section, incident, query);
-    } else {
-        main.append(el("h1", null, "Страница не найдена"), link("Открыть историю", "/"));
-    }
-    if (focus) main.focus();
 }
 
 function navigate(href) {
     if (href === location.href) return;
     history.pushState(null, "", href);
-    window.scrollTo(0, 0);
-    render("", true);
+    void render({focus: true, top: true});
 }
 
-function showLogin(signal, message) {
-    document.title = "Доступ оператора | API Security Lab";
+function showLogin({root, signal}, message) {
+    document.title = "Вход | API Security Lab";
     const token = el("input", {
-        id: "operator-token", type: "password", required: "", autocomplete: "off",
+        id: "operator-token", type: "password", required: true, autocomplete: "off",
         spellcheck: "false", "aria-describedby": "token-hint",
     });
-    const submit = el("button", {type: "submit", class: "button primary login-submit"}, "Войти");
-    const response = el("div", {class: "login-feedback"});
-    if (message) response.append(placeholder(message, true));
-
-    const form = el("form", {class: "login-form", method: "post"}, el("h2", null, "Доступ оператора"),
+    const submit = el("button", {type: "submit", class: "button primary large"}, "Войти");
+    const response = el("div", null, message ? placeholder(message, true) : null);
+    const form = el("form", {class: "login-form", method: "post"}, el("h2", null, "Вход на стенд"),
         field("Токен оператора", token,
-            el("p", {id: "token-hint", class: "muted"}, "Значение ", el("code", null, "LAB_OPERATOR_TOKEN"), " из файла .env.")),
+            el("p", {id: "token-hint", class: "muted"}, "Возьмите ", el("code", null, "LAB_OPERATOR_TOKEN"), " из файла .env")),
         response, submit);
 
     form.addEventListener("submit", async event => {
@@ -96,41 +115,37 @@ function showLogin(signal, message) {
         token.removeAttribute("aria-invalid");
         response.replaceChildren();
         submit.disabled = true;
-        submit.textContent = "Проверяем токен…";
+        submit.textContent = "Проверяем токен...";
         try {
             await api.signIn(candidate, signal);
+            await render({focus: true, top: true});
             token.value = "";
-            render("", true);
         } catch (error) {
             if (signal.aborted) return;
+            submit.disabled = false;
+            submit.textContent = "Войти";
             if (error.status === 401 || error.status === 403) {
-                response.replaceChildren(problem({message: "Токен не принят", requestId: error.requestId}));
+                response.replaceChildren(problem({message: "Токен не подошёл. Проверьте значение в .env", requestId: error.requestId}));
                 token.value = "";
                 token.setAttribute("aria-invalid", "true");
                 token.focus();
             } else {
                 response.replaceChildren(problem(error));
             }
-        } finally {
-            submit.disabled = false;
-            submit.textContent = "Войти";
         }
     });
 
-    main.append(el("section", {class: "login-layout", "aria-labelledby": "login-title"},
-        el("div", {class: "login-intro"},
-            el("img", {class: "login-art", src: "/ui/optical-bench.jpg", alt: "",
-                width: 1440, height: 960, fetchpriority: "high"}),
-            el("div", {class: "login-intro-copy"},
-                el("h1", {id: "login-title"}, "Проверка защиты API"),
-                el("p", null, "Сравнение двух режимов, журнал запросов и разбор инцидентов."))),
-        el("div", {class: "login-side"}, form)));
+    root.append(el("div", {class: "login"},
+        el("div", {class: "login-head"},
+            el("h1", null, "Один запрос, два магазина"),
+            el("p", {class: "lead"}, "Подставьте чужой номер заказа и посмотрите, какой магазин его отдаст.")),
+        form, el("div", {class: "login-demo"}, simulator("BOLA", lessonContent.BOLA.task))));
 }
 
 document.querySelector("#signout").addEventListener("click", () => {
     api.signOut();
     notice.hidden = true;
-    render("", true);
+    void render({focus: true, top: true});
 });
 
 document.addEventListener("click", event => {
@@ -141,5 +156,5 @@ document.addEventListener("click", event => {
     navigate(anchor.href);
 });
 
-window.addEventListener("popstate", () => render("", true));
-render();
+window.addEventListener("popstate", () => void render({focus: true}));
+void render();

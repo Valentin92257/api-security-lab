@@ -1,56 +1,66 @@
-import {badge, button, el, finalStates, link, modes, placeholder, problem, stateBadge, time, trialName} from "./dom.js";
+import {button, el, finalStates, link, loader, modeClass, modes, modeTag, plural, problem, stateTag, time, trialHref, trialName} from "./dom.js";
+import {term} from "./glossary.js";
 import {journal} from "./journal.js";
+import {lessonNames} from "./learning-data.js";
 import {trialNavigation} from "./trial-navigation.js";
 
 export function showTrial(view, id, query) {
     const {api, root, signal} = view;
-    const header = el("header", {class: "trial-header"});
-    const progress = el("section", {class: "run-grid", "aria-label": "Прогоны"});
-    const warning = el("div");
+    const header = el("header", {class: "trial-head"});
+    const progress = el("section", {class: "progress", "aria-label": "Ход прогона"});
+    const warning = el("div", null, loader("Загружаем прогон..."));
     const cancellation = el("div");
     const stream = journal(view, id, query);
-    const cancel = button("Отменить проверку", cancelTrial, "button danger-button");
-    const data = el("div", {hidden: ""}, header, trialNavigation(view, id, "trial"), cancellation, progress, stream.element);
+    const cancel = button("Остановить прогон", cancelTrial);
+    const data = el("div", {class: "stack wide", hidden: true}, header, trialNavigation(view, id, "trial"), cancellation, progress, stream.element);
+    root.append(el("p", {class: "crumbs"}, link("Прогоны", "/")), warning, data);
 
-    root.append(el("div", {class: "breadcrumb"}, link("История", "/")), warning, data);
-    warning.append(placeholder("Загружаем проверку…", true));
+    const lanes = new Map(modes.map(mode => {
+        const bar = el("i");
+        const count = el("span", {class: "numbers"});
+        const state = el("span", {class: "lane-state"});
+        return [mode, {bar, count, state, element: el("div", {class: "lane " + modeClass[mode]}, modeTag(mode),
+            el("div", {class: "lane-track", "aria-hidden": "true"}, bar), count, state)}];
+    }));
+    const banner = el("div", {class: "run-banner", role: "status"});
+    const facts = el("dl", {class: "facts inline"});
+    progress.append(banner, ...[...lanes.values()].map(item => item.element), facts);
+
     let trial;
     let refreshTimer;
     let cancelling = false;
     let cancelAtState = null;
     let refreshing = false;
     signal.addEventListener("abort", () => clearTimeout(refreshTimer), {once: true});
-    void refresh();
+    return refresh();
 
     async function refresh() {
         if (refreshing || signal.aborted) return;
         refreshing = true;
         clearTimeout(refreshTimer);
         try {
-            const next = await api.trial(id, signal);
-            if (signal.aborted) return;
             const first = !trial;
+            const [next] = await Promise.all([api.trial(id, signal), first ? stream.refresh() : null]);
+            if (signal.aborted) return;
             const changed = first || JSON.stringify(trial) !== JSON.stringify(next);
             trial = next;
             if (changed) renderTrial();
             if (first && location.hash === "#journal-title") {
-                const title = stream.element.querySelector("h2");
-                title.focus({preventScroll: true});
-                title.scrollIntoView();
+                void view.shown.then(() => {
+                    const title = stream.element.querySelector("h2");
+                    title.focus({preventScroll: true});
+                    title.scrollIntoView();
+                });
             }
             warning.replaceChildren();
-            void stream.refresh();
+            if (!first) void stream.refresh();
         } catch (error) {
             if (signal.aborted) return;
-            if (!warning.firstChild || warning.firstChild.classList.contains("state")) {
-                warning.replaceChildren(problem(error, refresh));
-            }
+            if (!warning.querySelector(".problem")) warning.replaceChildren(problem(error, refresh));
             if (trial) void stream.refresh();
         } finally {
             refreshing = false;
-            if (!signal.aborted && trial && !finalStates.has(trial.state)) {
-                refreshTimer = setTimeout(refresh, 2000);
-            }
+            if (!signal.aborted && trial && !finalStates.has(trial.state)) refreshTimer = setTimeout(refresh, 2000);
         }
     }
 
@@ -63,26 +73,34 @@ export function showTrial(view, id, query) {
         if (cancelAtState !== trial.state) cancelAtState = null;
         cancel.hidden = ended;
         cancel.disabled = cancelling || cancelAtState !== null;
-        cancel.textContent = cancelling || cancelAtState ? "Отмена запрошена" : "Отменить проверку";
+        cancel.textContent = cancel.disabled ? "Останавливаем..." : "Остановить прогон";
 
-        header.replaceChildren(
-            el("div", {class: "headline-row"}, el("h1", {class: "page-title"}, name), cancel),
-            el("div", {class: "trial-meta"}, stateBadge(trial.state), time(trial.createdAt),
-                el("span", null, "Seed ", el("code", null, trial.seed)), el("span", null, trial.families.join(", ")),
-                el("span", null, "Версия данных ", trial.businessTimeBase ? time(trial.businessTimeBase) : "время создания"),
-                link("Повторить", "/new?from=" + encodeURIComponent(id))),
-            el("div", {class: "total-progress"}, progressValue(trial, "Общий прогресс"),
-                badge(trial.cleanupSafe ? "Очистка подтверждена" : "Очистка не подтверждена",
-                    trial.cleanupSafe ? "okay" : "neutral")),
-        );
-        if (trial.error) header.append(problem(new Error(trial.error)));
+        header.replaceChildren(el("h1", null, name),
+            el("div", {class: "button-row"}, stateTag(trial.state), cancel,
+                link("Повторить", "/new?from=" + encodeURIComponent(id), "button")));
         if (restoreFocus && !cancel.hidden && !cancel.disabled) cancel.focus({preventScroll: true});
-        progress.replaceChildren(...modes.map(mode => {
+
+        const message = narration(trial);
+        if (banner.dataset.message !== message) {
+            banner.dataset.message = message;
+            banner.replaceChildren(el("p", null, message),
+                ended ? link("Разобрать результаты", trialHref(id) + "/report", "button primary") : "");
+        }
+        for (const [mode, lane] of lanes) {
             const run = trial.runs?.find(item => item.mode === mode);
-            return el("article", {class: "run-panel " + mode.toLowerCase()},
-                el("div", {class: "run-title"}, el("h2", null, mode), run ? (ended && run.state === "PENDING" ? badge("Прогон не начат") : stateBadge(run.state)) : null),
-                run ? progressValue(run, "Прогресс " + mode) : el("p", {class: "muted"}, "Нет данных о прогрессе режима."));
-        }));
+            const planned = run?.plannedSteps ?? 0;
+            const finished = run?.finishedSteps ?? 0;
+            lane.bar.style.transform = "scaleX(" + (planned ? Math.min(1, finished / planned) : 0) + ")";
+            lane.count.textContent = run ? finished + (planned ? " из " + planned : "") : "";
+            lane.state.replaceChildren(!run ? "Нет данных" : ended && run.state === "PENDING" ? "Не начинался" : stateTag(run.state));
+        }
+        facts.replaceChildren(
+            fact("Запросов", trial.finishedSteps + (trial.plannedSteps ? " из " + trial.plannedSteps : "")),
+            fact(term("seed"), el("code", null, trial.seed)),
+            fact(term("base"), trial.businessTimeBase ? time(trial.businessTimeBase) : "время запуска"),
+            fact("Запущен", time(trial.createdAt)),
+            fact(term("cleanup"), trial.cleanupSafe ? "подтверждена" : ended ? "не подтверждена" : "после прогона"),
+            fact("Атаки", trial.families.map(key => lessonNames.get(key) ?? key).join(", ")));
     }
 
     async function cancelTrial() {
@@ -90,7 +108,7 @@ export function showTrial(view, id, query) {
         const state = trial.state;
         cancelling = true;
         cancel.disabled = true;
-        cancel.textContent = "Отмена запрошена";
+        cancel.textContent = "Останавливаем...";
         cancellation.replaceChildren();
         try {
             await api.cancel(id, signal);
@@ -103,18 +121,25 @@ export function showTrial(view, id, query) {
             cancelling = false;
             if (!signal.aborted) {
                 cancel.disabled = cancelAtState !== null;
-                if (!cancelAtState) cancel.textContent = "Отменить проверку";
+                if (!cancelAtState) cancel.textContent = "Остановить прогон";
             }
         }
     }
 }
 
-function progressValue(state, label) {
-    const {finishedSteps, plannedSteps} = state;
-    return el("div", {class: "progress-value"},
-        el("span", {class: "progress-label"}, label),
-        el("span", {class: "progress-count numbers"}, finishedSteps,
-            el("span", {class: "muted"}, plannedSteps > 0 ? " / " + plannedSteps + " шагов" : " шагов")),
-        plannedSteps > 0 ? el("progress", {value: Math.min(finishedSteps, plannedSteps),
-            max: plannedSteps, "aria-label": label}) : null);
+export function narration(trial) {
+    const active = trial.runs?.find(run => !finalStates.has(run.state) && run.state !== "PENDING");
+    const place = active?.mode === "PROTECTED" ? "магазин с защитой" : "магазин без защиты";
+    if (trial.error) return trial.error;
+    if (trial.state === "PREPARING") return "Готовим данные: покупателей, заказы и купоны.";
+    if (trial.state === "RUNNING") return "Проверяем " + place + ". Те же запросы получат оба магазина.";
+    if (trial.state === "FINALIZING") return "Ждём последние журналы и вывод Detector.";
+    if (trial.state === "COMPLETED") return "Готово: " + plural(trial.finishedSteps, "запрос", "запроса", "запросов") + " в двух магазинах.";
+    if (trial.state === "CANCELLED") return "Прогон остановлен. Сохранено то, что успело выполниться.";
+    if (trial.state === "FAILED") return "Прогон не выполнен.";
+    return "Прогон закончился, но части данных не хватает для вывода.";
+}
+
+function fact(label, value) {
+    return el("div", null, el("dt", null, label), el("dd", null, value));
 }

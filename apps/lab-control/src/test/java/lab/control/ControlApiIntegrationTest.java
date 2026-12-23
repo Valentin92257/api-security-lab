@@ -314,24 +314,24 @@ class ControlApiIntegrationTest {
     void servesPublicOperatorShellWithoutOpeningTheControlApi() throws Exception {
         String origin = "http://localhost:" + port;
         String trial = "/trials/" + UUID.randomUUID();
-        for (String path : List.of("/", "/learn", trial, trial + "/report", trial + "/incidents",
+        for (String path : List.of("/", "/learn", "/new", trial, trial + "/report", trial + "/incidents",
                 trial + "/incidents/" + UUID.randomUUID())) {
             var shell = HTTP.send(HttpRequest.newBuilder(URI.create(origin + path)).GET().build(),
                     HttpResponse.BodyHandlers.ofString());
             assertThat(shell.statusCode()).isEqualTo(200);
             assertThat(shell.headers().firstValue("content-type").orElseThrow()).startsWith("text/html");
             assertThat(shell.headers().firstValue("content-security-policy").orElseThrow())
-                    .contains("frame-ancestors 'none'", "connect-src 'self'", "img-src 'self'");
+                    .contains("frame-ancestors 'none'", "connect-src 'self'", "img-src 'self'", "font-src 'self'");
             assertThat(shell.body()).contains("/ui/app.js");
         }
         var script = HTTP.send(HttpRequest.newBuilder(URI.create(origin + "/ui/app.js")).GET().build(),
                 HttpResponse.BodyHandlers.ofString());
         assertThat(script.statusCode()).isEqualTo(200);
         assertThat(script.headers().firstValue("content-type").orElseThrow()).contains("javascript");
-        var image = HTTP.send(HttpRequest.newBuilder(URI.create(origin + "/ui/optical-bench.jpg")).GET().build(),
+        var font = HTTP.send(HttpRequest.newBuilder(URI.create(origin + "/ui/commissioner.woff2")).GET().build(),
                 HttpResponse.BodyHandlers.discarding());
-        assertThat(image.statusCode()).isEqualTo(200);
-        assertThat(image.headers().firstValue("content-type").orElseThrow()).startsWith("image/jpeg");
+        assertThat(font.statusCode()).isEqualTo(200);
+        assertThat(font.headers().firstValue("content-type").orElseThrow()).isEqualTo("font/woff2");
         assertThat(send("GET", "/scenarios", null, null, null).statusCode()).isEqualTo(401);
         assertThat(send("GET", "/trials/" + UUID.randomUUID(), null, null, null).statusCode()).isEqualTo(401);
     }

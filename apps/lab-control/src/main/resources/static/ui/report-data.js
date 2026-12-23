@@ -2,6 +2,17 @@ const confirmedEffects = new Set(["EFFECT_OBSERVED", "EFFECT_NOT_OBSERVED"]);
 const attackDetections = new Set(["DETECTED", "MISSED"]);
 const benignDetections = new Set(["FALSE_POSITIVE", "CLEAN"]);
 
+export const transitions = new Map([
+    ["vulnerableOnly", "Эффект только в VULNERABLE"],
+    ["both", "Эффект в обоих режимах"],
+    ["protectedOnly", "Эффект только в PROTECTED"],
+    ["absent", "Эффекта нет ни в одном режиме"],
+    ["incomplete", "Неполные данные"],
+    ["benign", "Обычный трафик"],
+]);
+
+export const verdictKeys = ["TRUE_POSITIVE", "FALSE_POSITIVE", "UNASSESSED"];
+
 export function attackEffect(cases) {
     const assessed = cases.filter(item => item.label === "ATTACK" && confirmedEffects.has(item.effect));
     return {count: assessed.filter(item => item.effect === "EFFECT_OBSERVED").length, total: assessed.length};
@@ -83,33 +94,51 @@ function submillisecond(time) {
     return Number(fraction.padEnd(9, "0").slice(3, 9));
 }
 
+export function caseTransition(pair) {
+    const vulnerable = pair.get("VULNERABLE");
+    const guarded = pair.get("PROTECTED");
+    if (vulnerable?.label !== "ATTACK" && guarded?.label !== "ATTACK") return "benign";
+
+    if (vulnerable?.family !== guarded?.family
+        || vulnerable?.label !== "ATTACK" || guarded?.label !== "ATTACK"
+        || !confirmedEffects.has(vulnerable.effect) || !confirmedEffects.has(guarded.effect)) {
+        return "incomplete";
+    }
+
+    const before = vulnerable.effect === "EFFECT_OBSERVED";
+    const after = guarded.effect === "EFFECT_OBSERVED";
+    return before ? (after ? "both" : "vulnerableOnly") : (after ? "protectedOnly" : "absent");
+}
+
 export function effectTransitions(pairs) {
     const groups = {vulnerableOnly: [], both: [], protectedOnly: [], absent: []};
     const findings = {groups, comparable: 0, incomplete: 0, passedWithoutEffect: 0, detectedWithoutEffect: 0};
 
     for (const pair of pairs) {
-        const vulnerable = pair.get("VULNERABLE");
-        const protectedCase = pair.get("PROTECTED");
-        if (vulnerable?.label !== "ATTACK" && protectedCase?.label !== "ATTACK") continue;
-
-        if (vulnerable?.family !== protectedCase?.family
-            || vulnerable?.label !== "ATTACK" || protectedCase?.label !== "ATTACK"
-            || !confirmedEffects.has(vulnerable.effect) || !confirmedEffects.has(protectedCase.effect)) {
+        const group = caseTransition(pair);
+        if (group === "benign") continue;
+        if (group === "incomplete") {
             findings.incomplete++;
             continue;
         }
 
-        const before = vulnerable.effect === "EFFECT_OBSERVED";
-        const after = protectedCase.effect === "EFFECT_OBSERVED";
-        const group = before ? (after ? "both" : "vulnerableOnly") : (after ? "protectedOnly" : "absent");
-        groups[group].push(vulnerable.caseId);
+        const guarded = pair.get("PROTECTED");
+        groups[group].push(pair.get("VULNERABLE").caseId);
         findings.comparable++;
 
-        if (!after) {
-            if (protectedCase.gatewayDecision === "FORWARDED") findings.passedWithoutEffect++;
-            if (protectedCase.detection === "DETECTED") findings.detectedWithoutEffect++;
+        if (group === "vulnerableOnly" || group === "absent") {
+            if (guarded.gatewayDecision === "FORWARDED") findings.passedWithoutEffect++;
+            if (guarded.detection === "DETECTED") findings.detectedWithoutEffect++;
         }
     }
 
     return findings;
+}
+
+export function verdictCounts(entries) {
+    const counts = {TRUE_POSITIVE: 0, FALSE_POSITIVE: 0, UNASSESSED: 0};
+    for (const entry of entries) {
+        if (Object.hasOwn(counts, entry.verdict)) counts[entry.verdict]++;
+    }
+    return counts;
 }

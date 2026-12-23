@@ -1,184 +1,136 @@
+import {icon} from "./icons.js";
+
 export const modes = ["VULNERABLE", "PROTECTED"];
+export const modeNames = {VULNERABLE: "Без защиты", PROTECTED: "С защитой"};
+export const modeClass = {VULNERABLE: "is-open", PROTECTED: "is-shut"};
 export const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 export const finalStates = new Set(["COMPLETED", "FAILED", "CANCELLED", "INCONCLUSIVE"]);
 
-const dateFormat = new Intl.DateTimeFormat("ru-RU", {dateStyle: "medium", timeStyle: "medium"});
+const dateFormat = new Intl.DateTimeFormat("ru-RU", {day: "numeric", month: "long", hour: "2-digit", minute: "2-digit"});
+const fullFormat = new Intl.DateTimeFormat("ru-RU", {dateStyle: "long", timeStyle: "medium"});
+const clockFormat = new Intl.DateTimeFormat("ru-RU", {timeStyle: "medium"});
+const pluralRules = new Intl.PluralRules("ru-RU");
 const stateLabels = {
-    PENDING: ["Ожидает запуска", "neutral"],
-    PREPARING: ["Подготовка", "active"],
-    RUNNING: ["Выполняется", "active"],
-    FINALIZING: ["Завершение", "active"],
-    COMPLETED: ["Завершено", "okay"],
-    FAILED: ["Ошибка", "danger"],
-    CANCELLED: ["Отменено", "neutral"],
-    INCONCLUSIVE: ["Неполный результат", "warn"],
+    PENDING: ["Ждёт очереди", "clock"],
+    PREPARING: ["Готовим данные", "spin"],
+    RUNNING: ["Идёт", "spin"],
+    FINALIZING: ["Собираем отчёт", "spin"],
+    COMPLETED: ["Завершён", "check"],
+    FAILED: ["Ошибка", "cross"],
+    CANCELLED: ["Отменён", "stop"],
+    INCONCLUSIVE: ["Данные неполные", "question"],
 };
 
 export function el(tag, attrs, ...children) {
     const element = document.createElement(tag);
     for (const [key, value] of Object.entries(attrs ?? {})) {
-        element.setAttribute(key, value);
+        if (value == null || value === false) continue;
+        if (key === "style") element.style.cssText = value;
+        else if (typeof value === "function") element.addEventListener(key.slice(2), value);
+        else element.setAttribute(key, value === true ? "" : value);
     }
-    element.append(...children.filter(child => child != null));
+    element.append(...children.flat().filter(child => child != null && child !== false));
     return element;
+}
+
+export function plural(count, one, few, many) {
+    const form = pluralRules.select(count);
+    return count + " " + (form === "one" ? one : form === "few" ? few : many);
 }
 
 export function button(label, onClick, className = "button") {
-    const element = el("button", {type: "button", class: className}, label);
-    element.addEventListener("click", onClick);
-    return element;
+    return el("button", {type: "button", class: className, onclick: onClick}, label);
+}
+
+export function iconButton(name, label, onClick, className = "button") {
+    return el("button", {type: "button", class: className, onclick: onClick}, icon(name), el("span", null, label));
 }
 
 export function link(label, href, className = "link") {
-    return el("a", {href, class: className, "data-route": ""}, label);
+    return el("a", {href, class: className, "data-route": true}, label);
 }
 
 export const trialHref = id => "/trials/" + encodeURIComponent(id);
-export const trialName = trial => trial.name || trial.trialId;
+export const trialName = trial => trial.name || "Прогон " + trial.trialId.slice(0, 8);
 
-export function time(value) {
+function formatted(value, format) {
     const date = new Date(value);
-    return el("time", {datetime: value}, Number.isNaN(date.getTime()) ? "—" : dateFormat.format(date));
+    const known = !Number.isNaN(date.getTime());
+    return el("time", {datetime: value, title: known ? fullFormat.format(date) : null}, known ? format.format(date) : "нет данных");
 }
 
-export function badge(label, tone = "neutral") {
-    return el("span", {class: "badge " + tone}, label);
+export const time = value => formatted(value, dateFormat);
+export const fullTime = value => formatted(value, fullFormat);
+export const clock = value => formatted(value, clockFormat);
+
+export function modeTag(mode) {
+    return el("span", {class: "mode-tag " + (modeClass[mode] ?? ""), title: mode},
+        el("span", {class: "swatch", "aria-hidden": "true"}), modeNames[mode] ?? mode);
 }
 
-export function stateBadge(state) {
-    return badge(...(Object.hasOwn(stateLabels, state) ? stateLabels[state] : [state || "Нет данных"]));
+export function stateTag(state) {
+    const [label, sign] = Object.hasOwn(stateLabels, state) ? stateLabels[state] : [state || "Нет данных", "question"];
+    return el("span", {class: "state-tag sign-" + sign}, icon(sign), label);
 }
 
 export function placeholder(text, status = false) {
-    return el("p", status ? {class: "state", role: "status"} : {class: "state"}, text);
+    return el("p", {class: "empty-line", role: status ? "status" : null}, text);
+}
+
+export function loader(text) {
+    return el("p", {class: "empty-line loader", role: "status"}, text);
 }
 
 export function problem(error, retry) {
-    const details = el("div", {role: "alert"}, el("p", null, error.message));
-    if (error.requestId) {
-        details.append(el("p", {class: "muted"}, "Идентификатор запроса ", el("code", null, error.requestId)));
-    }
-    return el("div", {class: "problem"},
-        details, retry ? button("Повторить", retry) : null);
-}
-
-export function table(label, columns, rows, className = "") {
-    return el("div", {class: "table-scroll", tabindex: "0", role: "region", "aria-label": label},
-        el("table", {class: className, "aria-label": label},
-            el("thead", null, el("tr", null, ...columns.map(column => el("th", {scope: "col"}, column)))),
-            el("tbody", null, ...rows)));
-}
-
-export function row(...cells) {
-    return el("tr", null, ...cells.map(cell => el("td", null, cell)));
+    return el("div", {class: "problem", role: "alert"}, icon("cross"),
+        el("div", null, el("p", null, error.message),
+            error.requestId ? el("p", {class: "muted"}, "Идентификатор запроса ", el("code", null, error.requestId)) : null),
+        retry ? button("Повторить", retry) : null);
 }
 
 export function select(id, options) {
-    const field = el("select", {id});
-    for (const [value, label] of options) field.append(el("option", {value}, label));
-    return field;
-}
-
-let hintSequence = 0;
-
-export function hint(title, ...paragraphs) {
-    const id = "hint-" + (++hintSequence);
-    const tip = el("span", {id, role: "tooltip", class: "hint-tip"},
-        el("strong", null, title), ...paragraphs.map(text => el("span", null, text)));
-    const mark = el("button", {type: "button", class: "hint-mark", "aria-label": "Подробнее: " + title,
-        "aria-describedby": id, "aria-expanded": "false"}, "?");
-    const element = el("span", {class: "hint"}, mark, tip);
-
-    function place() {
-        tip.style.display = "block";
-        const box = tip.getBoundingClientRect();
-        tip.style.display = "";
-        const anchor = mark.getBoundingClientRect();
-        const width = document.documentElement.clientWidth;
-        const height = document.documentElement.clientHeight;
-        const gap = 8;
-        const margin = 12;
-        const below = anchor.bottom + gap;
-        const above = anchor.top - gap - box.height;
-        const top = below + box.height <= height - margin || above < margin ? below : above;
-        tip.style.top = Math.max(margin, Math.min(top, height - box.height - margin)) + "px";
-        tip.style.left = Math.max(margin, Math.min(anchor.left, width - box.width - margin)) + "px";
-    }
-
-    let pinned = false;
-
-    function outside(event) {
-        if (!element.isConnected || !element.contains(event.target)) close();
-    }
-
-    function close() {
-        pinned = false;
-        element.classList.remove("hint-open");
-        mark.setAttribute("aria-expanded", "false");
-        document.removeEventListener("pointerdown", outside, true);
-        window.removeEventListener("scroll", place, true);
-        window.removeEventListener("resize", place);
-    }
-
-    function open() {
-        place();
-        window.addEventListener("scroll", place, true);
-        window.addEventListener("resize", place);
-    }
-
-    element.addEventListener("pointerenter", open);
-    element.addEventListener("focusin", open);
-    element.addEventListener("pointerleave", () => {
-        if (!pinned) close();
-    });
-    element.addEventListener("focusout", () => {
-        if (!pinned) close();
-    });
-    element.addEventListener("keydown", event => {
-        if (event.key === "Escape") close();
-    });
-    mark.addEventListener("click", () => {
-        if (pinned) {
-            close();
-            return;
-        }
-        pinned = true;
-        element.classList.add("hint-open");
-        mark.setAttribute("aria-expanded", "true");
-        open();
-        document.addEventListener("pointerdown", outside, true);
-    });
-    return element;
+    return el("select", {id}, ...options.map(([value, label]) => el("option", {value}, label)));
 }
 
 export function field(label, input, note, mark) {
-    const caption = el("label", {for: input.id}, label);
     return el("div", {class: "field"},
-        mark ? el("div", {class: "field-head"}, caption, mark) : caption, input, note);
+        el("div", {class: "field-head"}, el("label", {for: input.id}, label), mark), input, note);
+}
+
+export function segmented(label, options, value, onChange) {
+    const buttons = options.map(([key, text]) => {
+        const item = el("button", {type: "button", "aria-pressed": String(key === value)}, text);
+        item.addEventListener("click", () => set(key, true));
+        return [key, item];
+    });
+
+    function set(next, notify = false) {
+        for (const [key, item] of buttons) item.setAttribute("aria-pressed", String(key === next));
+        if (notify) onChange(next);
+    }
+
+    return {element: el("div", {class: "segmented", role: "group", "aria-label": label}, ...buttons.map(([, item]) => item)), set};
 }
 
 export function pagination(label, onChange) {
     let offset = 0;
     let size = 20;
-    let total = 0;
-    const range = el("span", {class: "range", "aria-live": "polite"});
+    const range = el("span", {class: "muted numbers", "aria-live": "polite"});
     const prev = button("Назад", () => onChange(offset - size));
-    const next = button("Далее", () => onChange(offset + size));
-    const element = el("nav", {class: "pagination", "aria-label": label},
-        range, el("div", {class: "button-row"}, prev, next));
+    const next = button("Дальше", () => onChange(offset + size));
+    const element = el("nav", {class: "pagination", "aria-label": label}, prev, range, next);
 
     return {
         element,
-        update(newOffset, newSize, newTotal, busy = false) {
+        update(newOffset, newSize, total, busy = false) {
             offset = newOffset;
             size = newSize;
-            total = newTotal;
             const end = Math.min(offset + size, total);
-            const summary = total === 0 || offset >= total ? "0 из " + total : (offset + 1) + "–" + end + " из " + total;
+            const summary = offset >= total ? "0 из " + total : (offset + 1) + " - " + end + " из " + total;
             if (range.textContent !== summary) range.textContent = summary;
             prev.disabled = busy || offset < size;
             next.disabled = busy || offset + size >= total || offset + size > 100000;
-            element.hidden = total === 0;
+            element.hidden = total <= size && offset === 0;
         },
     };
 }

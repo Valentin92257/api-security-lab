@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {effectTransitions, fetchRelatedSteps, pairCases, runMetrics} from "../../main/resources/static/ui/report-data.js";
+import {caseTransition, effectTransitions, fetchRelatedSteps, pairCases, runMetrics, verdictCounts} from "../../main/resources/static/ui/report-data.js";
 import {collectJournal, exportDocument} from "../../main/resources/static/ui/export-data.js";
 
 test("counts effect by case, detection by episode and precision by assessed incident", () => {
@@ -103,4 +103,21 @@ test("does not compare cases with conflicting family or traffic labels", () => {
         assert.equal(result.comparable, 0);
         assert.equal(result.incomplete, 1);
     }
+});
+
+test("classifies a case pair by where the effect was observed", () => {
+    const item = (effect, extra = {}) => ({caseId: "a", family: "BOLA", label: "ATTACK", effect, ...extra});
+    const pair = (before, after) => new Map([["VULNERABLE", item(before)], ["PROTECTED", item(after)]]);
+    assert.equal(caseTransition(pair("EFFECT_OBSERVED", "EFFECT_NOT_OBSERVED")), "vulnerableOnly");
+    assert.equal(caseTransition(pair("EFFECT_OBSERVED", "EFFECT_OBSERVED")), "both");
+    assert.equal(caseTransition(pair("EFFECT_NOT_OBSERVED", "EFFECT_OBSERVED")), "protectedOnly");
+    assert.equal(caseTransition(pair("EFFECT_NOT_OBSERVED", "EFFECT_NOT_OBSERVED")), "absent");
+    assert.equal(caseTransition(pair("INCONCLUSIVE", "EFFECT_NOT_OBSERVED")), "incomplete");
+    assert.equal(caseTransition(new Map([["VULNERABLE", item("EFFECT_NOT_OBSERVED", {label: "BENIGN"})]])), "benign");
+    assert.equal(caseTransition(new Map([["PROTECTED", item("EFFECT_OBSERVED")]])), "incomplete");
+});
+
+test("counts incident verdicts and ignores unknown ones", () => {
+    assert.deepEqual(verdictCounts([{verdict: "TRUE_POSITIVE"}, {verdict: "TRUE_POSITIVE"}, {verdict: "UNASSESSED"},
+        {verdict: "OTHER"}, {}]), {TRUE_POSITIVE: 2, FALSE_POSITIVE: 0, UNASSESSED: 1});
 });
