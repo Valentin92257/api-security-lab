@@ -5,12 +5,21 @@ import java.sql.SQLException;
 import java.sql.Types;
 import java.time.OffsetDateTime;
 import java.util.Arrays;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
+import lab.contracts.control.model.CaseResult;
+import lab.contracts.control.model.CaseResult.DetectionEnum;
+import lab.contracts.control.model.CaseResult.LabelEnum;
+import lab.contracts.control.model.IncidentAssessment.VerdictEnum;
+import lab.contracts.control.model.RunReport;
 import lab.contracts.control.model.TrialReport;
 import lab.contracts.json.ContractJsonCodec;
+import lab.contracts.runtime.model.GatewayDecision;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Transactional;
@@ -101,6 +110,9 @@ public class TrialRepository {
         if (cancelled && report.getState() == TrialReport.StateEnum.COMPLETED) {
             report.setState(TrialReport.StateEnum.CANCELLED);
         }
+        for (RunReport run : report.getRuns()) {
+            verifyRequestLinks(id, run);
+        }
         jdbc.sql("INSERT INTO control.trial_reports (trial_id, report) VALUES (:id, CAST(:report AS jsonb))")
                 .param("id", id).param("report", codec.writeAsString(report)).update();
         jdbc.sql("""
@@ -111,6 +123,85 @@ public class TrialRepository {
         if (cleanupSafe) {
             jdbc.sql("UPDATE control.execution_slot SET trial_id = NULL WHERE id = 1 AND trial_id = :id")
                     .param("id", id).update();
+        }
+    }
+
+    private void verifyRequestLinks(UUID trialId, RunReport run) {
+        boolean complete = Boolean.TRUE.equals(run.getGatewayDecisionsComplete());
+        var decisions = run.getGatewayDecisions();
+        if (run.getState() == RunReport.StateEnum.COMPLETED && (!complete || run.getIncidents() == null)) {
+            throw new IllegalArgumentException("Completed run requires final Gateway and Detector results");
+        }
+        if ((complete && decisions == null) || (!complete && decisions != null && decisions.isEmpty())) {
+            throw new IllegalArgumentException("Gateway decisions do not match the completeness flag");
+        }
+        var saved = new HashSet<>(jdbc.sql("""
+                SELECT request_id FROM control.step_results
+                WHERE trial_id = :trialId AND run_id = :runId AND target = :target
+                """).param("trialId", trialId).param("runId", run.getRunId()).param("target", run.getMode().name())
+                .query(UUID.class).list());
+        var byRequest = new HashMap<UUID, GatewayDecision>();
+        if (decisions != null) {
+            for (var decision : decisions) {
+                UUID id = decision.getRequestId();
+                if (!saved.contains(id)) {
+                    throw new IllegalArgumentException("Gateway decision does not belong to this run");
+                }
+                if (byRequest.putIfAbsent(id, decision) != null) {
+                    throw new IllegalArgumentException("Duplicate gateway decision for one request");
+                }
+            }
+        }
+        if (complete && !byRequest.keySet().equals(saved)) {
+            throw new IllegalArgumentException("Missing gateway decisions for saved requests");
+        }
+        var cases = new HashSet<String>();
+        var episodes = new HashMap<String, CaseResult>();
+        for (var check : run.getCases()) {
+            if (!cases.add(check.getCaseId())) {
+                throw new IllegalArgumentException("Duplicate case in run");
+            }
+            if (!saved.containsAll(check.getRequestIds())) {
+                throw new IllegalArgumentException("Case references a request outside this run");
+            }
+            var expected = GatewayDecisionMapper.summarize(check.getRequestIds(), byRequest, complete);
+            if (check.getGatewayDecision() != expected) {
+                throw new IllegalArgumentException("Case gateway decision disagrees with its requests");
+            }
+            var first = episodes.putIfAbsent(check.getEpisodeId(), check);
+            if (first != null && (first.getFamily() != check.getFamily() || first.getLabel() != check.getLabel()
+                    || first.getDetection() != check.getDetection())) {
+                throw new IllegalArgumentException("Cases in one episode disagree on family, label or detection");
+            }
+        }
+        verifyIncidentLinks(run, episodes);
+    }
+
+    private static void verifyIncidentLinks(RunReport run, Map<String, CaseResult> episodes) {
+        if (run.getIncidents() == null) {
+            if (episodes.values().stream().anyMatch(check -> check.getDetection() != DetectionEnum.INCONCLUSIVE)) {
+                throw new IllegalArgumentException("Unavailable incidents require inconclusive detection");
+            }
+            return;
+        }
+        var ids = new HashSet<UUID>();
+        for (var assessment : run.getIncidents()) {
+            if (!ids.add(assessment.getIncident().getIncidentId())) {
+                throw new IllegalArgumentException("Duplicate incident in run");
+            }
+            boolean matchedAttack = false;
+            for (String id : assessment.getMatchedEpisodeIds()) {
+                var episode = episodes.get(id);
+                if (episode == null) {
+                    throw new IllegalArgumentException("Incident references an unknown episode");
+                }
+                matchedAttack |= episode.getLabel() == LabelEnum.ATTACK;
+            }
+            var verdict = assessment.getVerdict();
+            if ((verdict == VerdictEnum.TRUE_POSITIVE && !matchedAttack)
+                    || (verdict == VerdictEnum.FALSE_POSITIVE && matchedAttack)) {
+                throw new IllegalArgumentException("Incident verdict disagrees with its episode labels");
+            }
         }
     }
 

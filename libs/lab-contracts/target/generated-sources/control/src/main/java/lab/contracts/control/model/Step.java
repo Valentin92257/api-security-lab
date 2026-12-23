@@ -256,10 +256,10 @@ public class Step {
   }
 
   /**
-   * Путь без query.
+   * Get route
    * @return route
    */
-  @NotNull @Size(min = 1, max = 2048) 
+  @NotNull @Pattern(regexp = "^/[^?#]*$") @Size(min = 1, max = 2048) 
   @JsonProperty("route")
   public String getRoute() {
     return route;

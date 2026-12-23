@@ -1,6 +1,7 @@
 package lab.shop.secured.service;
 
 import lab.contracts.shop.model.*;
+import lab.shop.api.exception.BadRequestException;
 import lab.shop.api.exception.ConflictException;
 import lab.shop.api.exception.NotFoundException;
 import lab.shop.api.security.AuthUtils;
@@ -14,6 +15,7 @@ import lab.shop.application.service.CheckoutCrypto;
 import lab.shop.application.service.CheckoutSupport;
 import lab.shop.application.service.CheckoutSupport.Pricing;
 import lab.shop.application.service.OrderService;
+import lab.shop.logging.DecisionLog.Decision;
 import lombok.RequiredArgsConstructor;
 import org.springframework.context.annotation.Profile;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -35,6 +37,8 @@ public class ProtectedOrderService implements OrderService {
     private static final int MIN_QUANTITY = 1;
     private static final int MAX_QUANTITY = 99;
     private static final int MAX_DISTINCT_ITEMS = 100;
+    private static final String POLICY_OBJECT_OWNER = "shop.object-owner";
+    private static final String POLICY_CHECKOUT = "shop.checkout";
 
     private final OrderRepository orderRepository;
     private final CartRepository cartRepository;
@@ -47,7 +51,7 @@ public class ProtectedOrderService implements OrderService {
     @Override
     @Transactional
     public CheckoutResult checkout(String idempotencyKey, CheckoutRequest request) {
-        checkoutSupport.validateRequest(idempotencyKey, request);
+        validateCheckoutRequest(idempotencyKey, request);
 
         long userId = AuthUtils.getUserId();
         byte[] keyHash = checkoutCrypto.idempotencyKeyHash(idempotencyKey);
@@ -66,18 +70,33 @@ public class ProtectedOrderService implements OrderService {
 
         Order order = persistOrder(userId, cart, pricing, keyHash, fingerprint, now);
         cartRepository.clear(cart.id(), now);
+        ProtectedInputValidator.recordSecurityDecision(POLICY_CHECKOUT, Decision.ALLOW, "CHECKOUT_ALLOWED");
         return new CheckoutResult(order, false);
     }
 
     @Override
     public Order getOrder(Long orderId) {
+        ProtectedInputValidator.requireValidId(orderId, "orderId");
         long userId = AuthUtils.getUserId();
         OrderResponse stored = orderRepository.findResponse(orderId)
                 .orElseThrow(() -> new NotFoundException("Заказ не найден"));
         if (stored.userId() != userId) {
+            ProtectedInputValidator.recordSecurityDecision(POLICY_OBJECT_OWNER, Decision.BLOCK, "OWNER_MISMATCH");
             throw new NotFoundException("Заказ не найден");
         }
+        ProtectedInputValidator.recordSecurityDecision(POLICY_OBJECT_OWNER, Decision.ALLOW, "OWNER_MATCH");
         return checkoutSupport.deserializeOrder(stored.responseBody());
+    }
+
+    private void validateCheckoutRequest(String idempotencyKey, CheckoutRequest request) {
+        try {
+            checkoutSupport.validateRequest(idempotencyKey, request);
+        } catch (BadRequestException e) {
+            ProtectedInputValidator.recordSecurityDecision(
+                    ProtectedInputValidator.POLICY_REQUEST_VALIDATION, Decision.BLOCK, "INVALID_CHECKOUT_INPUT");
+            throw e;
+        }
+        ProtectedInputValidator.requireValidCheckoutBounds(request);
     }
 
     private void lockIdempotencyScope(long userId, byte[] keyHash) {
@@ -85,6 +104,7 @@ public class ProtectedOrderService implements OrderService {
         try {
             orderRepository.lockIdempotencyKey(lockId, checkoutProperties.keyLockTimeout());
         } catch (PessimisticLockingFailureException e) {
+            ProtectedInputValidator.recordSecurityDecision(POLICY_CHECKOUT, Decision.BLOCK, "KEY_LOCK_TIMEOUT");
             throw new ConflictException("Ожидание блокировки Idempotency-Key истекло", e);
         }
     }
@@ -95,8 +115,11 @@ public class ProtectedOrderService implements OrderService {
             return Optional.empty();
         }
         if (!MessageDigest.isEqual(existing.get().requestFingerprint(), fingerprint)) {
+            ProtectedInputValidator.recordSecurityDecision(
+                    POLICY_CHECKOUT, Decision.BLOCK, "IDEMPOTENCY_FINGERPRINT_MISMATCH");
             throw new ConflictException("Idempotency-Key уже использован с другим телом запроса");
         }
+        ProtectedInputValidator.recordSecurityDecision(POLICY_CHECKOUT, Decision.ALLOW, "IDEMPOTENT_REPLAY");
         return Optional.of(checkoutSupport.deserializeOrder(existing.get().responseBody()));
     }
 
@@ -105,12 +128,16 @@ public class ProtectedOrderService implements OrderService {
                 .orElseThrow(() -> new NotFoundException("Корзина не найдена"));
 
         if (orderRepository.existsForRevision(cart.id(), requestedRevision)) {
+            ProtectedInputValidator.recordSecurityDecision(
+                    POLICY_CHECKOUT, Decision.BLOCK, "CART_REVISION_ALREADY_USED");
             throw new ConflictException("Эта корзина уже оформлена");
         }
         if (cart.revision() != requestedRevision) {
+            ProtectedInputValidator.recordSecurityDecision(POLICY_CHECKOUT, Decision.BLOCK, "CART_REVISION_MISMATCH");
             throw new ConflictException("Неактуальная версия корзины");
         }
         if (cart.items().isEmpty() || cart.items().size() > MAX_DISTINCT_ITEMS) {
+            ProtectedInputValidator.recordSecurityDecision(POLICY_CHECKOUT, Decision.BLOCK, "EMPTY_OR_OVERSIZED_CART");
             throw new ConflictException("Корзина пуста или превышает лимит позиций");
         }
         return cart;
@@ -123,11 +150,17 @@ public class ProtectedOrderService implements OrderService {
 
         for (CartItemSnapshot item : cart.items()) {
             if (!item.published() || item.quantity() < MIN_QUANTITY || item.quantity() > MAX_QUANTITY) {
+                ProtectedInputValidator.recordSecurityDecision(POLICY_CHECKOUT, Decision.BLOCK, "INVALID_CART_ITEM");
                 throw new ConflictException("Недопустимая позиция в корзине: " + item.name());
             }
-            subtotal += item.lineTotal();
+            subtotal = addLineTotalChecked(subtotal, item);
             lineItems.add(item.toDto());
             orderItems.add(new OrderItem(item.productId(), item.quantity(), item.price()));
+        }
+
+        if (subtotal > ProtectedInputValidator.MAX_MONEY) {
+            ProtectedInputValidator.recordSecurityDecision(POLICY_CHECKOUT, Decision.BLOCK, "PRICE_OVERFLOW");
+            throw new ConflictException("Сумма заказа превышает допустимый предел");
         }
 
         Coupon coupon = cart.coupon();
@@ -135,21 +168,52 @@ public class ProtectedOrderService implements OrderService {
         OrderCoupon orderCoupon = null;
         if (coupon != null) {
             if (coupon.getEligibility(now) != CartCoupon.EligibilityEnum.VALID) {
+                ProtectedInputValidator.recordSecurityDecision(POLICY_CHECKOUT, Decision.BLOCK, "COUPON_UNAVAILABLE");
                 throw new ConflictException("Купон истёк или исчерпан");
             }
-            discount = subtotal * coupon.discountPercent() / 100;
+            discount = calculateDiscountChecked(subtotal, coupon.discountPercent());
             orderCoupon = coupon.toOrderCoupon();
         }
 
-        long total = subtotal - discount;
+        long total = subtractChecked(subtotal, discount);
         if (total != quotedTotal) {
+            ProtectedInputValidator.recordSecurityDecision(POLICY_CHECKOUT, Decision.BLOCK, "QUOTED_TOTAL_MISMATCH");
             throw new ConflictException("Итоговая сумма заказа не совпадает с quotedTotal");
         }
         return new Pricing(lineItems, orderItems, subtotal, discount, total, orderCoupon);
     }
 
+    private static long addLineTotalChecked(long subtotal, CartItemSnapshot item) {
+        try {
+            long lineTotal = Math.multiplyExact((long) item.quantity(), item.price());
+            return Math.addExact(subtotal, lineTotal);
+        } catch (ArithmeticException e) {
+            ProtectedInputValidator.recordSecurityDecision(POLICY_CHECKOUT, Decision.BLOCK, "PRICE_OVERFLOW");
+            throw new ConflictException("Переполнение при расчёте стоимости заказа", e);
+        }
+    }
+
+    private static long calculateDiscountChecked(long subtotal, int discountPercent) {
+        try {
+            return Math.multiplyExact(subtotal, discountPercent) / 100L;
+        } catch (ArithmeticException e) {
+            ProtectedInputValidator.recordSecurityDecision(POLICY_CHECKOUT, Decision.BLOCK, "PRICE_OVERFLOW");
+            throw new ConflictException("Переполнение при расчёте скидки заказа", e);
+        }
+    }
+
+    private static long subtractChecked(long subtotal, long discount) {
+        try {
+            return Math.subtractExact(subtotal, discount);
+        } catch (ArithmeticException e) {
+            ProtectedInputValidator.recordSecurityDecision(POLICY_CHECKOUT, Decision.BLOCK, "PRICE_OVERFLOW");
+            throw new ConflictException("Переполнение при расчёте итога заказа", e);
+        }
+    }
+
     private void consumeCoupon(Coupon coupon, Instant now) {
         if (coupon != null && couponRepository.tryConsume(coupon.id(), now) == 0) {
+            ProtectedInputValidator.recordSecurityDecision(POLICY_CHECKOUT, Decision.BLOCK, "COUPON_CONSUME_CONFLICT");
             throw new ConflictException("Купон истёк или исчерпан");
         }
     }
@@ -163,6 +227,8 @@ public class ProtectedOrderService implements OrderService {
         try {
             return checkoutSupport.persist(userId, cart, cart.revision(), pricing, keyHash, fingerprint, now);
         } catch (DataIntegrityViolationException e) {
+            ProtectedInputValidator.recordSecurityDecision(
+                    POLICY_CHECKOUT, Decision.BLOCK, "ORDER_CONSTRAINT_CONFLICT");
             throw new ConflictException("Конфликт при сохранении заказа", e);
         }
     }

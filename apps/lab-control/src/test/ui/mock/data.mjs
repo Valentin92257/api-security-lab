@@ -16,7 +16,7 @@ const requests = {
 const worked = "EFFECT_OBSERVED";
 const held = "EFFECT_NOT_OBSERVED";
 
-const result = (effect, detection, reason, steps, gatewayDecision = "FORWARDED") => ({effect, detection, reason, steps, gatewayDecision});
+const result = (effect, detection, reason, steps) => ({effect, detection, reason, steps});
 const testCase = (family, label) => (caseId, episodeId, open, shut) =>
     ({caseId, episodeId, family, label, results: {VULNERABLE: open, PROTECTED: shut}});
 const attack = family => testCase(family, "ATTACK");
@@ -38,7 +38,7 @@ const cases = [
         number < 4 ? result(worked, "DETECTED", "Подобранный пароль дал рабочий токен", [...Array(11).fill("login 401"), "login 200"])
             : result(held, "DETECTED", "Пароля из списка у этого аккаунта нет", Array(12).fill("login 401")),
         number === 3 ? result("INCONCLUSIVE", "INCONCLUSIVE", "Не хватает ответов: вход закончился таймаутом",
-            ["login 401", "login TIMEOUT", "login 504"], "UNKNOWN")
+            ["login 401", "login TIMEOUT", "login 504"])
             : result(held, "DETECTED", "Лимит ответил 429 раньше верного пароля", [...Array(8).fill("login 401"), ...Array(4).fill("login 429")]))),
     attack("INJECTION")("ij-canary-leak", "injection-01",
         result(worked, "MISSED", "Поиск вернул скрытый товар", ["search 200"]),
@@ -101,10 +101,15 @@ export function createTrial({key, name, createdAt, seed = 42, businessTimeBase, 
             clock += durationMillis + 40;
             return requestId;
         };
-        const results = chosen.map(({caseId, episodeId, family, label, results: {[mode]: {steps: plan, ...outcome}}}) => ({
-            caseId, episodeId, family, label, ...outcome, requestIds: plan.map((step, index) => send(step, key + mode + caseId + index)),
-        }));
-        return {runId, mode, cases: results, incidents: alarms.flatMap(alarm => incident(alarm, results, steps, key + mode)), error: null};
+        const results = chosen.map(({caseId, episodeId, family, label, results: {[mode]: {steps: plan, ...outcome}}}) => {
+            const requestIds = plan.map((step, index) => send(step, key + mode + caseId + index));
+            const decisions = new Set(steps.slice(-plan.length).map(step => gatewayDecision(step).decision));
+            return {caseId, episodeId, family, label, ...outcome, gatewayDecision: decisions.size === 1 ? [...decisions][0] : "UNKNOWN", requestIds};
+        });
+        return {
+            runId, mode, cases: results, incidents: alarms.flatMap(alarm => incident(alarm, results, steps, key + mode)),
+            gatewayDecisions: steps.filter(step => step.runId === runId).map(gatewayDecision), gatewayDecisionsComplete: true, error: null,
+        };
     });
     const trial = {
         trialId: uuid(key), families: families.filter(family => chosen.some(item => item.family === family)), seed, name,
@@ -112,6 +117,10 @@ export function createTrial({key, name, createdAt, seed = 42, businessTimeBase, 
         plannedSteps: steps.length, finishedSteps: 0, runs: [], cleanupSafe: false, error: null,
     };
     return setProgress({trial, steps, runs}, "PREPARING", 0);
+}
+
+function gatewayDecision({requestId, status}) {
+    return status === null || status === 504 ? {requestId, decision: "UNKNOWN"} : {requestId, decision: "FORWARDED", shopStatus: status};
 }
 
 function incident({episodeId, family, description}, results, steps, key) {
@@ -155,6 +164,7 @@ export function reportOf(entry) {
     const runs = entry.runs.flatMap((run, index) => progress[index].runId ? [{
         ...run, state: progress[index].state, cases: run.cases.filter(item => item.requestIds.every(id => sent.has(id))),
         incidents: state === "COMPLETED" ? run.incidents : null,
+        gatewayDecisions: run.gatewayDecisions.filter(item => sent.has(item.requestId)),
     }] : []);
     return {trialId, seed, state, families: checked, runs};
 }

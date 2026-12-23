@@ -9,10 +9,8 @@ import org.jspecify.annotations.Nullable;
 import org.springframework.stereotype.Service;
 
 import java.time.Instant;
-import java.util.LinkedHashMap;
-import java.util.Map;
-import java.util.Objects;
-import java.util.UUID;
+import java.util.*;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.function.IntConsumer;
 
@@ -30,6 +28,7 @@ public class RuntimeStateManager {
     private final ShopMode shopMode;
     private final RuntimeProperties properties;
     private final BusinessClock businessClock;
+    private final List<RunLifecycleListener> runLifecycleListeners = new CopyOnWriteArrayList<>();
     private final Object lock = new Object();
     private final Map<UUID, RunSession> sessions = new LinkedHashMap<>();
     private @Nullable RunSession activeSession;
@@ -41,6 +40,14 @@ public class RuntimeStateManager {
         this.shopMode = Objects.requireNonNull(shopImplementation, "shopImplementation не может быть null").mode();
         this.properties = Objects.requireNonNull(properties, "properties не может быть null");
         this.businessClock = Objects.requireNonNull(businessClock, "businessClock не может быть null");
+    }
+
+    /**
+     * Регистрирует слушателя жизненного цикла прогона. Вызывается компонентами,
+     * которым нужно сбросить состояние при создании нового run.
+     */
+    public void addRunLifecycleListener(RunLifecycleListener listener) {
+        runLifecycleListeners.add(Objects.requireNonNull(listener, "listener не может быть null"));
     }
 
     public UUID instanceId() {
@@ -73,6 +80,7 @@ public class RuntimeStateManager {
             sessions.put(runId, created);
             activeSession = created;
             businessClock.setBase(context.businessTimeBase());
+            onRunPreparedLocked(runId);
             return new PrepareResult(created.toSnapshot(instanceId), true);
         }
     }
@@ -200,6 +208,10 @@ public class RuntimeStateManager {
                 markErrorLocked(session, safeReason);
             }
         }
+    }
+
+    private void onRunPreparedLocked(UUID runId) {
+        runLifecycleListeners.forEach(listener -> listener.onRunPrepared(runId));
     }
 
     private int allocateSequence(RunSession session) {

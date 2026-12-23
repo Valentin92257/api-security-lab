@@ -45,23 +45,64 @@ Gateway и оба Shop пишут отдельный operational-журнал `d
 
 Реализованные точки записи:
 
-| Проверка | Где | ALLOW / BLOCK |
-|---|---|---|
-| `http.request-id` | Gateway и оба Shop | `VALID_REQUEST_ID` / `INVALID_REQUEST_ID` |
-| `gateway.runtime` | Gateway | `RUN_OPEN` (или `RUN_NOT_REQUIRED` без обязательного прогона) / `RUN_NOT_OPEN`, `ROUTE_NOT_IN_RUN` |
-| `gateway.route` | Gateway | `VULNERABLE_ROUTE` (8081) или `PROTECTED_ROUTE` (8082) / - |
-| `gateway.request-size` | Gateway | `WITHIN_REQUEST_LIMIT` / `REQUEST_LIMIT_EXCEEDED` |
-| `gateway.jwt` (SECURITY) | Gateway, listener 8082 | `VALID_TOKEN` или `PUBLIC_ROUTE` / причина из README, например `TOKEN_EXPIRED`, `INVALID_SIGNATURE` |
+| Проверка                                    | Где                                                             | ALLOW / BLOCK                                                                                                                                                                                                                                                                                                                     |
+|---------------------------------------------|-----------------------------------------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `http.request-id`                           | Gateway и оба Shop                                              | `VALID_REQUEST_ID` / `INVALID_REQUEST_ID`                                                                                                                                                                                                                                                                                         |
+| `gateway.runtime`                           | Gateway                                                         | `RUN_OPEN` (или `RUN_NOT_REQUIRED` без обязательного прогона) / `RUN_NOT_OPEN`, `ROUTE_NOT_IN_RUN`                                                                                                                                                                                                                                |
+| `gateway.route`                             | Gateway                                                         | `VULNERABLE_ROUTE` (8081) или `PROTECTED_ROUTE` (8082) / -                                                                                                                                                                                                                                                                        |
+| `gateway.request-size`                      | Gateway                                                         | `WITHIN_REQUEST_LIMIT` / `REQUEST_LIMIT_EXCEEDED`                                                                                                                                                                                                                                                                                 |
+| `gateway.jwt` (SECURITY)                    | Gateway, listener 8082                                          | `VALID_TOKEN` или `PUBLIC_ROUTE` / причина из README, например `TOKEN_EXPIRED`, `INVALID_SIGNATURE`                                                                                                                                                                                                                               |
+| `shop.login-limiter` (SECURITY / TECHNICAL) | Protected Shop (`POST /auth/login`)                             | `WITHIN_LIMIT` / `IP_BACKOFF`, `IP_RATE_LIMITED`, `ACCOUNT_BACKOFF`, `ACCOUNT_RATE_LIMITED` (SECURITY); `IN_FLIGHT_LIMIT_EXCEEDED`, `KEY_BUDGET_EXHAUSTED` (TECHNICAL)                                                                                                                                                            |
+| `shop.request-validation` (SECURITY)        | Protected Shop (интерсептор и защищённые сервисы)               | - / `UNKNOWN_QUERY_PARAM`, `DUPLICATE_QUERY_PARAM`, `UNEXPECTED_REQUEST_BODY`, `INVALID_ID_RANGE`, `INVALID_QUERY_LENGTH`, `INVALID_QUANTITY`, `CART_ITEM_LIMIT_EXCEEDED`, `INVALID_COUPON_CODE`, `INVALID_CHECKOUT_INPUT`                                                                                                        |
+| `shop.object-owner` (SECURITY)              | Protected Shop (`GET /users/{userId}`, `GET /orders/{orderId}`) | `OWNER_MATCH` / `OWNER_MISMATCH`                                                                                                                                                                                                                                                                                                  |
+| `shop.checkout` (SECURITY)                  | Protected Shop (`POST /orders`)                                 | `CHECKOUT_ALLOWED`, `IDEMPOTENT_REPLAY` / `KEY_LOCK_TIMEOUT`, `IDEMPOTENCY_FINGERPRINT_MISMATCH`, `CART_REVISION_ALREADY_USED`, `CART_REVISION_MISMATCH`, `EMPTY_OR_OVERSIZED_CART`, `INVALID_CART_ITEM`, `PRICE_OVERFLOW`, `COUPON_UNAVAILABLE`, `QUOTED_TOTAL_MISMATCH`, `COUPON_CONSUME_CONFLICT`, `ORDER_CONSTRAINT_CONFLICT` |
 
 Проверка пишет решение до продолжения цепочки или возврата отказа. Невыполненные проверки не создают записей. Один запрос может иметь несколько ALLOW, затем BLOCK. ALLOW означает прохождение только указанной проверки: итоговый HTTP-статус остаётся в access-логе. Ошибки приложения, недоступность upstream, timeout и переданный ответ Shop сами по себе не превращаются в BLOCK. TECHNICAL-отказы не учитываются как предотвращение атаки.
 
-Для новой политики Shop вызывает `lab.shop.logging.DecisionLog.record(requestId, policyId, Kind.SECURITY, decision, reason)` в точке принятия решения, используя исходный ID. Сам журнал ничего не блокирует: политика по-прежнему отвечает за прекращение операции. Бизнес-политики пока не реализованы; журнал не создаёт фиктивных решений за JWT, owner-check или login limiter. В vulnerable пропущенная защита не записывается как ALLOW.
+Для новой политики Shop вызывает `lab.shop.logging.DecisionLog.record(requestId, policyId, Kind.SECURITY, decision, reason)` в точке принятия решения, используя исходный ID. Сам журнал ничего не блокирует: политика по-прежнему отвечает за прекращение операции. Остальные бизнес-политики подключаются по мере реализации; журнал не создаёт фиктивных решений за неподключённые проверки. В vulnerable пропущенная защита не записывается как ALLOW.
 
 `policyId` ограничен 96 символами `[a-z][a-z0-9._-]*`, `reason` — 96 символами `[A-Z][A-Z0-9_]*`. Это константы кода, не тексты исключений или значения запроса. Журнал не сохраняет тела, заголовки, URL, JWT, пароли и произвольный MDC. Неверные параметры вызова отклоняются как ошибка программирования.
 
 Файл задаётся `DECISION_LOG_PATH`. В Compose это `/app/logs/decisions.jsonl`, отдельные named volumes у Gateway, protected и vulnerable; каталог принадлежит UID 10001. Без Compose используется временный каталог JVM и имя сервиса. Logback синхронно дописывает строки без AsyncAppender, существующий файл сохраняется при рестарте. Ротация — ежедневно или по 10 MB, архивы gzip за 7 дней с общим лимитом 100 MB. Это ограниченный operational-журнал, не бессрочное хранилище результатов эксперимента.
 
 При недоступном каталоге на старте ошибка конфигурации Logback препятствует нормальному запуску. Ошибки записи во время работы диагностирует Logback; подтверждения долговечной записи и отката бизнес-операции нет. Стенд предполагает исправное локальное хранилище. Для расчёта метрик применяется отдельный контракт полноты access-логов.
+
+## Решения Gateway в результате прогона
+
+Для каждого принятого запроса Gateway сохраняет в [результате прогона](../contracts/semantics.md#решения-gateway)
+одну запись. Все шаги проверки доступны в `decisions.jsonl`. Например, если JWT
+прошёл проверку, а размер тела превысил лимит, отчёт содержит только итог блокировки.
+
+```json
+{
+  "requestId": "01234567-89ab-4cde-8fab-0123456789ab",
+  "decision": "BLOCKED",
+  "policyId": "gateway.request-size",
+  "kind": "TECHNICAL",
+  "reason": "REQUEST_LIMIT_EXCEEDED"
+}
+```
+
+Ответ Shop с HTTP 401 даёт `FORWARDED` и `shopStatus=401`. Отказ JWT на Gateway
+с тем же статусом даёт `BLOCKED` и `kind=SECURITY`. Если связи с Shop нет и
+ни одна политика не остановила запрос, Gateway фиксирует `UNKNOWN`.
+Detector по-прежнему получает только HTTP-наблюдения. В `LogBatch` не попадают
+решения политик, итог Gateway, эталон и оценки Control.
+
+Gateway хранит итоги в памяти в порядке завершения запросов. Запросы вне прогона
+остаются только в локальном журнале. В `CLOSED` Control получает неизменяемые страницы
+через `GET /internal/v1/runs/{runId}/decisions?limit=100&offset=0` со служебным токеном
+Gateway. При ошибке доставки логов Gateway отдаёт снимок в `ERROR` после завершения
+принятых запросов. До готовности возвращается 409. Подготовка следующего прогона
+вытесняет предыдущий снимок, после чего чтение старого снимка возвращает 404.
+
+Снимок вмещает до 10 000 уникальных запросов. При превышении лимита или повторе
+`requestId` Gateway возвращает `complete=false` и продолжает доставку access-логов.
+Дублирующийся идентификатор получает один итог `UNKNOWN`. Control проверяет
+`instanceId`, смещения, число записей и их соответствие сохранённым отправкам.
+При `CLOSED` дополнительно проверяется `lastSequence`. При потере страницы
+Control сохраняет уже полученные итоги с `gatewayDecisionsComplete=false`.
+Итоговые сведения читаются из отчёта Control без обращения к Gateway.
 
 ## Операционные логи и маскирование
 
@@ -100,8 +141,30 @@ COMPLETED публикует observedRequestIds (до 100000 уникальны�
 ## Правила и обработка detector
 
 Detector - отдельный процесс, не блокирует бизнес-HTTP. Текущий `RuleBasedAnalysisEngine`
-использует фиксированные Java-правила `credential-stuffing-v1`; их версия и пороги
-меняются вместе с кодом. Внешний YAML ruleset и его загрузка в prepare пока не реализованы.
+использует Java-правила `credential-stuffing-v1` и `object-enumeration-v2`.
+Версии и пороги меняются вместе с кодом. Spring читает настройки успешных обращений
+BOLA при запуске Detector. Вызов prepare не меняет правила.
+
+### Подключение семейства правил
+
+На каждый вызов `analyze` движок создаёт новые обработчики. Он один раз читает поток
+из PostgreSQL и последовательно передаёт каждую запись всем семействам. Один запрос
+может участвовать в нескольких инцидентах разных семейств. После чтения движок собирает
+результаты всех обработчиков с общим временем обнаружения и передаёт их на публикацию.
+
+1. Создайте в пакете `lab.detector.engine` класс, реализующий
+   [RuleFamily](../apps/lab-detector/src/main/java/lab/detector/engine/RuleFamily.java).
+   В `accept` отбирайте нужные события и сохраняйте данные в полях экземпляра.
+   Остальные семейства получают тот же объект `Observation`, поэтому не изменяйте его `payload`.
+2. В `incidents` верните инциденты с уникальными идентификаторами связанных запросов.
+   Для дедупликации учитывайте, что Gateway и Shop могут описывать один `requestId`.
+   Если срабатываний нет, верните пустой список.
+3. Зарегистрируйте Spring-бин типа `RuleFamilyFactory` в
+   [RuleFamilyConfiguration](../apps/lab-detector/src/main/java/lab/detector/engine/RuleFamilyConfiguration.java).
+   Например, метод с `@Bean` может вернуть `ReplayDetector::new`. При каждом пересчёте
+   фабрика должна создавать новый экземпляр обработчика.
+
+### Формат правил
 
 Для последующего расширения предусмотрены match, countWindow и именованные Java kinds
 для последовательностей; только whitelist полей AccessLog, eq/in, count/countDistinct,
@@ -130,8 +193,77 @@ family: CREDENTIAL_STUFFING
 Это иллюстрация будущего внутреннего формата правила, не дополнительная схема публичного API.
 Порог калибруется до измерений. При добавлении внешнего ruleset prepare должен валидировать
 правила и лимиты окон/групп/evidence; unknown field/operator/schema запрещают запуск,
-hot reload не допускается. Перебор ID, SQL-подобный query и повтор req_hash вне login
+hot reload не допускается. SQL-подобный query и повтор req_hash вне login
 остаются направлениями следующих правил.
+
+### Обнаружение BOLA
+
+Detector обрабатывает GET-запросы с положительным числовым ID в последнем сегменте
+`path`. Поле `route` у Gateway может быть пустым, поэтому для обоих источников
+[ObjectPathResolver](../apps/lab-detector/src/main/java/lab/detector/engine/ObjectPathResolver.java)
+убирает query и заменяет последний сегмент на `{id}`. Например, `/users/5/files/007?full=true`
+даёт маршрут `/users/5/files/{id}` и ID 7. Запросы к `/users/6/files/{id}` попадут в другую группу.
+Поддерживаются ID от 1 до 9007199254740991, включая записи с ведущими нулями.
+UUID, ID в query и пути с завершающим слешем пропускаются.
+
+Записи Gateway и Shop с одним `requestId` считаются одним запросом. Среди подходящих записей
+приоритет получает Shop. Порядок запросов определяется по `time`, `sequence`, `requestId`.
+В описании инцидента указывается номер правила BOLA. Для маршрутов длиннее 200 символов
+выводится `/…/{id}`, при группировке используется полный маршрут.
+
+| Правило | Условие | Где применяется |
+|---|---|---|
+| BOLA-01 | Gateway или Shop зарегистрировали 403 или 404 для трёх последовательных ID с одного IP на одном маршруте за 60 секунд | Все подходящие маршруты, включая новые |
+| BOLA-02 | Shop вернул 200 для трёх последовательных ID с одного IP на одном маршруте за 60 секунд | `check-successful-enumeration`, по умолчанию заказы |
+| BOLA-03 | Shop вернул 200, а ID объекта отличается от подтверждённого `user`. Достаточно одного запроса | `check-self-access`, по умолчанию профили |
+
+#### Настройка проверок для ответов 200
+
+В [application.yaml](../apps/lab-detector/src/main/resources/application.yaml) указаны
+маршруты с дополнительными проверками для Shop. Ответы Gateway с кодом 200 пропускаются.
+
+```yaml
+lab:
+  detector:
+    bola:
+      resources:
+        - route: /api/v1/users/{id}
+          check-self-access: true
+        - route: /api/v1/orders/{id}
+          check-successful-enumeration: true
+```
+
+Для нового ресурса добавьте в список точный нормализованный маршрут и включите ровно
+одну проверку. Например, для поиска успешного перебора платежей добавьте
+`route: /api/v1/payments/{id}` с `check-successful-enumeration: true` и перезапустите Detector.
+Изменения списка через внешнюю конфигурацию Spring заменяют список целиком.
+Если список пуст или отсутствует, работает только BOLA-01.
+Повторяющиеся маршруты, неверные шаблоны и записи с двумя включёнными или двумя
+выключенными проверками приводят к ошибке запуска.
+
+Включайте `check-self-access` только там, где пользователь может читать объект
+исключительно по собственному ID. ID заказа не указывает на его владельца.
+При интерпретации BOLA-01 учитывайте, что числовой сегмент может обозначать,
+например, год отчёта. Факт раскрытия данных проверяет Control.
+
+#### Группировка запросов
+
+В пределах одного IP и маршрута Detector ищет серии отдельно для каждого пользователя,
+подтверждённого Shop. Запросы без подтверждённого `user` образуют отдельную группу.
+Например, если Shop подтвердил для одного пользователя отказы по заказам 41, 42 и 43,
+а между ними только Gateway зарегистрировал отказ по заказу 90, инцидент содержит
+только `requestIds` запросов к заказам 41, 42 и 43.
+
+Для отказов возможна дополнительная проверка по IP. Она выполняется, если за весь прогон
+на этом маршруте с этого IP Shop подтвердил одного пользователя и все отказы без
+подтверждённого пользователя зарегистрированы только Gateway. Это позволяет сохранить
+срабатывание при частичной доставке записей Shop. Detector пропускает серию по IP,
+если хотя бы один её запрос уже вошёл в серию отдельной группы.
+
+Для серий учитываются оба направления с шагом в единицу. Граница 60 секунд включена.
+Серии из ответов 200 и из отказов проверяются отдельно. Перекрывающиеся окна одной
+группы объединяются, в `requestIds` попадают только участники срабатывания.
+Одиночный 404 и одиночное чтение заказа с 200 при настройках по умолчанию не вызывают срабатывания.
 
 ### Реализованные правила входа
 
@@ -211,9 +343,14 @@ Incident содержит incidentId, detectedAt, requestIds, description и н�
 
 Control отдельно сопоставляет итоговые incidents с attack-specific steps/episodes и независимым эталоном. IncidentAssessment содержит incident, verdict TRUE_POSITIVE/FALSE_POSITIVE/UNASSESSED, matchedEpisodeIds и reason. Блокированная попытка может быть TP. Ошибка или отсутствие family не меняет вердикт обнаружения; ошибку классификации Control поясняет в reason. Подготовительный login и общий IP сами по себе не подтверждают атакующий episode.
 
-FN хранится в detection результата case/episode без искусственного incident. Поле detection выводится из оценок инцидентов и полноты шагов по [общим правилам](../contracts/semantics.md), одинаково у всех cases episode и независимо от effect. Связанный TP не может сочетаться с MISSED. При незавершённом анализе incidents=null и detection=INCONCLUSIVE.
+Пропуск фиксируется как `MISSED` без искусственного инцидента. Control вычисляет
+`detection` по [итоговым инцидентам и полноте наблюдений](../contracts/semantics.md#инциденты-detector-и-оценка-обнаружения)
+один раз для эпизода, независимо от `effect` и решений Gateway. Пока нет всех страниц
+завершённого анализа, `incidents=null` и `detection=INCONCLUSIVE`.
 
-UI: выбор families/seed, создание и запуск trial одной командой, cancel, общий progress и причина неполноты, cases и итоговые incidents с assessment. JSON-отчёт сохраняется на стороне UI. Operator Bearer, escaping, pagination и отсутствие секретов обязательны; Control использует явный Authorization, без cookie-аутентификации. Grafana отражает техническое здоровье; показатели безопасности UI вычисляет из отчёта.
+Control сохраняет JSON-отчёт и выдаёт его через `GET /control/v1/trials/{trialId}/report`.
+UI может экспортировать копию и вычислять показатели по отчёту. Для доступа используется
+явный Operator Bearer без cookie-аутентификации. Техническое здоровье отражает Grafana.
 
 <!-- BEGIN LEGACY LAB MODEL -->
 ## Архив: прежняя физическая модель lab

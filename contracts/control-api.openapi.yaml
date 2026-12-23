@@ -60,8 +60,8 @@ paths:
     - {$ref: '#/components/parameters/trialId'}
     get:
       operationId: listTrialSteps
-      description: Полный журнал шагов испытания по страницам, от старых к новым (startedAt, requestId). Доступен и во время выполнения.
-        Фильтры mode и requestId сочетаются по И.
+      description: Журнал шагов испытания в порядке startedAt, requestId. Доступен и во время выполнения.
+        Фильтры mode и requestId применяются вместе до разбивки на страницы.
       parameters:
       - {$ref: '#/components/parameters/limit'}
       - {$ref: '#/components/parameters/offset'}
@@ -69,6 +69,8 @@ paths:
       - {$ref: '#/components/parameters/requestId'}
       responses:
         '200': {$ref: '#/components/responses/StepPage'}
+        '400': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
         default: {$ref: '#/components/responses/Error'}
   /trials/{trialId}/report:
     parameters:
@@ -89,7 +91,7 @@ components:
           schema:
             type: array
             items: {$ref: ./schemas/common.yaml#/$defs/Family}
-            minItems: 5
+            minItems: 1
             maxItems: 5
             uniqueItems: true
       description: OK
@@ -139,7 +141,7 @@ components:
     requestId:
       name: requestId
       in: query
-      description: Только шаги с этими X-Request-Id; нужен карточке инцидента.
+      description: Для нескольких идентификаторов повторите параметр requestId.
       schema:
         type: array
         items: {type: string, format: uuid}

@@ -6,15 +6,31 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
+import lab.contracts.control.model.CaseResult;
+import lab.contracts.control.model.IncidentAssessment;
+import lab.contracts.control.model.RunReport;
+import lab.contracts.control.model.TrialReport;
+import lab.contracts.detector.model.Incident;
+import lab.contracts.json.ContractJsonCodec;
+import lab.contracts.runtime.model.GatewayDecision;
+import lab.control.result.StepResultRepository;
+import lab.control.runner.GatewayTarget;
+import lab.control.runner.OrderEvidence;
+import lab.control.runner.StepOutcome;
+import lab.control.runner.StepResult;
 import lab.control.trial.TrialExecution;
+import lab.control.trial.TrialRepository;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -35,14 +51,16 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
         properties = "lab.control.operator-token=integration-token")
 @Testcontainers
 class ControlApiIntegrationTest {
-    private static final String BODY = "{\"families\":[\"BOLA\",\"REPLAY\"],\"seed\":42}";
+    private static final String BODY = "{\"families\":[\"BOLA\",\"CREDENTIAL_STUFFING\"],\"seed\":42}";
 
     @Container
     private static final PostgreSQLContainer POSTGRES = ControlTestDatabase.container();
@@ -61,6 +79,15 @@ class ControlApiIntegrationTest {
 
     @Autowired
     private JdbcClient runtime;
+
+    @Autowired
+    private TrialRepository trials;
+
+    @Autowired
+    private StepResultRepository steps;
+
+    @Autowired
+    private ContractJsonCodec codec;
 
     @MockitoBean
     private TrialExecution execution;
@@ -100,7 +127,9 @@ class ControlApiIntegrationTest {
         assertThat(page.get("total").asLong()).isEqualTo(1);
         assertThat(page.get("items").size()).isEqualTo(1);
         assertThat(body(get("/trials?offset=1")).get("items").size()).isZero();
-        assertThat(body(get("/scenarios")).size()).isEqualTo(5);
+        assertThat(JSON.readValue(get("/scenarios").body(), String[].class))
+                .containsExactlyInAnyOrder("BOLA", "CREDENTIAL_STUFFING", "REPLAY",
+                        "INJECTION", "BUSINESS_LOGIC");
         assertThat(get("/trials/" + id + "/report").statusCode()).isEqualTo(409);
         assertThat(send("POST", "/trials/" + id + "/cancel", null, "integration-token", "").statusCode())
                 .isEqualTo(202);
@@ -108,64 +137,138 @@ class ControlApiIntegrationTest {
     }
 
     @Test
-    void listsTrialStepsWithFilters() throws Exception {
-        String id = body(post(UUID.randomUUID(), BODY)).get("trialId").asString();
+    void readsBothRunResultsAndTheEntireJournalInStablePages() throws Exception {
+        UUID trialId = UUID.fromString(body(post(UUID.randomUUID(), BODY)).get("trialId").asString());
         UUID vulnerableRun = UUID.randomUUID();
         UUID protectedRun = UUID.randomUUID();
-        UUID[] requests = {UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID()};
-        insertStep(id, vulnerableRun, requests[0], "VULNERABLE", "RESPONSE", 200, "2026-01-01T10:00:00Z");
-        insertStep(id, vulnerableRun, requests[1], "VULNERABLE", "TIMEOUT", null, "2026-01-01T10:00:01Z");
-        insertStep(id, protectedRun, requests[2], "PROTECTED", "RESPONSE", 403, "2026-01-01T10:00:02Z");
+        OffsetDateTime started = OffsetDateTime.parse("2026-12-14T12:00:00Z");
+        List<GatewayDecision> vulnerableDecisions = new ArrayList<>();
+        List<GatewayDecision> protectedDecisions = new ArrayList<>();
+        for (int i = 104; i >= 0; i--) {
+            GatewayTarget target = i < 60 ? GatewayTarget.VULNERABLE : GatewayTarget.PROTECTED;
+            UUID requestId = new UUID(0, i + 1);
+            var decisions = target == GatewayTarget.VULNERABLE ? vulnerableDecisions : protectedDecisions;
+            decisions.add(new GatewayDecision(requestId, GatewayDecision.DecisionEnum.FORWARDED).shopStatus(200));
+            steps.save(new StepResult(trialId, target == GatewayTarget.VULNERABLE ? vulnerableRun : protectedRun,
+                    requestId, target, "GET", "/api/v1/orders/7", 200, StepOutcome.RESPONSE,
+                    started, i, new OrderEvidence(7, 1, 1, 1, 100, 0, 100, "RUB", 1)));
+        }
+        var report = new TrialReport(trialId, 42, TrialReport.StateEnum.COMPLETED, List.of(
+                new RunReport(vulnerableRun, RunReport.ModeEnum.VULNERABLE, RunReport.StateEnum.COMPLETED,
+                        List.of(), List.of(), vulnerableDecisions, true),
+                new RunReport(protectedRun, RunReport.ModeEnum.PROTECTED, RunReport.StateEnum.COMPLETED,
+                        List.of(), List.of(), protectedDecisions, true)),
+                Set.of(TrialReport.FamiliesEnum.BOLA, TrialReport.FamiliesEnum.CREDENTIAL_STUFFING));
+        trials.finish(report, true, null);
+        UUID otherTrial = UUID.fromString(body(post(UUID.randomUUID(), BODY)).get("trialId").asString());
+        steps.save(new StepResult(otherTrial, UUID.randomUUID(), UUID.randomUUID(), GatewayTarget.VULNERABLE,
+                "POST", "/api/v1/auth/login", 401, StepOutcome.RESPONSE, started.minusSeconds(1), 1, null));
 
-        JsonNode all = body(get("/trials/" + id + "/steps"));
-        assertThat(all.get("total").asLong()).isEqualTo(3);
-        assertThat(all.get("items").size()).isEqualTo(3);
-        JsonNode first = all.get("items").get(0);
-        assertThat(first.get("requestId").asString()).isEqualTo(requests[0].toString());
-        assertThat(first.get("runId").asString()).isEqualTo(vulnerableRun.toString());
-        assertThat(first.get("mode").asString()).isEqualTo("VULNERABLE");
-        assertThat(first.get("status").asInt()).isEqualTo(200);
-        assertThat(first.get("outcome").asString()).isEqualTo("RESPONSE");
-        assertThat(first.propertyNames()).containsExactlyInAnyOrder("requestId", "runId", "mode", "startedAt",
-                "method", "route", "status", "outcome", "durationMillis");
-        assertThat(all.get("items").get(1).get("status").isNull()).isTrue();
+        var firstResponse = get("/trials/" + trialId + "/steps?limit=100");
+        assertThat(firstResponse.statusCode()).isEqualTo(200);
+        assertThat(firstResponse.headers().firstValue("Cache-Control")).contains("no-store");
+        JsonNode first = body(firstResponse);
+        assertThat(first.get("total").asLong()).isEqualTo(105);
+        assertThat(first.get("items").size()).isEqualTo(100);
+        for (int i = 0; i < 100; i++) {
+            JsonNode step = first.get("items").get(i);
+            assertThat(step.get("requestId").asString()).isEqualTo(new UUID(0, i + 1).toString());
+            assertThat(step.propertyNames()).containsExactlyInAnyOrder("requestId", "runId", "mode", "method",
+                    "route", "status", "outcome", "startedAt", "durationMillis");
+            assertThat(step.get("mode").asString()).isEqualTo(i < 60 ? "VULNERABLE" : "PROTECTED");
+            assertThat(step.get("runId").asString()).isEqualTo((i < 60 ? vulnerableRun : protectedRun).toString());
+        }
+        JsonNode last = body(get("/trials/" + trialId + "/steps?limit=100&offset=100"));
+        assertThat(last.get("total").asLong()).isEqualTo(105);
+        assertThat(last.get("items").size()).isEqualTo(5);
+        assertThat(last.get("items").get(4).get("requestId").asString()).isEqualTo(new UUID(0, 105).toString());
+        JsonNode empty = body(get("/trials/" + trialId + "/steps?offset=105"));
+        assertThat(empty.get("total").asLong()).isEqualTo(105);
+        assertThat(empty.get("items").size()).isZero();
 
-        JsonNode paged = body(get("/trials/" + id + "/steps?limit=1&offset=1"));
-        assertThat(paged.get("total").asLong()).isEqualTo(3);
-        assertThat(paged.get("items").size()).isEqualTo(1);
-        assertThat(paged.get("items").get(0).get("requestId").asString()).isEqualTo(requests[1].toString());
+        String path = "/trials/" + trialId + "/steps?";
+        String ids = "requestId=" + new UUID(0, 105) + "&requestId=" + new UUID(0, 1)
+                + "&requestId=" + new UUID(0, 62);
+        assertThat(body(get(path + "mode=PROTECTED")).get("total").asLong()).isEqualTo(45);
+        assertThat(body(get(path + ids)).get("total").asLong()).isEqualTo(3);
+        JsonNode filtered = body(get(path + ids + "&mode=PROTECTED&limit=1&offset=1"));
+        assertThat(filtered.get("total").asLong()).isEqualTo(2);
+        assertThat(filtered.get("items").size()).isEqualTo(1);
+        assertThat(filtered.get("items").get(0).get("requestId").asString()).isEqualTo(new UUID(0, 105).toString());
 
-        JsonNode protectedOnly = body(get("/trials/" + id + "/steps?mode=PROTECTED"));
-        assertThat(protectedOnly.get("total").asLong()).isEqualTo(1);
-        assertThat(protectedOnly.get("items").get(0).get("requestId").asString()).isEqualTo(requests[2].toString());
-
-        JsonNode byRequest = body(get("/trials/" + id + "/steps?requestId=" + requests[0] + "&requestId=" + requests[2]));
-        assertThat(byRequest.get("total").asLong()).isEqualTo(2);
-
-        JsonNode both = body(get("/trials/" + id + "/steps?mode=VULNERABLE&requestId=" + requests[2]));
-        assertThat(both.get("total").asLong()).isZero();
-        assertThat(both.get("items").size()).isZero();
+        JsonNode saved = body(get("/trials/" + trialId + "/report"));
+        assertThat(saved.get("state").asString()).isEqualTo("COMPLETED");
+        assertThat(saved.get("runs").size()).isEqualTo(2);
+        assertThat(saved.get("runs").get(0).get("mode").asString()).isEqualTo("VULNERABLE");
+        assertThat(saved.get("runs").get(1).get("mode").asString()).isEqualTo("PROTECTED");
     }
 
     @Test
-    void rejectsBadStepsRequests() throws Exception {
-        String id = body(post(UUID.randomUUID(), BODY)).get("trialId").asString();
-        assertProblem(get("/trials/" + id + "/steps?mode=BOTH"), 400, "INVALID_REQUEST");
-        assertProblem(get("/trials/" + id + "/steps?limit=0"), 400, "INVALID_REQUEST");
+    void exposesPartialStepsAndKeepsIncompleteAnalysisDistinctFromNoIncidents() throws Exception {
+        UUID trialId = UUID.fromString(body(post(UUID.randomUUID(), BODY)).get("trialId").asString());
+        UUID runId = UUID.randomUUID();
+        UUID requestId = UUID.randomUUID();
+        steps.save(new StepResult(trialId, runId, requestId, GatewayTarget.VULNERABLE,
+                "GET", "/api/v1/products", null, StepOutcome.TIMEOUT, OffsetDateTime.now(), 5000, null));
+
+        var live = get("/trials/" + trialId + "/steps");
+        assertThat(live.statusCode()).isEqualTo(200);
+        JsonNode step = body(live).get("items").get(0);
+        assertThat(step.get("requestId").asString()).isEqualTo(requestId.toString());
+        assertThat(step.get("status").isNull()).isTrue();
+        assertThat(step.get("outcome").asString()).isEqualTo("TIMEOUT");
+        assertThat(get("/trials/" + trialId + "/report").statusCode()).isEqualTo(409);
+
+        var run = new RunReport(runId, RunReport.ModeEnum.VULNERABLE, RunReport.StateEnum.INCONCLUSIVE,
+                List.of(new CaseResult("benign-BOLA", "benign-BOLA", CaseResult.FamilyEnum.BOLA,
+                        CaseResult.LabelEnum.BENIGN, CaseResult.EffectEnum.INCONCLUSIVE, Set.of(requestId),
+                        "Нет ответа", CaseResult.GatewayDecisionEnum.UNKNOWN, CaseResult.DetectionEnum.INCONCLUSIVE)),
+                null, null, false)
+                .error("Detector не завершил анализ");
+        trials.finish(new TrialReport(trialId, 42, TrialReport.StateEnum.INCONCLUSIVE, List.of(run),
+                Set.of(TrialReport.FamiliesEnum.BOLA, TrialReport.FamiliesEnum.CREDENTIAL_STUFFING)), true, run.getError());
+
+        var response = get("/trials/" + trialId + "/report");
+        assertThat(response.statusCode()).isEqualTo(200);
+        JsonNode report = body(response);
+        assertThat(report.get("state").asString()).isEqualTo("INCONCLUSIVE");
+        assertThat(report.get("runs").size()).isEqualTo(1);
+        assertThat(report.get("runs").get(0).get("incidents").isNull()).isTrue();
+        assertThat(report.get("runs").get(0).get("error").asString()).isEqualTo(run.getError());
+        assertThat(report.get("runs").get(0).get("cases").get(0).get("detection").asString())
+                .isEqualTo("INCONCLUSIVE");
+        assertThat(body(get("/trials/" + trialId)).get("state").asString()).isEqualTo("INCONCLUSIVE");
+        assertThat(body(get("/trials/" + trialId + "/steps")).get("total").asLong()).isEqualTo(1);
+    }
+
+    @Test
+    void validatesJournalAccessAndPaging() throws Exception {
+        UUID trialId = UUID.fromString(body(post(UUID.randomUUID(), BODY)).get("trialId").asString());
+        String path = "/trials/" + trialId + "/steps";
+        JsonNode empty = body(get(path));
+        assertThat(empty.get("items").size()).isZero();
+        assertThat(empty.get("total").asLong()).isZero();
+        for (String query : List.of("?limit=0", "?limit=101", "?offset=-1", "?offset=100001",
+                "?mode=UNKNOWN", "?requestId=invalid", "?requestId=", "?requestId=1-1-1-1-1",
+                "?requestId=" + trialId + "&requestId=" + trialId)) {
+            assertProblem(get(path + query), 400, "INVALID_REQUEST");
+        }
         assertProblem(get("/trials/" + UUID.randomUUID() + "/steps"), 404, "NOT_FOUND");
-        assertThat(send("GET", "/trials/" + id + "/steps", null, null, null).statusCode()).isEqualTo(401);
+        assertProblem(get("/trials/not-a-uuid/steps"), 400, "INVALID_REQUEST");
+        assertProblem(send("GET", path, null, null, null), 401, "UNAUTHORIZED");
+        assertProblem(send("GET", path, null, "shop-token", null), 401, "UNAUTHORIZED");
     }
 
     @Test
     void replayPrecedesBusySlotAndKeepsTheChosenSeed() throws Exception {
         UUID key = UUID.randomUUID();
-        String original = "{\"families\":[\"REPLAY\",\"BOLA\"]}";
+        String original = "{\"families\":[\"CREDENTIAL_STUFFING\",\"BOLA\"]}";
         JsonNode first = body(post(key, original));
-        var repeated = post(key, "{\"families\":[\"BOLA\",\"REPLAY\"]}");
+        var repeated = post(key, "{\"families\":[\"BOLA\",\"CREDENTIAL_STUFFING\"]}");
         assertThat(repeated.statusCode()).isEqualTo(200);
         assertThat(body(repeated)).isEqualTo(first);
         assertThat(first.get("seed").asInt()).isNotNegative();
-        assertThat(post(key, "{\"families\":[\"BOLA\",\"REPLAY\"],\"seed\":" + first.get("seed").asInt() + "}")
+        assertThat(post(key, "{\"families\":[\"BOLA\",\"CREDENTIAL_STUFFING\"],\"seed\":" + first.get("seed").asInt() + "}")
                 .statusCode()).isEqualTo(409);
         assertThat(post(UUID.randomUUID(), original).statusCode()).isEqualTo(409);
         assertThat(admin.sql("SELECT count(*) FROM control.trials").query(Long.class).single()).isEqualTo(1);
@@ -216,7 +319,7 @@ class ControlApiIntegrationTest {
     @ValueSource(strings = {
             "{}", "null", "[]", "{\"families\":null}", "{\"families\":[]}",
             "{\"families\":[\"BOLA\",\"BOLA\"]}", "{\"families\":[null]}",
-            "{\"families\":[\"UNKNOWN\"]}", "{\"families\":[1]}",
+            "{\"families\":[\"UNKNOWN\"]}", "{\"families\":[\"BOLA\",\"UNKNOWN\"]}", "{\"families\":[1]}",
             "{\"families\":[\"BOLA\"],\"seed\":null}", "{\"families\":[\"BOLA\"],\"seed\":-1}",
             "{\"families\":[\"BOLA\"],\"seed\":2147483648}", "{\"families\":[\"BOLA\"],\"seed\":1.5}",
             "{\"families\":[\"BOLA\"],\"seed\":1.000000000000000001}",
@@ -229,6 +332,8 @@ class ControlApiIntegrationTest {
         assertThat(response.statusCode()).isEqualTo(400);
         assertThat(body(response).get("code").asString()).isEqualTo("INVALID_REQUEST");
         assertThat(admin.sql("SELECT count(*) FROM control.trials").query(Long.class).single()).isZero();
+        assertThat(admin.sql("SELECT trial_id IS NULL FROM control.execution_slot").query(Boolean.class).single()).isTrue();
+        verifyNoInteractions(execution);
     }
 
     @ParameterizedTest
@@ -264,17 +369,18 @@ class ControlApiIntegrationTest {
                     (trial_id, idempotency_key, families, seed, state, planned_steps, finished_steps, cleanup_safe)
                 VALUES (:id, :key, '["BOLA"]'::jsonb, 42, 'CANCELLED', 8, 2, true)
                 """).param("id", trialId).param("key", UUID.randomUUID()).update();
-        insertStep(trialId.toString(), runId, UUID.randomUUID(),
-                "VULNERABLE", "RESPONSE", 200, "2026-12-01T10:00:00Z");
-        insertStep(trialId.toString(), runId, UUID.randomUUID(),
-                "VULNERABLE", "RESPONSE", 200, "2026-12-01T10:00:01Z");
+        for (int i = 0; i < 2; i++) {
+            steps.save(new StepResult(trialId, runId, UUID.randomUUID(), GatewayTarget.VULNERABLE, "GET", "/api/v1/products",
+                    200, StepOutcome.RESPONSE, OffsetDateTime.parse("2026-12-01T10:00:00Z").plusSeconds(i), 12, null));
+        }
         admin.sql("""
                 INSERT INTO control.trial_reports (trial_id, report) VALUES (:id, CAST(:report AS jsonb))
                 """).param("id", trialId).param("report", """
                 {
                   "trialId": "%s", "seed": 42, "state": "CANCELLED", "families": ["BOLA"],
                   "runs": [{"runId": "%s", "mode": "VULNERABLE", "state": "CANCELLED",
-                            "cases": [], "incidents": null}]
+                            "cases": [], "incidents": null,
+                            "gatewayDecisions": null, "gatewayDecisionsComplete": false}]
                 }
                 """.formatted(trialId, runId)).update();
 
@@ -294,6 +400,28 @@ class ControlApiIntegrationTest {
         assertThat(second.get("state").asString()).isEqualTo("PENDING");
         assertThat(second.get("plannedSteps").asLong()).isEqualTo(4);
         assertThat(second.get("finishedSteps").asLong()).isZero();
+    }
+
+    @Test
+    void readsTrialWithAnOutdatedReport() throws Exception {
+        UUID trialId = UUID.randomUUID();
+        admin.sql("""
+                INSERT INTO control.trials
+                    (trial_id, idempotency_key, families, seed, state, planned_steps, finished_steps, cleanup_safe)
+                VALUES (:id, :key, '["BOLA"]'::jsonb, 42, 'COMPLETED', 8, 8, true)
+                """).param("id", trialId).param("key", UUID.randomUUID()).update();
+        admin.sql("INSERT INTO control.trial_reports (trial_id, report) VALUES (:id, CAST(:report AS jsonb))")
+                .param("id", trialId).param("report", """
+                {
+                  "trialId": "%s", "seed": 42, "state": "COMPLETED", "families": ["BOLA"],
+                  "runs": [{"runId": "%s", "mode": "VULNERABLE", "state": "COMPLETED", "cases": [], "incidents": []}]
+                }
+                """.formatted(trialId, UUID.randomUUID())).update();
+
+        var response = get("/trials/" + trialId);
+        assertThat(response.statusCode()).isEqualTo(200);
+        assertThat(body(response).get("state").asString()).isEqualTo("COMPLETED");
+        assertThat(body(response).path("runs").size()).isZero();
     }
 
     @Test
@@ -413,6 +541,88 @@ class ControlApiIntegrationTest {
                 .query(Boolean.class).single()).isFalse();
     }
 
+    @Test
+    void persistsMatchingDecisionsAndServesTheSameReportAfterReadingJsonb() throws Exception {
+        UUID id = UUID.fromString(body(post(UUID.randomUUID(), BODY)).get("trialId").asString());
+        UUID runId = UUID.randomUUID();
+        UUID request = UUID.randomUUID();
+        steps.save(new StepResult(id, runId, request, GatewayTarget.PROTECTED, "GET", "/api/v1/products",
+                401, StepOutcome.RESPONSE, OffsetDateTime.now(), 2, null));
+        var result = new CaseResult("case", "episode", CaseResult.FamilyEnum.BOLA, CaseResult.LabelEnum.BENIGN,
+                CaseResult.EffectEnum.INCONCLUSIVE, Set.of(request), "Session interrupted",
+                CaseResult.GatewayDecisionEnum.BLOCKED, CaseResult.DetectionEnum.CLEAN);
+        var decision = new GatewayDecision(UUID.randomUUID(), GatewayDecision.DecisionEnum.BLOCKED)
+                .policyId("gateway.jwt").kind(GatewayDecision.KindEnum.SECURITY).reason("TOKEN_EXPIRED");
+        var run = new RunReport(runId, RunReport.ModeEnum.PROTECTED, RunReport.StateEnum.FAILED,
+                List.of(result), List.of(), List.of(decision), true);
+        var report = new TrialReport(id, 42, TrialReport.StateEnum.FAILED, List.of(run),
+                Set.of(TrialReport.FamiliesEnum.BOLA, TrialReport.FamiliesEnum.REPLAY));
+        assertThatThrownBy(() -> trials.finish(report, true, null)).isInstanceOf(IllegalArgumentException.class);
+        assertThat(trials.findReport(id)).isEmpty();
+        assertThat(trials.lockSlot()).contains(id);
+        decision.setRequestId(request);
+        result.setRequestIds(Set.of(UUID.randomUUID()));
+        assertThatThrownBy(() -> trials.finish(report, true, null)).isInstanceOf(IllegalArgumentException.class);
+        assertThat(trials.findReport(id)).isEmpty();
+        result.setRequestIds(Set.of(request));
+        run.setGatewayDecisions(List.of(decision, decision));
+        assertThatThrownBy(() -> trials.finish(report, true, null)).isInstanceOf(IllegalArgumentException.class);
+        assertThat(trials.findReport(id)).isEmpty();
+        run.setGatewayDecisions(List.of(decision));
+        result.setGatewayDecision(CaseResult.GatewayDecisionEnum.FORWARDED);
+        assertThatThrownBy(() -> trials.finish(report, true, null)).isInstanceOf(IllegalArgumentException.class);
+        assertThat(trials.findReport(id)).isEmpty();
+        result.setGatewayDecision(CaseResult.GatewayDecisionEnum.BLOCKED);
+        trials.finish(report, true, null);
+        assertThat(trials.findReport(id)).contains(report);
+        assertThat(trials.lockSlot()).isEmpty();
+        var response = get("/trials/" + id + "/report");
+        assertThat(response.statusCode()).isEqualTo(200);
+        assertThat(response.body()).doesNotContain("integration-token", "Authorization", "orderEvidence");
+        assertThat(codec.read(response.body(), TrialReport.class)).isEqualTo(report);
+    }
+
+    @Test
+    void rejectsInconsistentEpisodesAndIncidentsBeforeSavingReport() throws Exception {
+        UUID id = UUID.fromString(body(post(UUID.randomUUID(), BODY)).get("trialId").asString());
+        UUID runId = UUID.randomUUID();
+        UUID request = UUID.randomUUID();
+        steps.save(new StepResult(id, runId, request, GatewayTarget.PROTECTED, "GET", "/api/v1/products",
+                200, StepOutcome.RESPONSE, OffsetDateTime.now(), 2, null));
+        var check = new CaseResult("case", "episode", CaseResult.FamilyEnum.BOLA, CaseResult.LabelEnum.BENIGN,
+                CaseResult.EffectEnum.INCONCLUSIVE, Set.of(request), "Observed request",
+                CaseResult.GatewayDecisionEnum.UNKNOWN, CaseResult.DetectionEnum.FALSE_POSITIVE);
+        var run = new RunReport(runId, RunReport.ModeEnum.PROTECTED, RunReport.StateEnum.INCONCLUSIVE,
+                List.of(check), null, null, false);
+        var report = new TrialReport(id, 42, TrialReport.StateEnum.INCONCLUSIVE, List.of(run),
+                Set.of(TrialReport.FamiliesEnum.BOLA, TrialReport.FamiliesEnum.REPLAY));
+        assertThatThrownBy(() -> trials.finish(report, false, null))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("inconclusive detection");
+
+        var other = new CaseResult("other", "episode", check.getFamily(), check.getLabel(), check.getEffect(),
+                check.getRequestIds(), check.getReason(), check.getGatewayDecision(), CaseResult.DetectionEnum.CLEAN);
+        run.setCases(List.of(check, other));
+        assertThatThrownBy(() -> trials.finish(report, false, null))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("Cases in one episode disagree");
+        run.setCases(List.of(check));
+
+        var incident = new Incident(UUID.randomUUID(), OffsetDateTime.now(ZoneOffset.UTC), Set.of(request), "Test incident");
+        var assessment = new IncidentAssessment(incident, IncidentAssessment.VerdictEnum.FALSE_POSITIVE,
+                Set.of(check.getEpisodeId()), "Matched request");
+        run.setIncidents(List.of(assessment, assessment));
+        assertThatThrownBy(() -> trials.finish(report, false, null))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("Duplicate incident");
+        run.setIncidents(List.of(assessment));
+        assessment.setVerdict(IncidentAssessment.VerdictEnum.TRUE_POSITIVE);
+        assertThatThrownBy(() -> trials.finish(report, false, null))
+                .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("episode labels");
+        assertThat(trials.findReport(id)).isEmpty();
+
+        assessment.setVerdict(IncidentAssessment.VerdictEnum.FALSE_POSITIVE);
+        trials.finish(report, false, null);
+        assertThat(trials.findReport(id)).contains(report);
+    }
+
     private List<HttpResponse<String>> concurrentPosts(boolean sameKey) throws Exception {
         UUID key = UUID.randomUUID();
         var ready = new CountDownLatch(8);
@@ -440,18 +650,6 @@ class ControlApiIntegrationTest {
 
     private HttpResponse<String> post(UUID key, String body) throws Exception {
         return send("POST", "/trials", key.toString(), "integration-token", body);
-    }
-
-    private static void insertStep(String trialId, UUID runId, UUID requestId, String target, String outcome,
-                                   Integer status, String startedAt) {
-        admin.sql("""
-                INSERT INTO control.step_results (request_id, trial_id, run_id, target, method, route, status,
-                                                  outcome, started_at, duration_millis)
-                VALUES (:requestId, :trialId, :runId, :target, 'GET', '/api/v1/products', :status, :outcome,
-                        CAST(:startedAt AS timestamptz), 12)
-                """).param("requestId", requestId).param("trialId", UUID.fromString(trialId)).param("runId", runId)
-                .param("target", target).param("status", status, java.sql.Types.INTEGER).param("outcome", outcome)
-                .param("startedAt", startedAt).update();
     }
 
     private HttpResponse<String> get(String path) throws Exception {

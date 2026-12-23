@@ -40,7 +40,15 @@
           "reason": "Реальная попытка доступа к чужому заказу; успех атаки оценивается отдельно."
         }
       ],
-      "error": null
+      "error": null,
+      "gatewayDecisionsComplete": true,
+      "gatewayDecisions": [
+        {
+          "requestId": "00000000-0000-4000-8000-000000000010",
+          "decision": "FORWARDED",
+          "shopStatus": 200
+        }
+      ]
     },
     {
       "runId": "00000000-0000-4000-8000-000000000021",
@@ -79,7 +87,15 @@
           "reason": "Реальная попытка доступа к чужому заказу; успех атаки оценивается отдельно."
         }
       ],
-      "error": null
+      "error": null,
+      "gatewayDecisionsComplete": true,
+      "gatewayDecisions": [
+        {
+          "requestId": "00000000-0000-4000-8000-000000000011",
+          "decision": "FORWARDED",
+          "shopStatus": 404
+        }
+      ]
     }
   ],
   "families": [

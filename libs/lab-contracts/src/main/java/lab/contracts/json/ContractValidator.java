@@ -24,6 +24,8 @@ import lab.contracts.detector.model.FinishAnalysisRequest;
 import lab.contracts.detector.model.Incident;
 import lab.contracts.detector.model.IncidentPage;
 import lab.contracts.detector.model.LogBatch;
+import lab.contracts.runtime.model.GatewayDecision;
+import lab.contracts.runtime.model.GatewayDecisionPage;
 import lab.contracts.runtime.model.RunSetup;
 import lab.contracts.runtime.model.RuntimeStatus;
 import tools.jackson.core.JacksonException;
@@ -51,12 +53,12 @@ public class ContractValidator {
             Map.entry(CreateTrialRequest.class, "control.yaml"),
             Map.entry(Trial.class, "control.yaml"),
             Map.entry(TrialPage.class, "control.yaml"),
-            Map.entry(Step.class, "control.yaml"),
-            Map.entry(StepPage.class, "control.yaml"),
             Map.entry(CaseResult.class, "control.yaml"),
             Map.entry(IncidentAssessment.class, "control.yaml"),
             Map.entry(RunReport.class, "control.yaml"),
             Map.entry(TrialReport.class, "control.yaml"),
+            Map.entry(Step.class, "control.yaml"),
+            Map.entry(StepPage.class, "control.yaml"),
             Map.entry(AccessLog.class, "logs.yaml"),
             Map.entry(LogBatch.class, "logs.yaml"),
             Map.entry(AnalysisStatus.class, "detector.yaml"),
@@ -65,6 +67,8 @@ public class ContractValidator {
             Map.entry(FinishAnalysisRequest.class, "detector.yaml"),
             Map.entry(Incident.class, "detector.yaml"),
             Map.entry(IncidentPage.class, "detector.yaml"),
+            Map.entry(GatewayDecision.class, "runtime.yaml"),
+            Map.entry(GatewayDecisionPage.class, "runtime.yaml"),
             Map.entry(RunSetup.class, "runtime.yaml"),
             Map.entry(RuntimeStatus.class, "runtime.yaml"),
             Map.entry(Problem.class, "common.yaml")

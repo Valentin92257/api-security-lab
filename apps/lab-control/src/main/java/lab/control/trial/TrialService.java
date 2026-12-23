@@ -3,6 +3,7 @@ package lab.control.trial;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
@@ -10,11 +11,13 @@ import java.util.concurrent.ThreadLocalRandom;
 import lab.contracts.control.model.RunProgress;
 import lab.contracts.control.model.RunReport;
 import lab.contracts.control.model.TrialReport;
+import lab.contracts.json.ContractValidationException;
 import lab.control.result.StepResultRepository;
+import lab.control.result.StepResultRepository.StepPage;
 import lab.control.runner.GatewayTarget;
-import lab.control.runner.StepResult;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
@@ -24,11 +27,14 @@ import org.springframework.web.server.ResponseStatusException;
 public class TrialService {
     private final TrialRepository repository;
     private final TrialExecution execution;
+    private final AttackScenarios attacks;
     private final StepResultRepository steps;
 
-    public TrialService(TrialRepository repository, TrialExecution execution, StepResultRepository steps) {
+    public TrialService(TrialRepository repository, TrialExecution execution, AttackScenarios attacks,
+                        StepResultRepository steps) {
         this.repository = repository;
         this.execution = execution;
+        this.attacks = attacks;
         this.steps = steps;
     }
 
@@ -44,6 +50,9 @@ public class TrialService {
                 throw new ResponseStatusException(HttpStatus.CONFLICT, "Idempotency-Key уже использован с другим запросом");
             }
             return new StartResult(request, true);
+        }
+        if (!attacks.supportedFamilies().containsAll(normalizedFamilies)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Выбрано неподдерживаемое семейство атак");
         }
         if (active.isPresent()) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Слот предыдущего эксперимента ещё занят");
@@ -65,11 +74,19 @@ public class TrialService {
         TrialSnapshot trial = get(id);
         List<RunProgress> runs = switch (TrialState.valueOf(trial.state())) {
             case PREPARING, RUNNING, FINALIZING -> List.of();
-            case COMPLETED, CANCELLED, FAILED, INCONCLUSIVE -> repository.findReport(id)
+            case COMPLETED, CANCELLED, FAILED, INCONCLUSIVE -> readableReport(id)
                     .map(report -> reportProgress(trial, report))
                     .orElseGet(List::of);
         };
         return new TrialDetail(trial, runs);
+    }
+
+    private Optional<TrialReport> readableReport(UUID id) {
+        try {
+            return repository.findReport(id);
+        } catch (ContractValidationException outdated) {
+            return Optional.empty();
+        }
     }
 
     private List<RunProgress> reportProgress(TrialSnapshot trial, TrialReport report) {
@@ -95,10 +112,8 @@ public class TrialService {
         return new TrialList(repository.list(limit, offset), repository.count());
     }
 
-    @Transactional(readOnly = true)
-    public StepList steps(UUID id, GatewayTarget target, Set<UUID> requestIds, int limit, int offset) {
-        get(id);
-        return new StepList(steps.page(id, target, requestIds, limit, offset), steps.count(id, target, requestIds));
+    public Set<String> scenarios() {
+        return attacks.supportedFamilies();
     }
 
     @Transactional
@@ -116,6 +131,12 @@ public class TrialService {
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.CONFLICT, "Отчёт ещё не сформирован"));
     }
 
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public StepPage steps(UUID id, GatewayTarget target, Set<UUID> requestIds, int limit, int offset) {
+        get(id);
+        return steps.findByTrial(id, target, requestIds, limit, offset);
+    }
+
     private static void afterCommit(Runnable action) {
         TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
             @Override
@@ -131,9 +152,6 @@ public class TrialService {
     }
 
     public record StartResult(TrialSnapshot trial, boolean replayed) {
-    }
-
-    public record StepList(List<StepResult> items, long total) {
     }
 
     public record TrialDetail(TrialSnapshot trial, List<RunProgress> runs) {

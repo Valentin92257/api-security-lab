@@ -44,10 +44,16 @@ test("answers with the same fields as the contract examples", async context => {
     assert.deepEqual(keys(steps), keys(stepsExample));
     assert.deepEqual(keys(steps.items[0]), keys(stepsExample.items[0]));
     assert.deepEqual(keys(report), keys(reportExample));
-    for (const part of ["cases", "incidents"]) assert.deepEqual(keys(report.runs[0][part][0]), keys(reportExample.runs[0][part][0]), part);
+    assert.deepEqual(keys(report.runs[0]), keys(reportExample.runs[0]));
+    for (const part of ["cases", "incidents", "gatewayDecisions"]) assert.deepEqual(keys(report.runs[0][part][0]), keys(reportExample.runs[0][part][0]), part);
     for (const run of report.runs) {
         for (const group of Object.values(Object.groupBy(run.cases, item => item.episodeId))) {
             assert.equal(new Set(group.map(item => item.detection)).size, 1, group[0].episodeId);
+        }
+        const decisions = new Map(run.gatewayDecisions.map(item => [item.requestId, item.decision]));
+        for (const item of run.cases) {
+            const found = [...new Set(item.requestIds.map(id => decisions.get(id)))];
+            assert.equal(item.gatewayDecision, found.length === 1 ? found[0] : "UNKNOWN", item.caseId);
         }
     }
 });

@@ -108,14 +108,16 @@ public interface DefaultApi {
     String PATH_LIST_TRIAL_STEPS = "/trials/{trialId}/steps";
     /**
      * GET /trials/{trialId}/steps
-     * Полный журнал шагов испытания по страницам, от старых к новым (startedAt, requestId). Доступен и во время выполнения. Фильтры mode и requestId сочетаются по И.
+     * Журнал шагов испытания в порядке startedAt, requestId. Доступен и во время выполнения. Фильтры mode и requestId применяются вместе до разбивки на страницы.
      *
      * @param trialId  (required)
      * @param limit  (optional, default to 20)
      * @param offset  (optional, default to 0)
      * @param mode  (optional)
-     * @param requestId Только шаги с этими X-Request-Id; нужен карточке инцидента. (optional)
+     * @param requestId Для нескольких идентификаторов повторите параметр requestId. (optional)
      * @return OK (status code 200)
+     *         or Ошибка (status code 400)
+     *         or Ошибка (status code 404)
      *         or Ошибка (status code 200)
      */
     @RequestMapping(

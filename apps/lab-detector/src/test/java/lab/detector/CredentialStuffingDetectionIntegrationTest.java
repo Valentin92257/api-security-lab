@@ -128,6 +128,33 @@ class CredentialStuffingDetectionIntegrationTest extends AbstractDetectorDatabas
     }
 
     @Test
+    void loginBurstAndObjectEnumerationRemainSeparateFromPreviewToCompletion() {
+        UUID run = UUID.randomUUID();
+        analyses.prepare(run);
+        var logs = loginLogs(10);
+        var orders = new ArrayList<ObjectNode>();
+        for (int i = 1; i <= 3; i++) {
+            orders.add(log(10 + i, UUID.randomUUID()).put("path", "/api/v1/orders/" + i)
+                    .put("status", i == 2 ? 403 : 404));
+        }
+        logs.addAll(orders);
+        ingest(run, "GATEWAY", logs);
+        var initial = preview(run, 1).getFirst();
+        assertThat(initial.getFamily()).isEqualTo(Incident.FamilyEnum.BOLA);
+
+        ingest(run, "SHOP", logs);
+        analyses.finish(run, new FinishSpec(13, 13, Instant.now().plusSeconds(30)));
+        await().atMost(Duration.ofSeconds(10)).untilAsserted(() ->
+                assertThat(analyses.get(run).getState()).isEqualTo(AnalysisStatus.StateEnum.COMPLETED));
+        var incidents = analyses.incidents(run, 100, 0).getItems();
+        assertThat(incidents).extracting(Incident::getFamily).containsExactlyInAnyOrder(
+                Incident.FamilyEnum.CREDENTIAL_STUFFING, Incident.FamilyEnum.BOLA);
+        assertThat(incidents).contains(initial);
+        assertThat(initial.getRequestIds()).containsExactlyElementsOf(orders.stream()
+                .map(entry -> UUID.fromString(entry.get("requestId").asString())).toList());
+    }
+
+    @Test
     void benignRunCompletesWithAnEmptyIncidentList() {
         UUID run = UUID.randomUUID();
         analyses.prepare(run);

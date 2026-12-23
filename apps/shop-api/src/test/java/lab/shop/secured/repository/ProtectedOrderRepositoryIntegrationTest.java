@@ -16,6 +16,7 @@ import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.transaction.AfterTransaction;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -84,13 +85,18 @@ public class ProtectedOrderRepositoryIntegrationTest extends PostgreSQLIntegrati
                 .param("userId", userId)
                 .query(Long.class)
                 .single();
-        productId = jdbc.sql("""
+        productId = adminJdbc.sql("""
                         INSERT INTO products (name, price, published)
                         VALUES ('Лампа', 1000, true)
                         RETURNING id
                         """)
                 .query(Long.class)
                 .single();
+    }
+
+    @AfterTransaction
+    void cleanSeededProducts() {
+        adminJdbc.sql("DELETE FROM products").update();
     }
 
     @Test

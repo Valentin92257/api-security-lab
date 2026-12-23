@@ -1,16 +1,6 @@
 package lab.control.runner;
 
-import java.net.http.HttpHeaders;
-import java.util.List;
-import java.util.Locale;
-import java.util.Objects;
-import java.util.UUID;
-
-import com.networknt.schema.Schema;
-import com.networknt.schema.SchemaLocation;
-import com.networknt.schema.SchemaRegistry;
-import com.networknt.schema.SchemaRegistryConfig;
-import com.networknt.schema.SpecificationVersion;
+import com.networknt.schema.*;
 import lab.contracts.common.model.Problem;
 import lab.contracts.json.ContractJsonCodec;
 import lab.contracts.json.ContractValidationException;
@@ -19,6 +9,12 @@ import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
+
+import java.net.http.HttpHeaders;
+import java.util.List;
+import java.util.Locale;
+import java.util.Objects;
+import java.util.UUID;
 
 @Component
 public class ShopContractValidator {
@@ -33,8 +29,28 @@ public class ShopContractValidator {
     }
 
     void validateLoginRequest(String body) {
+        validateRequest("LoginRequest", body);
+    }
+
+    void validateRegisterRequest(String body) {
+        validateRequest("RegisterRequest", body);
+    }
+
+    void validateSetQuantityRequest(String body) {
+        validateRequest("SetQuantityRequest", body);
+    }
+
+    void validateSelectCouponRequest(String body) {
+        validateRequest("SelectCouponRequest", body);
+    }
+
+    void validateCheckoutRequest(String body) {
+        validateRequest("CheckoutRequest", body);
+    }
+
+    private void validateRequest(String definition, String body) {
         Schema schema = registry.getSchema(SchemaLocation.of(
-                "classpath:contracts/schemas/shop.yaml#/$defs/LoginRequest"));
+                "classpath:contracts/schemas/shop.yaml#/$defs/" + definition));
         try {
             if (body == null || body.isBlank()) {
                 throw new ContractValidationException("Shop request violates contract");

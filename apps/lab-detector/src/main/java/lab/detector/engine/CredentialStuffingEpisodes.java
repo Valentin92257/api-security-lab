@@ -1,6 +1,5 @@
 package lab.detector.engine;
 
-import java.nio.charset.StandardCharsets;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.EnumSet;
@@ -12,12 +11,12 @@ import java.util.UUID;
 import java.util.stream.Collectors;
 
 import lab.contracts.detector.model.Incident;
+import lab.detector.engine.CredentialStuffingDetector.LoginAttempt;
 import lab.detector.engine.CredentialStuffingRules.Rule;
-import lab.detector.engine.RuleBasedAnalysisEngine.LoginAttempt;
 
 /** Merges overlapping findings and materializes each evidence request only once. */
-final class IncidentEpisodes {
-    private static final int MAX_EVIDENCE = 10000;
+final class CredentialStuffingEpisodes {
+    private static final String RULESET_VERSION = "credential-stuffing-v1";
     private final List<LoginAttempt> attempts;
     private final List<Episode> episodes = new ArrayList<>();
     // Difference arrays avoid copying a growing window for every matching request.
@@ -25,7 +24,7 @@ final class IncidentEpisodes {
     private final int[] limitedCoverage;
     private final boolean[] successEvidence;
 
-    IncidentEpisodes(List<LoginAttempt> attempts) {
+    CredentialStuffingEpisodes(List<LoginAttempt> attempts) {
         this.attempts = attempts;
         failureCoverage = new int[attempts.size() + 1];
         limitedCoverage = new int[attempts.size() + 1];
@@ -114,7 +113,7 @@ final class IncidentEpisodes {
 
         private void add(LoginAttempt attempt) {
             requestIds.add(attempt.requestId());
-            if (requestIds.size() > MAX_EVIDENCE) {
+            if (requestIds.size() > IncidentSupport.MAX_EVIDENCE) {
                 throw new IllegalStateException("Credential stuffing incident evidence limit exceeded");
             }
             switch (attempt.status()) {
@@ -129,9 +128,7 @@ final class IncidentEpisodes {
         }
 
         private Incident incident(UUID runId, String address, OffsetDateTime detectedAt) {
-            String identity = RuleBasedAnalysisEngine.RULESET_VERSION + "\n" + runId + "\n" + address
-                    + "\n" + requestIds.iterator().next();
-            UUID id = UUID.nameUUIDFromBytes(identity.getBytes(StandardCharsets.UTF_8));
+            UUID id = IncidentSupport.incidentId(RULESET_VERSION, runId, address, requestIds.iterator().next());
             String description = "Подозрение на автоматизированную проверку credentials. IP %s; интервал %s–%s; "
                     + "правила %s; отказов 401: %d; ограничений 429: %d; успешных входов 200: %d; "
                     + "различных ненулевых req_hash: %d. Компрометация аккаунта не установлена.";
