@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {pairCases} from "../../main/resources/static/ui/report-data.js";
+import {pairCases} from "../static/ui/report-data.js";
 import {caseIssues, casePassage, caseTitle, conclusion, detectorRows, explainCase, packDots, reviewQueue}
-    from "../../main/resources/static/ui/review-data.js";
+    from "../static/ui/review-data.js";
 
 const item = (caseId, label, effect, detection, extra = {}) => ({
     caseId, episodeId: caseId, family: "BOLA", label, effect, detection, gatewayDecision: "FORWARDED", reason: "", requestIds: ["1"], ...extra,

@@ -138,15 +138,15 @@ main() {
     docker compose up -d --wait
   fi
 
-  control_addr=$(docker compose port lab-control 8080 | head -n 1 | tr -d '\r')
-  [ -n "$control_addr" ] || fail "Не удалось определить порт lab-control."
-  curl -fsS --max-time 5 "http://${control_addr}/health"
+  ui_addr=$(docker compose port lab-ui 8080 | head -n 1 | tr -d '\r')
+  [ -n "$ui_addr" ] || fail "Не удалось определить порт lab-ui."
+  curl -fsS --max-time 5 "http://${ui_addr}/health"
   echo
   if [ "$local_mode" = "1" ]; then
-    echo "Стенд запущен, Control: http://${control_addr}. Остановить: docker compose down"
+    echo "Стенд запущен, интерфейс: http://${ui_addr}. Остановить: docker compose down"
   else
     echo "Стенд запущен в $(pwd)"
-    echo "Control:    http://${control_addr}"
+    echo "Интерфейс:  http://${ui_addr}"
     echo "Остановить: cd \"$(pwd)\" && docker compose down"
     echo "Обновить:   cd \"$(pwd)\" && docker compose pull && docker compose up -d --wait"
     echo "Удалить БД: cd \"$(pwd)\" && docker compose down --volumes"

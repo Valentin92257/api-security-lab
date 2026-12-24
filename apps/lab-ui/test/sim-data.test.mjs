@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {buy, checkout, emptyCheckout, readOrder, searchCatalog, stuffing} from "../../main/resources/static/ui/sim-data.js";
+import {buy, checkout, emptyCheckout, readOrder, searchCatalog, stuffing} from "../static/ui/sim-data.js";
 
 test("returns a foreign order only without protection", () => {
     const own = readOrder(1, []);

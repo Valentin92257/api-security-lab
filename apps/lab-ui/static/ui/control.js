@@ -29,6 +29,7 @@ export function createControlClient(onExpired) {
                 onExpired();
             }
             const problem = await response.json().catch(() => null);
+            if (!problem && response.status >= 502) throw new ControlError(0, "Нет связи с Control");
             throw new ControlError(response.status, problem?.title, problem?.requestId);
         }
 

@@ -1,6 +1,6 @@
 name: api-security-lab
 
-x-java-service: &java-service
+x-lab-service: &lab-service
   init: true
   read_only: true
   tmpfs:
@@ -13,8 +13,18 @@ x-java-service: &java-service
   restart: "no"
 
 services:
+  lab-ui:
+    <<: *lab-service
+    image: ${LAB_IMAGE_PREFIX:-ghcr.io/valentin92257/api-security-lab}/lab-ui:${LAB_VERSION:-latest}
+    depends_on:
+      lab-control:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${LAB_CONTROL_PORT:-8080}:8080"
+    networks: [ ui-public, lab-operator ]
+
   lab-control:
-    <<: *java-service
+    <<: *lab-service
     image: ${LAB_IMAGE_PREFIX:-ghcr.io/valentin92257/api-security-lab}/lab-control:${LAB_VERSION:-latest}
     environment:
       SPRING_FLYWAY_USER: ${POSTGRES_USER:-lab_admin}
@@ -32,9 +42,7 @@ services:
     depends_on:
       db:
         condition: service_healthy
-    ports:
-      - "127.0.0.1:${LAB_CONTROL_PORT:-8080}:8080"
-    networks: [ control-public, lab-traffic, shop-admin, lab-data, lab-observe, lab-ingest ]
+    networks: [ lab-operator, lab-traffic, shop-admin, lab-data, lab-observe, lab-ingest ]
 
   db:
     image: ${LAB_IMAGE_PREFIX:-ghcr.io/valentin92257/api-security-lab}/lab-db:${LAB_VERSION:-latest}
@@ -58,7 +66,7 @@ services:
     networks: [ lab-data ]
 
   lab-gateway:
-    <<: *java-service
+    <<: *lab-service
     image: ${LAB_IMAGE_PREFIX:-ghcr.io/valentin92257/api-security-lab}/lab-gateway:${LAB_VERSION:-latest}
     volumes:
       - lab-gateway-decisions:/app/logs
@@ -79,7 +87,7 @@ services:
     networks: [ lab-traffic, shop-backend, shop-admin, lab-observe, lab-ingest ]
 
   shop-vulnerable:
-    <<: *java-service
+    <<: *lab-service
     image: ${LAB_IMAGE_PREFIX:-ghcr.io/valentin92257/api-security-lab}/shop-api:${LAB_VERSION:-latest}
     volumes:
       - shop-vulnerable-decisions:/app/logs
@@ -101,7 +109,7 @@ services:
     networks: [ shop-backend, shop-admin, lab-data, lab-observe, lab-ingest ]
 
   shop-protected:
-    <<: *java-service
+    <<: *lab-service
     image: ${LAB_IMAGE_PREFIX:-ghcr.io/valentin92257/api-security-lab}/shop-api:${LAB_VERSION:-latest}
     volumes:
       - shop-protected-decisions:/app/logs
@@ -124,7 +132,7 @@ services:
     networks: [ shop-backend, shop-admin, lab-data, lab-observe, lab-ingest ]
 
   lab-detector:
-    <<: *java-service
+    <<: *lab-service
     image: ${LAB_IMAGE_PREFIX:-ghcr.io/valentin92257/api-security-lab}/lab-detector:${LAB_VERSION:-latest}
     environment:
       LAB_DETECTOR_CONTROL_TOKEN: ${LAB_DETECTOR_CONTROL_TOKEN:?Set LAB_DETECTOR_CONTROL_TOKEN in .env}
@@ -138,8 +146,10 @@ services:
     networks: [ lab-data, lab-observe, lab-ingest ]
 
 networks:
-  # Only lab-control joins this network: Docker publishes ports only for containers on a non-internal network.
-  control-public: { }
+  # Only lab-ui joins this network: Docker publishes ports only for containers on a non-internal network.
+  ui-public: { }
+  lab-operator:
+    internal: true
   lab-traffic:
     internal: true
   shop-backend:

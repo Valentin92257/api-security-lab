@@ -438,30 +438,13 @@ class ControlApiIntegrationTest {
         assertThat(health.body()).contains("\"status\":\"UP\"");
     }
 
-    @Test
-    void servesPublicOperatorShellWithoutOpeningTheControlApi() throws Exception {
-        String origin = "http://localhost:" + port;
-        String trial = "/trials/" + UUID.randomUUID();
-        for (String path : List.of("/", "/learn", "/new", trial, trial + "/report", trial + "/incidents",
-                trial + "/incidents/" + UUID.randomUUID())) {
-            var shell = HTTP.send(HttpRequest.newBuilder(URI.create(origin + path)).GET().build(),
-                    HttpResponse.BodyHandlers.ofString());
-            assertThat(shell.statusCode()).isEqualTo(200);
-            assertThat(shell.headers().firstValue("content-type").orElseThrow()).startsWith("text/html");
-            assertThat(shell.headers().firstValue("content-security-policy").orElseThrow())
-                    .contains("frame-ancestors 'none'", "connect-src 'self'", "img-src 'self'", "font-src 'self'");
-            assertThat(shell.body()).contains("/ui/app.js");
-        }
-        var script = HTTP.send(HttpRequest.newBuilder(URI.create(origin + "/ui/app.js")).GET().build(),
-                HttpResponse.BodyHandlers.ofString());
-        assertThat(script.statusCode()).isEqualTo(200);
-        assertThat(script.headers().firstValue("content-type").orElseThrow()).contains("javascript");
-        var font = HTTP.send(HttpRequest.newBuilder(URI.create(origin + "/ui/commissioner.woff2")).GET().build(),
-                HttpResponse.BodyHandlers.discarding());
-        assertThat(font.statusCode()).isEqualTo(200);
-        assertThat(font.headers().firstValue("content-type").orElseThrow()).isEqualTo("font/woff2");
-        assertThat(send("GET", "/scenarios", null, null, null).statusCode()).isEqualTo(401);
-        assertThat(send("GET", "/trials/" + UUID.randomUUID(), null, null, null).statusCode()).isEqualTo(401);
+    @ParameterizedTest
+    @ValueSource(strings = {"/", "/index.html", "/learn", "/ui/app.js"})
+    void servesNoPages(String path) throws Exception {
+        var request = HttpRequest.newBuilder(URI.create("http://localhost:" + port + path)).timeout(Duration.ofSeconds(10));
+        assertThat(HTTP.send(request.GET().build(), HttpResponse.BodyHandlers.ofString()).statusCode()).isEqualTo(401);
+        request.header("Authorization", "Bearer integration-token");
+        assertProblem(HTTP.send(request.build(), HttpResponse.BodyHandlers.ofString()), 404, "NOT_FOUND");
     }
 
     @ParameterizedTest

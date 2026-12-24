@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {exampleRuns, lessons} from "../../main/resources/static/ui/learning-data.js";
-import {effectTransitions, pairCases, runMetrics} from "../../main/resources/static/ui/report-data.js";
+import {exampleRuns, lessons} from "../static/ui/learning-data.js";
+import {effectTransitions, pairCases, runMetrics} from "../static/ui/report-data.js";
 
 const steps = lessons.flatMap(lesson => [...lesson.steps, ...(lesson.benign?.steps ?? [])].flat());
 

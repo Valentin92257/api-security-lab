@@ -2,6 +2,7 @@
 
 Java 25 / Spring Boot 4.0.8. Maven-модули: общая библиотека контрактов `libs/lab-contracts`
 и четыре приложения `apps/shop-api`, `apps/lab-gateway`, `apps/lab-detector`, `apps/lab-control`.
+Интерфейс `apps/lab-ui` - статические файлы и nginx, без Java и сборки.
 Runner - пакет `lab.control.runner` внутри control.
 Shop запускается в двух контейнерах с профилями `vulnerable` и `protected`.
 
@@ -141,7 +142,7 @@ RunResult completed = handle.completion().toCompletableFuture().join();
 ### Быстрый запуск
 
 Нужен только Docker с Compose v2 (на Linux/macOS также `curl`). Команда создаёт каталог `./api-security-lab` с
-`compose.yaml` и `.env`, скачивает образы, запускает стенд и проверяет health Control:
+`compose.yaml` и `.env`, скачивает образы, запускает стенд, проверяет health Control и печатает адрес интерфейса:
 
 ```sh
 # Linux / macOS / WSL / Git Bash
@@ -180,6 +181,9 @@ docker compose down --volumes                      # остановить и у�
 echo "LAB_RUNTIME_SHOP_TOKEN=$(openssl rand -hex 32)" >> .env
 ```
 
+Стенд, установленный до появления контейнера `lab-ui`, обнови повторным запуском установщика: он скачает новый `compose.yaml`.
+Одного `docker compose pull` мало, потому что новый образ Control страницы уже не отдаёт.
+
 ### Запуск из исходников (разработка)
 
 В репозитории рядом с `compose.yaml` лежит `compose.override.yaml` – Docker Compose подхватывает его автоматически и
@@ -201,6 +205,12 @@ docker compose up -d --build --wait
 curl --fail http://127.0.0.1:8080/health
 ```
 
+После правок в `apps/lab-ui` достаточно пересобрать один контейнер, Java при этом не собирается:
+
+```sh
+docker compose up -d --build --no-deps lab-ui
+```
+
 Чтобы запустить в репозитории готовые образы из GHCR в обход `compose.override.yaml`:
 
 ```sh
@@ -215,16 +225,16 @@ docker compose -f compose.yaml up -d --wait
 ./scripts/ui-mock.sh
 ```
 
-Откройте `http://127.0.0.1:8931/` и войдите с токеном `demo`. Ответы Control заменяет мок из `apps/lab-control/src/test/ui/mock`:
+Откройте `http://127.0.0.1:8931/` и войдите с токеном `demo`. Ответы Control заменяет мок из `apps/lab-ui/test/mock`:
 в нём есть готовые прогоны, а новые можно запускать и останавливать. Они хранятся в памяти до остановки команды.
 Файлы интерфейса читаются с диска, поэтому правки видны после обновления страницы.
 
 `--port 8940` меняет порт, `--empty` начинает без готовых прогонов. В Windows без `sh` запустите
-`node apps/lab-control/src/test/ui/mock/run.mjs` с теми же параметрами.
+`node apps/lab-ui/test/mock/run.mjs` с теми же параметрами.
 
 ### Образы и публикация
 
-Все 5 образов собираются из единого корневого [Dockerfile](Dockerfile) (`docker-bake.hcl`) и публикуются в GitHub
+Все 6 образов собираются из единого корневого [Dockerfile](Dockerfile) (`docker-bake.hcl`) и публикуются в GitHub
 Container Registry для `linux/amd64` и `linux/arm64` после зелёных `build-and-test` и `compose-smoke`
 ([ci.yml](.github/workflows/ci.yml), [publish.yml](.github/workflows/publish.yml)):
 
@@ -232,6 +242,7 @@ Container Registry для `linux/amd64` и `linux/arm64` после зелёны
 - `ghcr.io/valentin92257/api-security-lab/lab-gateway`
 - `ghcr.io/valentin92257/api-security-lab/lab-detector`
 - `ghcr.io/valentin92257/api-security-lab/lab-control`
+- `ghcr.io/valentin92257/api-security-lab/lab-ui`
 - `ghcr.io/valentin92257/api-security-lab/lab-db`
 
 Правила тегов в GHCR:
@@ -240,7 +251,7 @@ Container Registry для `linux/amd64` и `linux/arm64` после зелёны
 - Git-тег `vX.Y.Z` → `:X.Y.Z`, `:X.Y` и `:sha-<7>`;
 - ручной запуск `Publish images` (`workflow_dispatch`) на любой ветке → только `:sha-<7>`.
 
-Локальная сборка всех 5 образов за один проход Maven:
+Локальная сборка всех 6 образов за один проход Maven:
 
 ```sh
 docker buildx bake -f docker-bake.hcl --load
@@ -273,7 +284,7 @@ docker buildx bake -f docker-bake.hcl --load
 | `LAB_DETECTOR_DB_PASSWORD`        | да          | -                                        | Пароль рабочей роли `detector_app`                                               |
 | `LAB_DETECTOR_MIGRATION_PASSWORD` | да          | -                                        | Пароль роли миграций `detector_migrator`                                         |
 | `POSTGRES_USER`                   | нет         | `lab_admin`                              | Администратор БД; должен совпадать с администратором существующего volume        |
-| `LAB_CONTROL_PORT`                | нет         | `8080`                                   | Порт Control на `127.0.0.1`                                                      |
+| `LAB_CONTROL_PORT`                | нет         | `8080`                                   | Порт интерфейса и API Control на `127.0.0.1`                                     |
 | `SHOP_VULNERABLE_URL`             | нет         | `http://shop-vulnerable:8080`            | Адрес vulnerable-магазина для Gateway (listener 8081)                            |
 | `SHOP_PROTECTED_URL`              | нет         | `http://shop-protected:8080`             | Адрес protected-магазина для Gateway (listener 8082)                             |
 | `GATEWAY_CONNECT_TIMEOUT`         | нет         | `2s`                                     | Таймаут соединения Gateway                                                       |
@@ -294,12 +305,13 @@ docker buildx bake -f docker-bake.hcl --load
 Пароли БД применяются только при создании volume; изменение `.env` позже их не меняет (см. [БД](#бд)).
 
 Локальные Maven и JDK не нужны: сборка и модульные тесты выполняются в Docker.
-Control опубликован на `127.0.0.1:8080` (`LAB_CONTROL_PORT`) через отдельную сеть `control-public`.
-Остальные сервисы подключены только к internal-сетям и с хоста недоступны.
+На `127.0.0.1:8080` (`LAB_CONTROL_PORT`) опубликован только `lab-ui` через отдельную сеть `ui-public`. Он отдаёт страницы и
+передаёт `/control/v1` и `/health` в Control по internal-сети `lab-operator`, поэтому для браузера это один адрес и CORS не нужен.
+Остальные сервисы, включая Control, подключены только к internal-сетям и с хоста недоступны.
 Health Control проверяет БД. Shop реализует все девять операций API (регистрацию, вход с JWT, профиль, каталог, корзину
 и заказы) в обоих режимах; Gateway проверяет JWT и проксирует protected-запросы со сквозным ID и access-логами. Detector принимает
 LogBatch, применяет правила входа CS-01–CS-05 и обнаружения BOLA и завершает анализ по границам последовательностей.
-Java-контейнеры работают без root с read-only файловой системой и временными файлами в `/tmp`.
+Java-контейнеры и `lab-ui` работают без root с read-only файловой системой и временными файлами в `/tmp`.
 Состояние и логи: `docker compose ps`, `docker compose logs --tail=100`. Все Java-сервисы пишут JSON без секретов (см. [Логи и маскирование секретов](#логи-и-маскирование-секретов)), демонстрация: `./scripts/demo.sh`.
 
 ## БД

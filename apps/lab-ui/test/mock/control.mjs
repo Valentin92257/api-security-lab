@@ -5,7 +5,7 @@ import {createTrial, families, reportOf, sampleTrials, sentSteps, setProgress} f
 
 export const token = "demo";
 
-const assets = new URL("../../../main/resources/static/", import.meta.url);
+const assets = new URL("../../static/", import.meta.url);
 const assetTypes = {css: "text/css", js: "text/javascript", woff2: "font/woff2", png: "image/png"};
 const assetPath = /^\/ui\/(?:[a-z-]+\.(css|js|woff2)|lab-mark\.(png))$/;
 const uuidPart = "[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}";
@@ -139,8 +139,7 @@ async function shell(path, response) {
         send(response, 200, assetTypes[extension ?? image], file);
         return;
     }
-    if (!pagePath.test(path)) throw new Problem(401, "Требуется Operator Bearer");
-    send(response, 200, "text/html; charset=utf-8", await readFile(new URL("index.html", assets)),
+    send(response, pagePath.test(path) ? 200 : 404, "text/html; charset=utf-8", await readFile(new URL("index.html", assets)),
         {"Content-Security-Policy": contentSecurityPolicy, "Referrer-Policy": "no-referrer"});
 }
 

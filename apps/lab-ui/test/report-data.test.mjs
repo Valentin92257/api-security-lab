@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {caseTransition, effectTransitions, fetchRelatedSteps, pairCases, runMetrics, verdictCounts} from "../../main/resources/static/ui/report-data.js";
-import {collectJournal, exportDocument} from "../../main/resources/static/ui/export-data.js";
+import {caseTransition, effectTransitions, fetchRelatedSteps, pairCases, runMetrics, verdictCounts} from "../static/ui/report-data.js";
+import {collectJournal, exportDocument} from "../static/ui/export-data.js";
 
 test("counts effect by case, detection by episode and precision by assessed incident", () => {
     const run = {

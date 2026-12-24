@@ -5,7 +5,7 @@ import test from "node:test";
 import {createMock, token} from "./mock/control.mjs";
 
 const keys = value => Object.keys(value).sort();
-const example = async name => JSON.parse(await readFile(new URL("../../../../../contracts/examples/" + name + ".json", import.meta.url), "utf8"));
+const example = async name => JSON.parse(await readFile(new URL("../../../contracts/examples/" + name + ".json", import.meta.url), "utf8"));
 
 async function open(context, options) {
     const server = createMock(options).listen(0, "127.0.0.1");
@@ -26,7 +26,9 @@ test("serves the shell with its assets and rejects a wrong token", async context
     assert.equal(page.status, 200);
     assert.match(page.headers.get("content-security-policy"), /font-src 'self'/);
     for (const [, path] of (await page.text()).matchAll(/(?:href|src)="(\/ui\/[^"]+)"/g)) assert.equal((await ask(path)).status, 200, path);
-    assert.equal((await ask("/ui/../index.js")).status, 401);
+    const missing = await ask("/ui/../index.js");
+    assert.equal(missing.status, 404);
+    assert.match(await missing.text(), /\/ui\/app\.js/);
     const denied = await ask("/control/v1/scenarios", {bearer: "wrong"});
     assert.equal(denied.status, 401);
     assert.deepEqual(keys(await denied.json()), ["code", "requestId", "status", "title", "type"]);

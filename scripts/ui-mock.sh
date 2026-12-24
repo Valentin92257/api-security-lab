@@ -6,4 +6,4 @@ command -v node >/dev/null 2>&1 || { echo "Нужен Node.js 22 или нове
 node -e 'process.exit(parseInt(process.versions.node) >= 22 ? 0 : 1)' \
   || { echo "Нужен Node.js 22 или новее, сейчас $(node --version)" >&2; exit 1; }
 
-exec node apps/lab-control/src/test/ui/mock/run.mjs "$@"
+exec node apps/lab-ui/test/mock/run.mjs "$@"

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {explainStep, outcomeLabel, statusText, stepAction, stepClass, stepHeight, stepSummary} from "../../main/resources/static/ui/steps-data.js";
+import {explainStep, outcomeLabel, statusText, stepAction, stepClass, stepHeight, stepSummary} from "../static/ui/steps-data.js";
 
 test("groups a step by status and outcome", () => {
     assert.equal(stepClass({status: 204, outcome: "RESPONSE"}), "ok");

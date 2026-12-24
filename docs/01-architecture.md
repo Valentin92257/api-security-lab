@@ -11,17 +11,18 @@
 | `shop-api` × 2 | Auth, каталог, корзина, checkout, предметные проверки, итоговые access-логи | Собственная shop DB; доставка своих логов Detector |
 | `lab-gateway` | Маршрутизация, Runtime admission, корреляция и access-логи | Доставка своих логов Detector; без защитных политик |
 | `lab-detector` | Правила, окна, evidence и инциденты | Собственные access-логи, состояние и инциденты |
-| `lab-control` | Эксперименты, scenario-runner, фикстуры, evaluator, UI и отчёты | Приватное хранилище Control, readonly shop state и прямой административный доступ Fixture к БД |
+| `lab-control` | Эксперименты, scenario-runner, фикстуры, evaluator и отчёты | Приватное хранилище Control, readonly shop state и прямой административный доступ Fixture к БД |
+| `lab-ui` | Страницы оператора и прокси `/control/v1` в Control; nginx без Java | Нет |
 
 ```text
-Оператор -> control [scenario-runner] -> gateway:8081 -> shop-vulnerable -> shop_vulnerable DB
-                            \-> gateway:8082 -> shop-protected  -> shop_protected DB
+Оператор -> lab-ui -> control [scenario-runner] -> gateway:8081 -> shop-vulnerable -> shop_vulnerable DB
+                                      \-> gateway:8082 -> shop-protected  -> shop_protected DB
 gateway / shop -> HTTP/JSON LogBatch -> detector -> final incidents -> control
 control / evaluator  -> plan + attempts + readonly shop state + incidents -> report
 все приложения      -> локальные логи, метрики и traces
 ```
 
-Gateway выбирает backend по локальному входному порту. Пользовательские Host, query и заголовки не меняют цель. Оператор управляет стендом через control; runner использует только встроенные targets.
+Gateway выбирает backend по локальному входному порту. Пользовательские Host, query и заголовки не меняют цель. Оператор управляет стендом через `lab-ui` и control; runner использует только встроенные targets.
 
 ## Стек и структура
 
@@ -39,6 +40,7 @@ Gateway выбирает backend по локальному входному по
 
 ```text
 apps/{shop-api,lab-gateway,lab-detector,lab-control}/
+apps/lab-ui/{static,test}/  # интерфейс оператора и конфигурация nginx
 apps/lab-control/src/main/java/lab/control/runner/  # пакет Р3 внутри Control
 libs/{lab-contracts,lab-observability,lab-test-support}/
 contracts/{shop-api,control-api,detector-api,runtime-api}.openapi.yaml
@@ -52,7 +54,7 @@ docs/
 pom.xml
 ```
 
-Дерево показывает планируемую структуру; сейчас существуют четыре apps с генерацией HTTP-кода. Приложения не зависят от классов друг друга. Общие библиотеки содержат wire contracts и технические соглашения, но не business/evaluator logic. Detector не подключает fixtures и scenario catalog. Уязвимые адаптеры изолированы в пакете `lab.vulnerable` и выбираются конфигурацией запуска, а не запросом клиента.
+Дерево показывает планируемую структуру; сейчас существуют четыре apps с генерацией HTTP-кода и `lab-ui` со статическими файлами. Приложения не зависят от классов друг друга. Общие библиотеки содержат wire contracts и технические соглашения, но не business/evaluator logic. Detector не подключает fixtures и scenario catalog. Уязвимые адаптеры изолированы в пакете `lab.vulnerable` и выбираются конфигурацией запуска, а не запросом клиента.
 
 ## Встроенное исполнение сценариев
 
@@ -86,6 +88,7 @@ Shop/Gateway доставляют access-логи по HTTP с токенами 
 
 | Internal network | Участники | Назначение |
 |---|---|---|
+| `lab-operator` | `lab-ui`, control | Запросы оператора к `/control/v1` |
 | `lab-traffic` | control, gateway, LGTM collector | Сценарный HTTP и telemetry |
 | `shop-backend` | gateway, оба shop | Бизнес-трафик |
 | `shop-admin` | control, gateway, оба shop | Подготовка, admission, завершение |
@@ -93,7 +96,7 @@ Shop/Gateway доставляют access-логи по HTTP с токенами 
 | `lab-logs` | control, detector, gateway, shop | Detector API, отдельные служебные токены |
 | `lab-observe` | control, detector, gateway, shop, LGTM | Логи, traces, metrics |
 
-Только UI и Grafana публикуются на `127.0.0.1`. Ручной доступ к gateway возможен отдельным opt-in profile также через loopback. Backend, БД и management не публикуются. Соседи в bridge-сети могут обращаться к listener, поэтому нужны одновременно правильный bind address и проверка полномочий endpoint.
+Только `lab-ui` и Grafana публикуются на `127.0.0.1`; `lab-ui` для этого входит в отдельную сеть `ui-public`. Ручной доступ к gateway возможен отдельным opt-in profile также через loopback. Backend, БД и management не публикуются. Соседи в bridge-сети могут обращаться к listener, поэтому нужны одновременно правильный bind address и проверка полномочий endpoint.
 
 Control вызывает Runner как Java-модуль, без отдельного listener. Runtime API Shop/Gateway и управление Detector используют отдельный ServiceBearer; `/internal/**` не проксируется через бизнес-вход. runId задаёт контекст, повтор одинаковой подготовки безопасен, несовместимый контекст даёт 409. БД готовит Fixture напрямую, отдельного HTTP API наполнения/reset нет.
 
@@ -107,7 +110,7 @@ Console/технические логи и traces могут дополните�
 
 ## Запуск и конфигурация
 
-Целевая конфигурация: пять Java-контейнеров (Control, Gateway, Detector и два Shop), PostgreSQL и LGTM. Подготовка `.env` и текущее состояние - в [README](../README.md#запуск). Запуск каркаса:
+Целевая конфигурация: пять Java-контейнеров (Control, Gateway, Detector и два Shop), `lab-ui`, PostgreSQL и LGTM. Подготовка `.env` и текущее состояние - в [README](../README.md#запуск). Запуск каркаса:
 
 ```sh
 docker compose up --build

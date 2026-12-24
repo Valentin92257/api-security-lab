@@ -213,15 +213,8 @@ select {
 .export-dialog progress { width: 100%; accent-color: var(--ink); }
 .dialog-actions { justify-content: end; }
 
-.login { display: grid; grid-template-columns: minmax(0, 1fr) minmax(280px, 350px); gap: 32px 56px; align-items: end; }
-.login-head { display: grid; gap: 18px; }
-.login-head h1 { font-size: clamp(2.5rem, 7vw, 5.4rem); max-width: 12ch; line-height: .98; letter-spacing: -.03em; }
-.login-form { display: grid; gap: 14px; padding: 22px 24px 24px; border-radius: 18px; background: var(--sheet); }
-.login-form .button { width: 100%; }
-.login-demo { grid-column: 1 / -1; }
-
 @media (max-width: 900px) {
-    .split, .login { grid-template-columns: minmax(0, 1fr); }
+    .split { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 680px) {
     .frame { width: calc(100% - 32px); }
@@ -237,5 +230,5 @@ select {
     .segmented button { padding-inline: 10px; }
 }
 @media (prefers-reduced-motion: reduce) {
-    *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
+    *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition: none !important; }
 }

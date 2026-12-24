@@ -34,7 +34,7 @@ GET /trials/{trialId}/steps возвращает журнал сохраненн
 Шаг содержит requestId, runId, mode, method, route без query, nullable status, outcome, startedAt и durationMillis.
 Отсутствие HTTP-ответа отражается в outcome и status=null. Тела и приватные данные оценки в журнал не входят.
 
-Operator Bearer отделён от JWT магазина и служебных токенов. Control публикуется на loopback, UI передаёт Authorization явно; cookie-аутентификации нет. Ответы Control и отчёт имеют Cache-Control: no-store. Отчёт не содержит credentials, JWT и исходных тел запросов.
+Operator Bearer отделён от JWT магазина и служебных токенов. На loopback публикуется `lab-ui`, он передаёт запросы `/control/v1` в Control; UI отправляет Authorization явно; cookie-аутентификации нет. Ответы Control и отчёт имеют Cache-Control: no-store. Отчёт не содержит credentials, JWT и исходных тел запросов.
 
 Успешные ответы имеют формат `application/json`, ошибки - `application/problem+json`.
 Если `Accept` исключает `application/json`, Control возвращает 406 до выполнения операции.

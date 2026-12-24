@@ -24,6 +24,11 @@ jobs:
           distribution: temurin
           java-version: "25"
           cache: maven
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+      - name: UI tests
+        run: node --test apps/lab-ui/test/*.test.mjs
       - name: Build and test
         run: mvn --batch-mode --no-transfer-progress verify
       - name: Upload test reports
@@ -73,6 +78,7 @@ jobs:
             docker compose exec -T "$1" wget -q -O - -T 5 "http://127.0.0.1:$2/health"
             echo
           }
+          check lab-ui 8080
           check lab-control 8080
           check lab-gateway 8081
           check lab-gateway 8082

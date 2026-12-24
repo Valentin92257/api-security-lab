@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {activeTrial, conflictMessage, isKeyConflict, resolveBase, startRequest, toLocalInput, validateStart} from "../../main/resources/static/ui/start-data.js";
+import {activeTrial, conflictMessage, isKeyConflict, resolveBase, startRequest, toLocalInput, validateStart} from "../static/ui/start-data.js";
 
 const catalog = ["BOLA", "CREDENTIAL_STUFFING", "INJECTION", "REPLAY", "BUSINESS_LOGIC"];
 const blank = {families: [], name: "", seed: "", businessTimeBase: "", originalBase: ""};

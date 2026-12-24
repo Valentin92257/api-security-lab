@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {lessons} from "../../main/resources/static/ui/learning-data.js";
-import {lessonContent, lessonParts} from "../../main/resources/static/ui/lesson-data.js";
+import {lessons} from "../static/ui/learning-data.js";
+import {lessonContent, lessonParts} from "../static/ui/lesson-data.js";
 
 test("gives every lesson a solvable set of tasks", () => {
     assert.deepEqual(Object.keys(lessonContent).sort(), lessons.map(lesson => lesson.family).sort());
