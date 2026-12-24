@@ -17,6 +17,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import lab.contracts.json.ContractJsonCodec;
 import lab.control.result.StepResultRepository;
 import lab.control.runner.GatewayTarget;
+import lab.control.runner.OrderEvidence;
 import lab.control.runner.RunContext;
 import lab.control.runner.StepExecutor;
 import lab.control.runner.ShopContractValidator;
@@ -86,15 +87,28 @@ class StepResultRepositoryIntegrationTest {
         StepResult violation = new StepResult(trialId, runId, UUID.randomUUID(), GatewayTarget.PROTECTED,
                 "GET", "/api/v1/users/7", 200, StepOutcome.CONTRACT_VIOLATION, startedAt.plusSeconds(3), 2, null);
 
+        OrderEvidence order = new OrderEvidence(7, 1, 1, 2, 3000, 300, 2700, "RUB", 1);
+        StepResult checkout = new StepResult(trialId, runId, UUID.randomUUID(), GatewayTarget.VULNERABLE,
+                "POST", "/api/v1/orders", 201, StepOutcome.RESPONSE, startedAt.plusSeconds(4), 5, order);
+        StepResult orderRead = new StepResult(trialId, runId, UUID.randomUUID(), GatewayTarget.VULNERABLE,
+                "GET", "/api/v1/orders/7", 200, StepOutcome.RESPONSE, startedAt.plusSeconds(5), 5, order);
+        StepResult foreignEvidence = new StepResult(trialId, runId, UUID.randomUUID(), GatewayTarget.VULNERABLE,
+                "GET", "/api/v1/products", 200, StepOutcome.RESPONSE, startedAt.plusSeconds(6), 5, order);
+
         repository.save(response);
         repository.save(redirect);
         repository.save(timeout);
         repository.save(violation);
+        repository.save(checkout);
+        repository.save(orderRead);
 
         assertThat(repository.find(response.requestId())).contains(response);
         assertThat(repository.find(redirect.requestId())).contains(redirect);
         assertThat(repository.find(timeout.requestId())).contains(timeout);
         assertThat(repository.find(violation.requestId())).contains(violation);
+        assertThat(repository.find(checkout.requestId())).contains(checkout);
+        assertThat(repository.find(orderRead.requestId())).contains(orderRead);
+        assertThatThrownBy(() -> repository.save(foreignEvidence)).isInstanceOf(DataIntegrityViolationException.class);
         assertThat(repository.find(UUID.randomUUID())).isEmpty();
         for (String outcome : List.of("RESPONSE", "CONTRACT_VIOLATION", "UNKNOWN")) {
             assertThatThrownBy(() -> runtime.sql("""
