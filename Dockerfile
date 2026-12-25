@@ -18,7 +18,7 @@ COPY pom.xml ./
 COPY contracts/ contracts/
 COPY db/ db/
 COPY libs/ libs/
-COPY apps/ apps/
+COPY --exclude=lab-ui apps/ apps/
 RUN --mount=type=cache,target=/root/.m2 \
     mvn -B -ntp -DskipUTs=${SKIP_TESTS} package \
  && for app in shop-api lab-gateway lab-detector lab-control; do \
@@ -39,6 +39,15 @@ RUN --mount=type=cache,target=/root/.m2 \
       fi; \
     done \
  && find /extracted -exec touch -d '2026-01-01T00:00:00Z' {} +
+
+FROM nginx:1.30-alpine AS lab-ui
+COPY --chown=10001:10001 apps/lab-ui/nginx.conf /etc/nginx/nginx.conf
+COPY --chown=10001:10001 apps/lab-ui/static/ /srv/lab-ui/
+USER 10001:10001
+EXPOSE 8080
+HEALTHCHECK --interval=10s --timeout=5s --start-period=5s --retries=5 \
+  CMD wget -q -O /dev/null -T 2 http://127.0.0.1:8080/
+ENTRYPOINT ["nginx", "-g", "daemon off;"]
 
 # --- Приложение: общая JRE + общие JAR ---
 FROM eclipse-temurin:25-jre-alpine AS java-app

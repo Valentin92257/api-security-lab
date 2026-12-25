@@ -6,9 +6,11 @@ import java.sql.Types;
 import java.time.OffsetDateTime;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 import lab.contracts.json.ContractJsonCodec;
 import lab.control.runner.OrderEvidence;
@@ -80,6 +82,17 @@ public class StepResultRepository implements StepResultSink {
         var items = jdbc.sql("SELECT *" + from + " ORDER BY started_at, request_id LIMIT :limit OFFSET :offset")
                 .params(params).param("limit", limit).param("offset", offset).query(this::map).list();
         return new StepPage(items, total);
+    }
+
+    public Map<UUID, Long> countByRun(UUID trialId) {
+        return jdbc.sql("""
+                SELECT run_id, count(*) AS finished
+                FROM control.step_results
+                WHERE trial_id = :trialId
+                GROUP BY run_id
+                """).param("trialId", trialId)
+                .query((row, index) -> Map.entry(row.getObject("run_id", UUID.class), row.getLong("finished")))
+                .list().stream().collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
     }
 
     public record StepPage(List<StepResult> items, long total) {

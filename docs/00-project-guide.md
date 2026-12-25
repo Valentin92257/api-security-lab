@@ -47,27 +47,28 @@ API и Gateway записывают итоговые HTTP-наблюдения: 
 
 ## 4. Архитектура целиком
 
-Четыре Java-приложения образуют пять работающих Java-процессов: магазин запускается дважды. Ещё два контейнера предоставляют PostgreSQL и локальную наблюдаемость. В базовом Compose получается семь постоянно работающих контейнеров; одноразовые задания подготовки в это число не входят.
+Четыре Java-приложения образуют пять работающих Java-процессов: магазин запускается дважды. Ещё три контейнера предоставляют интерфейс оператора, PostgreSQL и локальную наблюдаемость. В базовом Compose получается восемь постоянно работающих контейнеров; одноразовые задания подготовки в это число не входят.
 
 | Компонент | Что делает | Почему выделен |
 |---|---|---|
 | `shop-api` × 2 | Пользователи, каталог, корзина, заказ, предметная защита и access-логи | Два независимых режима одного контракта для сравнения |
 | `lab-gateway` | Принимает сценарный HTTP, выбирает backend, передаёт requestId | Общая точка входа без защитных политик |
 | `lab-detector` | Принимает и хранит access-логи, применяет правила, создаёт incidents | Изоляция от ответов эксперимента и независимая логика обнаружения |
-| `lab-control` | Управляет опытом, исполняет сценарии отдельным модулем, готовит данные, оценивает эффект, показывает UI и отчёт | Одна точка управления всем жизненным циклом |
+| `lab-control` | Управляет опытом, исполняет сценарии отдельным модулем, готовит данные, оценивает эффект, формирует отчёт | Одна точка управления всем жизненным циклом |
+| `lab-ui` | Отдаёт страницы оператора и передаёт запросы `/control/v1` в Control | Правки интерфейса не требуют сборки Java, на host опубликован только nginx |
 | PostgreSQL | Бизнес-состояние и внутреннее хранение Control/Detector | Долговечные данные и транзакционные гарантии |
 | Grafana LGTM | Логи, метрики и traces | Техническая диагностика компонентов |
 
 Полезно различать четыре потока взаимодействия:
 
 - **Бизнес-запросы:** runner → gateway → выбранный shop → его БД.
-- **Управление:** оператор → control; затем Java-вызовы runner и Fixture, Runtime API Shop/Gateway и Detector API.
+- **Управление:** оператор через `lab-ui` → control; затем Java-вызовы runner и Fixture, Runtime API Shop/Gateway и Detector API.
 - **Доказательства:** gateway и shop → HTTP/JSON access-логи → detector; detector → итоговые incidents → control; evaluator → результаты и report.
 - **Наблюдаемость:** приложения → логи, метрики и traces в LGTM.
 
 ```text
                        +-> gateway:8081 -> shop-vulnerable -> shop_vulnerable DB
-operator -> control [scenario-runner]
+operator -> lab-ui -> control [scenario-runner]
                        +-> gateway:8082 -> shop-protected  -> shop_protected DB
 
 gateway + shop -> HTTP/JSON LogBatch -> detector -> final incidents -> control
@@ -87,7 +88,7 @@ Control не проксирует каждую покупку через себ�
 | Flyway | Общие и protected-миграции применяются воспроизводимо | Миграционная роль отделена от runtime |
 | Bucket4j in-memory | Готовый limiter внутри protected Shop | Ограниченные ключи/TTL, раздельные run/mode, сброс на PREPARE; restart прерывает опыт |
 | OpenAPI 3.1.0, JSON Schema | Проверяемые HTTP-контракты и схемы access-логов | Validator должен реально поддерживать использованные keywords |
-| Thymeleaf | Формы, таблицы, фильтры и экспорт в одном control-приложении | Сложная SPA не нужна для результатов стенда |
+| HTML, CSS и ES-модули, nginx | Формы, таблицы, фильтры и экспорт без фреймворка и сборки, на одном origin с API Control | Адреса страниц перечислены в `apps/lab-ui/nginx.conf` |
 | OpenTelemetry + LGTM | Связь запросов, логов, метрик и async-обработки | Телеметрия может теряться отдельно от доказательных access-логов |
 | JUnit, Testcontainers, jqwik | Функциональные, транзакционные и модельные проверки | Race/grants проверяются в PostgreSQL, не в упрощённой in-memory БД |
 
@@ -104,8 +105,9 @@ apps/
   shop-api/          # auth, catalog, cart, checkout, orders, runtime, access logs
   lab-gateway/       # listeners, routing, Runtime admission, access logs
   lab-detector/      # ingestion, rules, windows, incidents, HTTP ingestion
-  lab-control/       # orchestration, fixtures, evaluator, ui, reports
+  lab-control/       # orchestration, fixtures, evaluator, reports
   lab-control/src/main/java/lab/control/runner/ # plan, scenarios, executor; часть Control
+  lab-ui/            # static, test, nginx.conf
 libs/
   lab-contracts/     # возможная общая библиотека; HTTP DTO пока генерируются в apps
   lab-observability/ # trace propagation, redaction, соглашения метрик
@@ -123,7 +125,7 @@ compose.yaml
 tests/acceptance/
 ```
 
-Дерево показывает предлагаемую организацию будущей реализации; сейчас существуют четыре apps с генерацией HTTP-кода.
+Дерево показывает предлагаемую организацию будущей реализации; сейчас существуют четыре apps с генерацией HTTP-кода и `lab-ui` со статическими файлами.
 
 Внутри приложения код группируется по предметной функции. Например, в shop пакет checkout содержит входные команды, прикладной сценарий оформления, правила и SQL-адаптеры этого сценария. Не нужно складывать все контроллеры всех областей в одну гигантскую папку и делить бизнес-логику только по техническим аннотациям.
 
@@ -377,6 +379,7 @@ False block rate, detection delay и performance требуют отдельны
 
 | Internal network | Участники и назначение |
 |---|---|
+| `lab-operator` | `lab-ui` и Control: запросы оператора к `/control/v1` |
 | `lab-traffic` | Control со встроенным runner, gateway, LGTM collector: сценарный HTTP и telemetry |
 | `shop-backend` | Gateway и оба shop: бизнес-запросы |
 | `shop-admin` | Control/gateway/shop: подготовка, admission, завершение |
