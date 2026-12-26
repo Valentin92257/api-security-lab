@@ -77,13 +77,37 @@ jobs:
           SKIP_TESTS: "true"
           REVISION: ${{ github.sha }}
 
-      - name: Inspect published manifest
-        run: docker buildx imagetools inspect "${{ steps.meta.outputs.registry }}/shop-api:${{ steps.meta.outputs.sha_tag }}"
+      - name: Verify manifests for amd64 and arm64
+        env:
+          REGISTRY: ${{ steps.meta.outputs.registry }}
+          SHA_TAG: ${{ steps.meta.outputs.sha_tag }}
+        run: |
+          status=0
+          for image in shop-api lab-gateway lab-detector lab-control lab-db; do
+            platforms=$(docker buildx imagetools inspect --raw "${REGISTRY}/${image}:${SHA_TAG}" \
+              | jq -r '.manifests[]?.platform | select(.os != "unknown") | "\(.os)/\(.architecture)"' | sort -u | tr '\n' ' ')
+            echo "${image}: ${platforms}"
+            for platform in linux/amd64 linux/arm64; do
+              case " ${platforms}" in
+                *" ${platform} "*) ;;
+                *) echo "::error::${image} has no ${platform} manifest"; status=1 ;;
+              esac
+            done
+          done
+          exit "$status"
 
   install-smoke:
-    name: install-smoke
-    runs-on: ubuntu-latest
+    name: install-smoke (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
     needs: publish
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
     permissions: { }
     steps:
       - name: Install stack anonymously via install.sh
@@ -94,6 +118,17 @@ jobs:
           LAB_IMAGE_PREFIX: ${{ needs.publish.outputs.registry }}
         run: |
           curl -fsSL "https://raw.githubusercontent.com/${LAB_REPO}/${LAB_REF}/scripts/install.sh" | sh
+
+      - name: Verify images match runner architecture
+        working-directory: api-security-lab
+        run: |
+          status=0
+          for image in $(docker compose config --images | sort -u); do
+            actual=$(docker image inspect --format '{{.Architecture}}' "$image")
+            echo "${image}: ${actual}"
+            [ "$actual" = "${{ matrix.arch }}" ] || { echo "::error::${image} is ${actual}, expected ${{ matrix.arch }}"; status=1; }
+          done
+          exit "$status"
 
       - name: Health check all services
         working-directory: api-security-lab
