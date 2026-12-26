@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="ru">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="light">
+    <meta name="theme-color" content="#eef2f7">
+    <meta name="description" content="Учебный стенд: одна и та же атака на магазин без защиты и с защитой.">
+    <title>API Security Lab</title>
+    <link rel="icon" href="/ui/lab-mark.png" type="image/png">
+    <link rel="preload" href="/ui/commissioner.woff2" as="font" type="font/woff2" crossorigin>
+    <link rel="stylesheet" href="/ui/lab.css">
+    <link rel="stylesheet" href="/ui/login.css">
+    <link rel="stylesheet" href="/ui/track.css">
+    <link rel="stylesheet" href="/ui/learn.css">
+    <link rel="stylesheet" href="/ui/runs.css">
+    <script type="module" src="/ui/app.js"></script>
+</head>
+<body>
+    <a class="skip-link" href="#content">К содержанию</a>
+    <header class="masthead">
+        <div class="frame masthead-inner">
+            <a class="wordmark" href="/" data-route><img src="/ui/lab-mark.png" alt="" width="34" height="34">API Security Lab</a>
+            <nav class="main-nav" aria-label="Разделы" hidden>
+                <a class="nav-link" href="/" data-route>Прогоны</a>
+                <a class="nav-link" href="/learn" data-route>Практикум</a>
+                <a class="nav-link nav-start" href="/new" data-route>Новый прогон</a>
+                <button type="button" class="quiet" id="signout">Выйти</button>
+            </nav>
+        </div>
+    </header>
+    <main id="content" class="frame" tabindex="-1">
+        <p class="empty-line loader">Загружаем...</p>
+    </main>
+    <div class="notice" id="notice" role="status" hidden></div>
+    <noscript><p class="frame">Для работы нужен JavaScript. Включите его в браузере.</p></noscript>
+</body>
+</html>

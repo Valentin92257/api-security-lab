@@ -27,6 +27,7 @@ body:
         - lab-gateway
         - lab-detector
         - lab-control
+        - lab-ui
         - contracts
         - docs
         - infra

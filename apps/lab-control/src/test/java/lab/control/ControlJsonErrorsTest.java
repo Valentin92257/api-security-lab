@@ -73,12 +73,45 @@ class ControlJsonErrorsTest {
     void returns500ForInvalidContractResponse() throws Exception {
         UUID trialId = UUID.randomUUID();
         var invalidTrial = new TrialSnapshot(trialId, List.of("BOLA"), -1, null, "PREPARING",
-                OffsetDateTime.parse("2026-10-23T12:00:00Z"), 0, 0, false, null);
+                OffsetDateTime.parse("2026-10-23T12:00:00Z"), 0, 0, false, null, null, null);
         when(repository.find(trialId)).thenReturn(Optional.of(invalidTrial));
 
         var response = client.send(request("/trials/" + trialId).GET().build(),
                 HttpResponse.BodyHandlers.ofString());
         assertProblem(response, 500, "INTERNAL_ERROR");
+    }
+
+    @Test
+    void returnsRequestedNameAndDataVersion() throws Exception {
+        UUID trialId = UUID.randomUUID();
+        var requested = OffsetDateTime.parse("2026-10-20T08:30:00Z");
+        when(repository.find(trialId)).thenReturn(Optional.of(new TrialSnapshot(trialId, List.of("BOLA"), 42, 42,
+                "PREPARING", OffsetDateTime.parse("2026-10-23T12:00:00Z"), 0, 0, false, null,
+                "Ночной прогон", requested)));
+
+        var response = client.send(request("/trials/" + trialId).GET().build(),
+                HttpResponse.BodyHandlers.ofString());
+
+        assertThat(response.statusCode()).isEqualTo(200);
+        var trial = JsonMapper.builder().build().readTree(response.body());
+        assertThat(trial.get("name").asString()).isEqualTo("Ночной прогон");
+        assertThat(OffsetDateTime.parse(trial.get("businessTimeBase").asString())).isEqualTo(requested);
+    }
+
+    @Test
+    void defaultsNameAndDataVersionToCreationTime() throws Exception {
+        UUID trialId = UUID.randomUUID();
+        var created = OffsetDateTime.parse("2026-10-23T12:00:00Z");
+        when(repository.find(trialId)).thenReturn(Optional.of(new TrialSnapshot(trialId, List.of("BOLA"), 42, null,
+                "PREPARING", created, 0, 0, false, null, null, null)));
+
+        var response = client.send(request("/trials/" + trialId).GET().build(),
+                HttpResponse.BodyHandlers.ofString());
+
+        assertThat(response.statusCode()).isEqualTo(200);
+        var trial = JsonMapper.builder().build().readTree(response.body());
+        assertThat(trial.get("name").asString()).isEqualTo("Проверка 2026-10-23 12:00");
+        assertThat(OffsetDateTime.parse(trial.get("businessTimeBase").asString())).isEqualTo(created);
     }
 
     private HttpRequest.Builder request(String path) {

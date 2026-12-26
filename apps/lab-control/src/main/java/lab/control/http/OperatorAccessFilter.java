@@ -36,7 +36,8 @@ class OperatorAccessFilter extends OncePerRequestFilter {
             throws ServletException, IOException {
         request.setAttribute(ControlProblems.REQUEST_ID, UUID.randomUUID());
         response.setHeader("Cache-Control", "no-store");
-        if (!request.getServletPath().equals("/health")) {
+        String path = request.getServletPath();
+        if (!path.equals("/health")) {
             String authorization = request.getHeader("Authorization");
             if (authorization == null || !matches(authorization)) {
                 response.setStatus(401);

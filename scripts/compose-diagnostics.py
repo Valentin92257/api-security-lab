@@ -8,7 +8,7 @@ from collections import Counter
 from pathlib import Path
 
 
-SERVICES = ("db", "lab-control", "lab-detector", "lab-gateway", "shop-protected", "shop-vulnerable")
+SERVICES = ("db", "lab-control", "lab-detector", "lab-gateway", "lab-ui", "shop-protected", "shop-vulnerable")
 STATES = {"created", "restarting", "running", "removing", "paused", "exited", "dead"}
 HEALTH_STATES = {"starting", "healthy", "unhealthy"}
 ERROR_LEVELS = {"WARN", "WARNING", "ERROR", "FATAL", "PANIC"}

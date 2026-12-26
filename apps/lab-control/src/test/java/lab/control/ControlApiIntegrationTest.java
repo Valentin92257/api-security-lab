@@ -361,6 +361,70 @@ class ControlApiIntegrationTest {
     }
 
     @Test
+    void readsArchivedProgressByRunAndKeepsAnUnstartedModePending() throws Exception {
+        UUID trialId = UUID.randomUUID();
+        UUID runId = UUID.randomUUID();
+        admin.sql("""
+                INSERT INTO control.trials
+                    (trial_id, idempotency_key, families, seed, state, planned_steps, finished_steps, cleanup_safe)
+                VALUES (:id, :key, '["BOLA"]'::jsonb, 42, 'CANCELLED', 8, 2, true)
+                """).param("id", trialId).param("key", UUID.randomUUID()).update();
+        for (int i = 0; i < 2; i++) {
+            steps.save(new StepResult(trialId, runId, UUID.randomUUID(), GatewayTarget.VULNERABLE, "GET", "/api/v1/products",
+                    200, StepOutcome.RESPONSE, OffsetDateTime.parse("2026-12-01T10:00:00Z").plusSeconds(i), 12, null));
+        }
+        admin.sql("""
+                INSERT INTO control.trial_reports (trial_id, report) VALUES (:id, CAST(:report AS jsonb))
+                """).param("id", trialId).param("report", """
+                {
+                  "trialId": "%s", "seed": 42, "state": "CANCELLED", "families": ["BOLA"],
+                  "runs": [{"runId": "%s", "mode": "VULNERABLE", "state": "CANCELLED",
+                            "cases": [], "incidents": null,
+                            "gatewayDecisions": null, "gatewayDecisionsComplete": false}]
+                }
+                """.formatted(trialId, runId)).update();
+
+        var response = get("/trials/" + trialId);
+        assertThat(response.statusCode()).isEqualTo(200);
+        JsonNode runs = body(response).get("runs");
+        assertThat(runs.size()).isEqualTo(2);
+        JsonNode first = runs.get(0);
+        assertThat(first.get("runId").asString()).isEqualTo(runId.toString());
+        assertThat(first.get("mode").asString()).isEqualTo("VULNERABLE");
+        assertThat(first.get("state").asString()).isEqualTo("CANCELLED");
+        assertThat(first.get("plannedSteps").asLong()).isEqualTo(4);
+        assertThat(first.get("finishedSteps").asLong()).isEqualTo(2);
+        JsonNode second = runs.get(1);
+        assertThat(second.get("runId").isNull()).isTrue();
+        assertThat(second.get("mode").asString()).isEqualTo("PROTECTED");
+        assertThat(second.get("state").asString()).isEqualTo("PENDING");
+        assertThat(second.get("plannedSteps").asLong()).isEqualTo(4);
+        assertThat(second.get("finishedSteps").asLong()).isZero();
+    }
+
+    @Test
+    void readsTrialWithAnOutdatedReport() throws Exception {
+        UUID trialId = UUID.randomUUID();
+        admin.sql("""
+                INSERT INTO control.trials
+                    (trial_id, idempotency_key, families, seed, state, planned_steps, finished_steps, cleanup_safe)
+                VALUES (:id, :key, '["BOLA"]'::jsonb, 42, 'COMPLETED', 8, 8, true)
+                """).param("id", trialId).param("key", UUID.randomUUID()).update();
+        admin.sql("INSERT INTO control.trial_reports (trial_id, report) VALUES (:id, CAST(:report AS jsonb))")
+                .param("id", trialId).param("report", """
+                {
+                  "trialId": "%s", "seed": 42, "state": "COMPLETED", "families": ["BOLA"],
+                  "runs": [{"runId": "%s", "mode": "VULNERABLE", "state": "COMPLETED", "cases": [], "incidents": []}]
+                }
+                """.formatted(trialId, UUID.randomUUID())).update();
+
+        var response = get("/trials/" + trialId);
+        assertThat(response.statusCode()).isEqualTo(200);
+        assertThat(body(response).get("state").asString()).isEqualTo("COMPLETED");
+        assertThat(body(response).path("runs").size()).isZero();
+    }
+
+    @Test
     void requiresOperatorBearerAndKeepsHealthPublic() throws Exception {
         for (String token : new String[]{null, "shop-token"}) {
             var response = send("GET", "/trials", null, token, null);
@@ -372,6 +436,15 @@ class ControlApiIntegrationTest {
                 .GET().build(), HttpResponse.BodyHandlers.ofString());
         assertThat(health.statusCode()).isEqualTo(200);
         assertThat(health.body()).contains("\"status\":\"UP\"");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"/", "/index.html", "/learn", "/ui/app.js"})
+    void servesNoPages(String path) throws Exception {
+        var request = HttpRequest.newBuilder(URI.create("http://localhost:" + port + path)).timeout(Duration.ofSeconds(10));
+        assertThat(HTTP.send(request.GET().build(), HttpResponse.BodyHandlers.ofString()).statusCode()).isEqualTo(401);
+        request.header("Authorization", "Bearer integration-token");
+        assertProblem(HTTP.send(request.build(), HttpResponse.BodyHandlers.ofString()), 404, "NOT_FOUND");
     }
 
     @ParameterizedTest

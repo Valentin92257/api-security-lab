@@ -32,6 +32,7 @@ body:
         - lab-gateway
         - lab-detector
         - lab-control
+        - lab-ui
         - compose
         - docs
     validations:

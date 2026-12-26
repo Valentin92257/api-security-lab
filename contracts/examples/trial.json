@@ -1,0 +1,32 @@
+{
+  "trialId": "00000000-0000-4000-8000-000000000030",
+  "families": [
+    "BOLA",
+    "REPLAY"
+  ],
+  "seed": 42,
+  "name": "Проверка перед релизом",
+  "businessTimeBase": "2026-10-23T11:59:00Z",
+  "state": "RUNNING",
+  "createdAt": "2026-10-23T11:59:00Z",
+  "plannedSteps": 40,
+  "finishedSteps": 26,
+  "runs": [
+    {
+      "runId": "00000000-0000-4000-8000-000000000020",
+      "mode": "VULNERABLE",
+      "state": "COMPLETED",
+      "plannedSteps": 20,
+      "finishedSteps": 20
+    },
+    {
+      "runId": "00000000-0000-4000-8000-000000000021",
+      "mode": "PROTECTED",
+      "state": "RUNNING",
+      "plannedSteps": 20,
+      "finishedSteps": 6
+    }
+  ],
+  "cleanupSafe": false,
+  "error": null
+}

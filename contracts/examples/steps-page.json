@@ -1,0 +1,27 @@
+{
+  "items": [
+    {
+      "requestId": "00000000-0000-4000-8000-000000000010",
+      "runId": "00000000-0000-4000-8000-000000000020",
+      "mode": "VULNERABLE",
+      "startedAt": "2026-10-23T12:00:00Z",
+      "method": "GET",
+      "route": "/api/v1/orders/42",
+      "status": 200,
+      "outcome": "RESPONSE",
+      "durationMillis": 18
+    },
+    {
+      "requestId": "00000000-0000-4000-8000-000000000011",
+      "runId": "00000000-0000-4000-8000-000000000021",
+      "mode": "PROTECTED",
+      "startedAt": "2026-10-23T12:01:00Z",
+      "method": "GET",
+      "route": "/api/v1/orders/42",
+      "status": null,
+      "outcome": "TIMEOUT",
+      "durationMillis": 5000
+    }
+  ],
+  "total": 2
+}

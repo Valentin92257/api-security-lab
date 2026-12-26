@@ -6,9 +6,11 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.annotation.JsonCreator;
 import com.fasterxml.jackson.annotation.JsonValue;
+import java.time.OffsetDateTime;
 import java.util.Arrays;
 import java.util.LinkedHashSet;
 import java.util.Set;
+import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.lang.Nullable;
 import tools.jackson.databind.annotation.JsonDeserialize;
 import java.time.OffsetDateTime;
@@ -73,6 +75,13 @@ public class CreateTrialRequest {
   @JsonInclude(JsonInclude.Include.NON_NULL)
   private @Nullable Integer seed;
 
+  @JsonInclude(JsonInclude.Include.NON_NULL)
+  private @Nullable String name;
+
+  @JsonInclude(JsonInclude.Include.NON_NULL)
+  @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME)
+  private @Nullable OffsetDateTime businessTimeBase;
+
   public CreateTrialRequest() {
     super();
   }
@@ -135,6 +144,46 @@ public class CreateTrialRequest {
     this.seed = seed;
   }
 
+  public CreateTrialRequest name(@Nullable String name) {
+    this.name = name;
+    return this;
+  }
+
+  /**
+   * Название для списка. Без него Control формирует \"Проверка <дата и время создания>\".
+   * @return name
+   */
+  @Size(min = 1, max = 100) 
+  @JsonProperty("name")
+  public @Nullable String getName() {
+    return name;
+  }
+
+  @JsonProperty("name")
+  public void setName(@Nullable String name) {
+    this.name = name;
+  }
+
+  public CreateTrialRequest businessTimeBase(@Nullable OffsetDateTime businessTimeBase) {
+    this.businessTimeBase = businessTimeBase;
+    return this;
+  }
+
+  /**
+   * Версия тестовых данных при повторе: значение из исходного trial. Вместе с families и seed даёт те же данные. Без него Control берёт время создания.
+   * @return businessTimeBase
+   */
+  @Valid 
+  @JsonProperty("businessTimeBase")
+  public @Nullable OffsetDateTime getBusinessTimeBase() {
+    return businessTimeBase;
+  }
+
+  @JsonProperty("businessTimeBase")
+  public void setBusinessTimeBase(@Nullable OffsetDateTime businessTimeBase) {
+    this.businessTimeBase = businessTimeBase;
+  }
+
   @Override
   public boolean equals(Object o) {
     if (this == o) {
@@ -145,12 +194,14 @@ public class CreateTrialRequest {
     }
     CreateTrialRequest createTrialRequest = (CreateTrialRequest) o;
     return Objects.equals(this.families, createTrialRequest.families) &&
-        Objects.equals(this.seed, createTrialRequest.seed);
+        Objects.equals(this.seed, createTrialRequest.seed) &&
+        Objects.equals(this.name, createTrialRequest.name) &&
+        Objects.equals(this.businessTimeBase, createTrialRequest.businessTimeBase);
   }
 
   @Override
   public int hashCode() {
-    return Objects.hash(families, seed);
+    return Objects.hash(families, seed, name, businessTimeBase);
   }
 
   @Override
@@ -159,6 +210,8 @@ public class CreateTrialRequest {
     sb.append("class CreateTrialRequest {\n");
     sb.append("    families: ").append(toIndentedString(families)).append("\n");
     sb.append("    seed: ").append(toIndentedString(seed)).append("\n");
+    sb.append("    name: ").append(toIndentedString(name)).append("\n");
+    sb.append("    businessTimeBase: ").append(toIndentedString(businessTimeBase)).append("\n");
     sb.append("}");
     return sb.toString();
   }

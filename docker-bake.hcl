@@ -15,7 +15,7 @@ variable "REVISION" {
 }
 
 group "default" {
-  targets = ["java", "lab-db"]
+  targets = ["java", "lab-ui", "lab-db"]
 }
 
 target "_common" {
@@ -36,6 +36,12 @@ target "java" {
     SKIP_TESTS = SKIP_TESTS
   }
   tags = [for tag in split(",", TAGS) : "${REGISTRY}/${app}:${tag}"]
+}
+
+target "lab-ui" {
+  inherits = ["_common"]
+  target   = "lab-ui"
+  tags     = [for tag in split(",", TAGS) : "${REGISTRY}/lab-ui:${tag}"]
 }
 
 target "lab-db" {

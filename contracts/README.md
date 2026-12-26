@@ -22,11 +22,14 @@
 | Метод | Результат |
 |---|---|
 | `GET /scenarios` | Пять доступных семейств атак |
-| `POST /trials` | Создать и сразу запустить испытание: families и необязательный seed |
+| `POST /trials` | Создать и сразу запустить испытание: families и необязательные seed, name и businessTimeBase |
 | `GET /trials` | Список испытаний с пагинацией |
 | `GET /trials/{trialId}` | Состояние, общий прогресс и cleanupSafe |
 | `POST /trials/{trialId}/cancel` | Остановить новые шаги и завершить активные операции |
+| `GET /trials/{trialId}/steps` | Журнал шагов runner с фильтрами по режиму и requestId |
 | `GET /trials/{trialId}/report` | Общий отчёт, включая инциденты и оценку Control; до готовности 409 |
+
+Поля и источники данных по экранам интерфейса: [ui-screens.md](ui-screens.md).
 
 POST запуска требует Idempotency-Key: тот же ключ и body возвращают прежнее испытание, другой body - 409. Если seed не передан, Control выбирает его и возвращает в trial. Отмена и ошибки дают частичный отчёт; новое испытание не начинается, пока cleanupSafe=false.
 

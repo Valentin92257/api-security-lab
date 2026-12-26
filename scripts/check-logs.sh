@@ -30,7 +30,9 @@ for service in $with_decisions; do
   docker compose exec -T "$service" sh -c 'cat /app/logs/decisions.jsonl 2>/dev/null || true' \
     >> "$work/$service.log"
 done
-docker compose logs --no-color --no-log-prefix db > "$work/db.log" 2>/dev/null || true
+for service in db lab-ui; do
+  docker compose logs --no-color --no-log-prefix "$service" > "$work/$service.log" 2>/dev/null || true
+done
 
 leak() {
   name=$1

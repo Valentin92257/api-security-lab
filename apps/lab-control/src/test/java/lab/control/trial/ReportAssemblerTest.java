@@ -90,7 +90,7 @@ class ReportAssemblerTest {
         var session = new SessionEvidence(BenignSession.CUSTOM_PROFILE, "BOLA",
                 "192.0.2.1", "private-login", 1, List.of(step), false, false);
         var trialSnapshot = new TrialSnapshot(trial, List.of("BOLA"), 42, null, "RUNNING",
-                OffsetDateTime.now(), 1, 1, false, null);
+                OffsetDateTime.now(), 1, 1, false, null, null, null);
         var result = new TrialExecution.FinishedRun(run, ShopTarget.PROTECTED, TrialState.INCONCLUSIVE,
                 List.of(session), GatewayDecisionMapper.Snapshot.unavailable("unavailable"),
                 new Analysis(List.of(), Set.of(request)), null, 1, true, List.of(), List.of(),

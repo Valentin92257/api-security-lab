@@ -3,6 +3,12 @@ x-java-build: &java-build
   target: java-app
 
 services:
+  lab-ui:
+    image: api-security-lab/lab-ui:dev
+    build:
+      context: .
+      target: lab-ui
+
   lab-control:
     image: api-security-lab/lab-control:dev
     build:

@@ -8,6 +8,7 @@ command -v openssl >/dev/null 2>&1 || { echo "Нужен openssl для подп
 GATEWAY_VULNERABLE=http://lab-gateway:8081/api/v1
 GATEWAY_PROTECTED=http://lab-gateway:8082/api/v1
 DETECTOR=http://lab-detector:8080/internal/v1
+UI=http://lab-ui:8080
 CURL_IMAGE=${DEMO_CURL_IMAGE:-curlimages/curl:8.24.0}
 project=${COMPOSE_PROJECT_NAME:-api-security-lab}
 
@@ -18,7 +19,8 @@ network() {
 TRAFFIC=$(network lab-traffic)
 ADMIN=$(network shop-admin)
 INGEST=$(network lab-ingest)
-[ -n "$TRAFFIC" ] && [ -n "$ADMIN" ] && [ -n "$INGEST" ] || { echo "Стенд не запущен: ./scripts/start.sh" >&2; exit 1; }
+OPERATOR=$(network lab-operator)
+[ -n "$TRAFFIC" ] && [ -n "$ADMIN" ] && [ -n "$INGEST" ] && [ -n "$OPERATOR" ] || { echo "Стенд не запущен: ./scripts/start.sh" >&2; exit 1; }
 docker image inspect "$CURL_IMAGE" >/dev/null 2>&1 || docker pull -q "$CURL_IMAGE" >/dev/null
 
 env_value() { sed -n "s/^$1=//p" .env; }
@@ -407,24 +409,42 @@ docker compose logs --no-color --no-log-prefix lab-gateway shop-vulnerable \
   || fail "vulnerable Shop не записал запрос с X-Request-Id=$vulnerable_rid"
 
 step "8. Границы сети: Shop доступны только через Gateway, Runtime API только с токеном"
-probe() { docker run --rm --network "$TRAFFIC" "$CURL_IMAGE" -s -o /dev/null -w '%{http_code}' --max-time 3 "$1" || true; }
+probe() { docker run --rm --network "${2:-$TRAFFIC}" "$CURL_IMAGE" -s -o /dev/null -w '%{http_code}' --max-time 3 "$1" || true; }
 for target in http://lab-gateway:8081/health http://lab-gateway:8082/health; do
   [ "$(probe "$target")" = 200 ] || fail "Gateway недоступен из lab-traffic: $target"
   echo "   OK   lab-traffic -> $target: 200"
 done
 [ "$(probe "$GATEWAY_RUNTIME/runs/$RUN_PROTECTED")" = 401 ] || fail "Runtime API Gateway доступен без токена"
 echo "   OK   lab-traffic -> Runtime API Gateway без токена: 401"
-for target in http://shop-vulnerable:8080/health http://shop-protected:8080/health; do
+for target in http://shop-vulnerable:8080/health http://shop-protected:8080/health "$UI/"; do
   code=$(probe "$target")
-  [ "$code" = 000 ] || fail "Shop доступен из lab-traffic напрямую: $target -> $code"
+  [ "$code" = 000 ] || fail "Сервис доступен из lab-traffic напрямую: $target -> $code"
   echo "   OK   lab-traffic -> $target: нет соединения"
 done
 published=$(docker ps --filter "label=com.docker.compose.project=$project" \
   --format '{{.Label "com.docker.compose.service"}} {{.Ports}}' | grep -e '->' | cut -d' ' -f1 | sort | tr '\n' ' ')
-[ "$published" = "lab-control " ] || fail "На хост опубликованы порты не только Control: $published"
-echo "   OK   на хост опубликован только lab-control"
+[ "$published" = "lab-ui " ] || fail "На хост опубликованы порты не только lab-ui: $published"
+echo "   OK   на хост опубликован только lab-ui"
 
-step "9. Detector: 12 неудачных входов с одного IP за минуту дают инцидент CS-01"
+step "9. Интерфейс: lab-ui отдаёт страницы и передаёт запросы оператора в Control"
+page=$(docker run --rm --network "$OPERATOR" "$CURL_IMAGE" -s -o /dev/null --max-time 5 \
+  -w '%{http_code} %{content_type} %header{content-security-policy}' "$UI/learn" || true)
+case "$page" in
+  "200 text/html"*"default-src 'none'"*) echo "   OK   lab-ui /learn: 200, страница с CSP" ;;
+  *) fail "lab-ui /learn: $page" ;;
+esac
+[ "$(probe "$UI/ui/app.js" "$OPERATOR")" = 200 ] || fail "lab-ui не отдаёт /ui/app.js"
+echo "   OK   lab-ui /ui/app.js: 200"
+[ "$(probe "$UI/control/v1/scenarios" "$OPERATOR")" = 401 ] || fail "API Control открыт через lab-ui без токена"
+echo "   OK   lab-ui -> Control без токена: 401"
+service "$OPERATOR" LAB_OPERATOR_TOKEN GET "$UI/control/v1/scenarios"
+[ "$status" = 200 ] || fail "lab-ui -> Control с токеном оператора: HTTP $status $body"
+echo "   OK   lab-ui -> Control с токеном оператора: 200"
+service "$OPERATOR" LAB_OPERATOR_TOKEN GET http://lab-control:8080/learn
+[ "$status" = 404 ] || fail "Control сам отдаёт страницы: HTTP $status"
+echo "   OK   Control страниц не отдаёт: 404"
+
+step "10. Detector: 12 неудачных входов с одного IP за минуту дают инцидент CS-01"
 LAB_DETECTOR_CONTROL_TOKEN=$(env_value LAB_DETECTOR_CONTROL_TOKEN) \
 LAB_DETECTOR_SHOP_TOKEN=$(env_value LAB_DETECTOR_SHOP_TOKEN) \
   docker run --rm -i --network "$INGEST" --entrypoint sh \
@@ -472,5 +492,5 @@ echo "   incident $family: $description"
 [ "$state" = COMPLETED ] && [ -n "$family" ] || { echo "FAIL Detector не создал инцидент"; exit 1; }
 DETECTOR_DEMO
 
-step "10. Проверка логов: JSON и отсутствие секретов"
+step "11. Проверка логов: JSON и отсутствие секретов"
 ./scripts/check-logs.sh "$password" "$token" "$other_token" "$vulnerable_token"

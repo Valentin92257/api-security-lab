@@ -150,17 +150,17 @@ function Install-ApiSecurityLab {
             Invoke-Docker @('compose', 'up', '-d', '--wait')
         }
 
-        $portOut = Invoke-Docker @('compose', 'port', 'lab-control', '8080') -CaptureOutput
-        $controlAddr = ($portOut | ForEach-Object { $_.ToString().Trim() } | Where-Object { $_ } | Select-Object -First 1)
-        if (-not $controlAddr) { throw 'Не удалось определить порт lab-control.' }
+        $portOut = Invoke-Docker @('compose', 'port', 'lab-ui', '8080') -CaptureOutput
+        $uiAddr = ($portOut | ForEach-Object { $_.ToString().Trim() } | Where-Object { $_ } | Select-Object -First 1)
+        if (-not $uiAddr) { throw 'Не удалось определить порт lab-ui.' }
 
-        $health = Invoke-WebRequest -UseBasicParsing -Uri "http://${controlAddr}/health" -TimeoutSec 5
+        $health = Invoke-WebRequest -UseBasicParsing -Uri "http://${uiAddr}/health" -TimeoutSec 5
         Write-Host $health.Content
         if ($localMode) {
-            Write-Host "Стенд запущен, Control: http://${controlAddr}. Остановить: docker compose down"
+            Write-Host "Стенд запущен, интерфейс: http://${uiAddr}. Остановить: docker compose down"
         } else {
             Write-Host "Стенд запущен в ${workDir}"
-            Write-Host "Control:    http://${controlAddr}"
+            Write-Host "Интерфейс:  http://${uiAddr}"
             Write-Host "Остановить: cd `"${workDir}`"; docker compose down"
             Write-Host "Обновить:   cd `"${workDir}`"; docker compose pull; docker compose up -d --wait"
             Write-Host "Удалить БД: cd `"${workDir}`"; docker compose down --volumes"

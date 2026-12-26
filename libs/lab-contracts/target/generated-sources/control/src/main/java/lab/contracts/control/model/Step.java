@@ -19,7 +19,7 @@ import java.util.*;
 import jakarta.annotation.Generated;
 
 /**
- * Step
+ * Одна HTTP-попытка runner. Тела запросов и ответов, заголовки и учётные данные не выдаются.
  */
 
 @Generated(value = "org.openapitools.codegen.languages.SpringCodegen", comments = "Generator version: 7.26.0")

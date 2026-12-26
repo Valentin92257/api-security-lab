@@ -33,7 +33,7 @@ class TrialReportMapperTest {
     private final UUID trialId = UUID.randomUUID();
     private final UUID runId = UUID.randomUUID();
     private final TrialSnapshot trial = new TrialSnapshot(trialId, List.of("BOLA"), 42, 42,
-            "RUNNING", NOW, 0, 0, false, null);
+            "RUNNING", NOW, 0, 0, false, null, null, null);
 
     @Test
     void linksAllCredentialStuffingAttemptsToTheSingleAttackEpisodeAndKeepsThreeAccessCases() {
@@ -755,7 +755,7 @@ class TrialReportMapperTest {
                 List.of(), List.of(), List.of(),
                 attackRun(new AttackScenarios.CredentialStuffingRun(List.of(), List.of(), List.of(), 0)),
                 List.of());
-        var trial = new TrialSnapshot(trialId, List.of("INJECTION"), 42, null, "RUNNING", NOW, 0, 0, true, null);
+        var trial = new TrialSnapshot(trialId, List.of("INJECTION"), 42, null, "RUNNING", NOW, 0, 0, true, null, null, null);
 
         TrialReport report = TrialReportMapper.trial(trial, TrialState.COMPLETED, List.of(broken, healthy));
 
@@ -768,7 +768,7 @@ class TrialReportMapperTest {
 
     @Test
     void fallbackReportKeepsTrialIdentityAndStateWithoutRuns() {
-        var trial = new TrialSnapshot(trialId, List.of("BOLA"), 42, null, "RUNNING", NOW, 0, 0, true, null);
+        var trial = new TrialSnapshot(trialId, List.of("BOLA"), 42, null, "RUNNING", NOW, 0, 0, true, null, null, null);
 
         TrialReport report = TrialReportMapper.fallback(trial, TrialState.INCONCLUSIVE);
 
@@ -806,7 +806,7 @@ class TrialReportMapperTest {
     }
 
     private TrialReport trialReport(List<String> families, TrialExecution.FinishedRun finished) {
-        var trial = new TrialSnapshot(trialId, families, 42, null, "RUNNING", NOW, 0, 0, true, null);
+        var trial = new TrialSnapshot(trialId, families, 42, null, "RUNNING", NOW, 0, 0, true, null, null, null);
         return TrialReportMapper.trial(trial, finished.state(), List.of(finished));
     }
 
